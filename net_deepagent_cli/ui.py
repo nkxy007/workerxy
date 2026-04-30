@@ -27,6 +27,17 @@ class HierarchicalCompleter(Completer):
             match_middle=True
         )
 
+    @staticmethod
+    def _subs_meta(subs: dict) -> dict:
+        """Build a meta_dict from subs that may contain strings or nested dicts."""
+        meta = {}
+        for k, v in subs.items():
+            if isinstance(v, dict):
+                meta[k] = v.get("desc", "")
+            else:
+                meta[k] = v
+        return meta
+
     def get_completions(
         self, document: Document, complete_event: CompleteEvent
     ) -> Iterable[Completion]:
@@ -43,12 +54,13 @@ class HierarchicalCompleter(Completer):
         if base_cmd in self.structure:
             subs = self.structure[base_cmd].get("subs", {})
             if subs:
+                meta = self._subs_meta(subs)
                 # Suggest subcommands if we are typing the second word
                 if len(parts) == 1 and text.endswith(" "):
                     # Just started typing second word
                     sub_completer = WordCompleter(
                         list(subs.keys()),
-                        meta_dict=subs,
+                        meta_dict=meta,
                         ignore_case=True,
                         match_middle=True
                     )
@@ -57,11 +69,36 @@ class HierarchicalCompleter(Completer):
                     # In the middle of typing second word
                     sub_completer = WordCompleter(
                         list(subs.keys()),
-                        meta_dict=subs,
+                        meta_dict=meta,
                         ignore_case=True,
                         match_middle=True
                     )
                     yield from sub_completer.get_completions(document, complete_event)
+                # 3rd-level: e.g. "/automata list brief"
+                elif len(parts) == 2 and text.endswith(" "):
+                    sub_entry = subs.get(parts[1].lower())
+                    if isinstance(sub_entry, dict) and sub_entry.get("subs"):
+                        third_subs = sub_entry["subs"]
+                        third_meta = self._subs_meta(third_subs)
+                        sub_completer = WordCompleter(
+                            list(third_subs.keys()),
+                            meta_dict=third_meta,
+                            ignore_case=True,
+                            match_middle=True
+                        )
+                        yield from sub_completer.get_completions(document, complete_event)
+                elif len(parts) == 3 and not text.endswith(" "):
+                    sub_entry = subs.get(parts[1].lower())
+                    if isinstance(sub_entry, dict) and sub_entry.get("subs"):
+                        third_subs = sub_entry["subs"]
+                        third_meta = self._subs_meta(third_subs)
+                        sub_completer = WordCompleter(
+                            list(third_subs.keys()),
+                            meta_dict=third_meta,
+                            ignore_case=True,
+                            match_middle=True
+                        )
+                        yield from sub_completer.get_completions(document, complete_event)
 
 class TerminalUI:
     """Rich terminal interface for agent interaction"""
@@ -97,7 +134,12 @@ class TerminalUI:
         "/automata": {
             "desc": "Manage background tasks",
             "subs": {
-                "list": "List all scheduled tasks",
+                "list": {
+                    "desc": "List all scheduled tasks",
+                    "subs": {
+                        "brief": "List tasks (truncated prompts)"
+                    }
+                },
                 "add": "Add a new background task",
                 "remove": "Remove a task by ID",
                 "stop": "Stop a task by ID",

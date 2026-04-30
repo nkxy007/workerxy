@@ -350,6 +350,7 @@ async def process_automata_command(manager: AutomataManager, command: str, ui) -
         ui.console.print(
             "\n[bold]Commands:[/bold]\n"
             "  [green]list[/green]                        List all tasks\n"
+            "  [green]list brief[/green]                  List tasks (truncated prompts)\n"
             "  [green]add <prompt> every <N> <unit>[/green]   Add a task (e.g., 'add check ping every 5 minutes')\n"
             "  [green]<prompt> every <N> <unit>[/green]       Implicit add (e.g., 'check ping every 10min')\n"
             "  [green]change <id> every <N> <unit>[/green]    Change task interval (alias: update)\n"
@@ -364,18 +365,19 @@ async def process_automata_command(manager: AutomataManager, command: str, ui) -
 
     # Handle 'list'
     if cmd == "list":
+        brief = len(parts) > 1 and parts[1].lower() == "brief"
         tasks = manager.list_tasks()
         if not tasks:
             ui.console.print("[dim]No tasks scheduled.[/dim]")
         else:
             from rich.table import Table
             table = Table(title="Scheduled Tasks")
-            table.add_column("ID", style="cyan")
-            table.add_column("Prompt", style="white")
-            table.add_column("Interval", style="green")
-            table.add_column("End Time", style="blue")
-            table.add_column("Last Run", style="yellow")
-            table.add_column("Status", style="magenta")
+            table.add_column("ID", style="bold cyan")
+            table.add_column("Prompt", style="bright_white")
+            table.add_column("Interval", style="bright_green")
+            table.add_column("End Time", style="bright_cyan")
+            table.add_column("Last Run", style="bright_yellow")
+            table.add_column("Status", style="bold bright_magenta")
             
             for t in tasks:
                 interval_s = t.get("interval_seconds", 0)
@@ -416,7 +418,7 @@ async def process_automata_command(manager: AutomataManager, command: str, ui) -
                 from rich.markup import escape
                 table.add_row(
                     t["id"],
-                    escape(str(t.get("prompt", ""))),
+                    (lambda p: p[:100] + "…" if brief and len(p) > 100 else p)(escape(str(t.get("prompt", "")))),
                     interval_str,
                     end_time_str,
                     t.get("last_run", "Never"),
@@ -589,7 +591,12 @@ async def handle_automata_ui(ui, manager: AutomataManager):
     # Define structure for HierarchicalCompleter
     automata_structure = {
         "help": {"desc": "Show automata commands"},
-        "list": {"desc": "List all scheduled tasks"},
+        "list": {
+            "desc": "List all scheduled tasks",
+            "subs": {
+                "brief": "List tasks (truncated prompts)"
+            }
+        },
         "add": {"desc": "Add a new background task"},
         "change": {"desc": "Change the interval of an existing task"},
         "update": {"desc": "Update the interval of an existing task"},
