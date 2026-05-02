@@ -159,16 +159,22 @@ Decoupled communication system for remote agent interaction via Discord and Rabb
 
 | Component | Description | Launch Command |
 |---|---|---|
-| **Discord Bot** | Bridges Discord messages to RabbitMQ | `python net_deepagent_cli/communication/discord_bot.py` |
-| **Headless Agent** | Processes jobs from RabbitMQ (Worker Mode) | `python net_deepagent_cli/headless.py` |
+| **Discord Bot** | Bridges Discord messages to RabbitMQ | `workerxy discord` |
+| **Headless Agent** | Processes jobs from RabbitMQ (Worker Mode) | `workerxy headless` |
+| **A2A v1.0 Server** | Server-side A2A protocol implementation | `workerxy headless --a2a` |
 | **RabbitMQ Broker** | Reliable message delivery between bot and agent | `sudo systemctl start rabbitmq-server` |
 
 ### Key Features:
 - **Mention-to-Job**: Mentioning the bot on Discord automatically creates a job for the agent.
-- **Automatic Replies**: The agent's final textual response is automatically sent back to the Discord channel where it was mentioned.
-- **Channel Routing**: Supports routing messages to specific channels by name (e.g., `Network-jobs`).
-- **Structured Logging**: All activity is logged to `~/.net-deepagent/logs/main.log`. Use `--log-level` (default INFO) to control file detail, and `--monitor` (default matches log-level) to control screen detail.
-- **Worker Mode**: `headless.py` allows the agent to run 24/7 as a background worker without a terminal UI.
+- **A2A v1.0 Compliance**: Full implementation of the A2A protocol (HTTP+JSON/REST binding).
+- **Discovery**: Automatically serves Agent Card at `/.well-known/agent-card.json`.
+- **Async Tasking**: Supports long-running tasks via `/message:send` with `returnImmediately: true`.
+- **Streaming**: Native Server-Sent Events (SSE) support for real-time token streaming.
+- **Push Notifications**: Webhook-based push notifications for task status updates.
+- **Persistence**: SQLite-backed task store at `~/.net-deepagent/db/a2a_tasks.db`.
+- **Automatic Replies**: Discord responses are sent back to the original channel.
+- **Concurrent Execution**: Both RabbitMQ and A2A server run in the same process, sharing the agent context.
+
 
 ---
 

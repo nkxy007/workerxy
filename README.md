@@ -15,11 +15,12 @@ WorkerXY is a high-performance, agentic AI system designed to streamline network
 ## 🌟 Core Features
 
 ### 🤖 Intelligent Agent Core
-1. **Agent-to-Agent (A2A)**: Dynamically attach specialist agents at runtime via `/agents`.
-2. **Third-Party Plugins**: Define custom subagents declaratively in JSON files for runtime extensibility. ([Plugin Guide](file:///workerxy/documentation/PLUGINS.md))
-3. **Streaming TUI**: Real-time token-streaming cockpit with rich formatting.
-4. **Security Guardrails**: Mandatory approval for sensitive ops like shell/code execution.
-5. **Tool Announcements**: Real-time console feedback with human-readable descriptions for every tool call.
+2. **Agent-to-Agent (A2A)**: Dynamically attach specialist agents at runtime via `/agents`.
+3. **A2A v1.0 Compliant Server**: Launch a full HTTP+JSON/REST server in headless mode to serve other agents as a service provider.
+4. **Third-Party Plugins**: Define custom subagents declaratively in JSON files for runtime extensibility. ([Plugin Guide](file:///workerxy/documentation/PLUGINS.md))
+5. **Streaming TUI**: Real-time token-streaming cockpit with rich formatting.
+6. **Security Guardrails**: Mandatory approval for sensitive ops like shell/code execution.
+7. **Tool Announcements**: Real-time console feedback with human-readable descriptions for every tool call.
 
 ### 🧠 Persistent Memory & Skills
 *   **Long-term Memory**: Remembers past interactions across sessions.
@@ -94,11 +95,14 @@ Run the agent with intelligent context detection and a specific model configurat
 workerxy cli --model gpt-5.1-medium --subagent-model gpt-5.1-no-thinking --automatic-context-detection --association-window 5
 ```
 
-### 🤖 Custom Headless Worker
-Standard headless execution without the association overhead:
+### 🤖 Custom Headless Worker (RabbitMQ + A2A Server)
+Standard headless execution processing jobs from RabbitMQ, while simultaneously serving other agents via the A2A v1.0 protocol:
 ```bash
-workerxy headless --model gpt-5.1-medium --subagent-model gpt-5.1-no-thinking
+workerxy headless --model gpt-5.1-medium --a2a --a2a-port 5001
 ```
+- `--a2a`: Enables the A2A v1.0 compliant HTTP+JSON/REST server.
+- `--a2a-port`: Sets the server port (default: 5001).
+- SQLite persistence at `~/.net-deepagent/db/a2a_tasks.db`.
 
 ### 🔇 Independent Logging
 Control screen and file logging levels independently. Use the custom `NOTICE` level for a perfect balance of visibility:

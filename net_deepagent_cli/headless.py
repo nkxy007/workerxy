@@ -37,6 +37,11 @@ async def run_headless():
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"], help="Set the logging level")
     parser.add_argument("--hashicorp", action="store_true", help="Use HashiCorp Vault for credentials")
     
+    # A2A Server flags
+    parser.add_argument("--a2a", action="store_true", help="Enable A2A v1.0 server alongside RabbitMQ listener")
+    parser.add_argument("--a2a-port", type=int, default=5001, help="Port for A2A server (default: 5001)")
+    parser.add_argument("--a2a-host", default="0.0.0.0", help="Bind address for A2A server (default: 0.0.0.0)")
+    
     args = parser.parse_args()
 
     # Set log level immediately
@@ -73,14 +78,64 @@ async def run_headless():
             use_hashicorp=args.hashicorp
         )
         
-        # Step 2: Connect to RabbitMQ
+        # Concurrent tasks to run
+        background_tasks = []
+        
+        # Step 2a (optional): Launch A2A v1.0 server
+        if args.a2a:
+            import uvicorn
+            from a2a_capability.a2a_server import create_a2a_v1_app
+            
+            logger.info(f"🌐 Launching A2A v1.0 server on {args.a2a_host}:{args.a2a_port}...")
+            a2a_app = create_a2a_v1_app(
+                wrapped_agent=agent,
+                agent_name=f"{args.agent} (A2A)",
+                host=args.a2a_host,
+                port=args.a2a_port,
+            )
+            
+            # Run uvicorn as an asyncio task (non-blocking)
+            uvicorn_config = uvicorn.Config(
+                a2a_app,
+                host=args.a2a_host,
+                port=args.a2a_port,
+                log_level=args.log_level.lower(),
+                access_log=False,
+            )
+            uvicorn_server = uvicorn.Server(uvicorn_config)
+            background_tasks.append(asyncio.create_task(uvicorn_server.serve()))
+            logger.info(f"✅ A2A v1.0 server started — Agent Card at http://{args.a2a_host}:{args.a2a_port}/.well-known/agent-card.json")
+        
+        # Step 2b: Connect to RabbitMQ
         logger.info(f"Connecting to RabbitMQ at {rabbitmq_url}...")
         connection = await aio_pika.connect_robust(rabbitmq_url)
         
-        # Step 3: Start listener
+        # Step 3: Start listener (and A2A server if enabled) concurrently
         async with connection:
             logger.info("Agent starting listener loop...")
-            await run_agent_listener(agent, connection, ui=ui)
+            listener_task = asyncio.create_task(
+                run_agent_listener(agent, connection, ui=ui)
+            )
+            background_tasks.append(listener_task)
+            
+            # Wait for all tasks — first one to finish/fail triggers shutdown
+            done, pending = await asyncio.wait(
+                background_tasks,
+                return_when=asyncio.FIRST_EXCEPTION,
+            )
+            
+            # If any task raised an exception, propagate it
+            for task in done:
+                if task.exception():
+                    raise task.exception()
+            
+            # Cancel remaining tasks on clean shutdown
+            for task in pending:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
             
     except Exception as e:
         logger.error(f"Failed to run headless agent: {e}", exc_info=True)

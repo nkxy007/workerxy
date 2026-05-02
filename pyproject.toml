@@ -45,6 +45,9 @@ dependencies = [
     "google-genai",
     "hvac",
     "langchain-deepseek",
+    "aiosqlite",
+    "fastapi",
+    "uvicorn",
 ]
 
 [project.optional-dependencies]
