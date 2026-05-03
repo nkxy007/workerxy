@@ -1019,6 +1019,62 @@ async def jira_search_tickets(jql: str, intention: str, limit: int = 50) -> str:
         return result
 
 @mcp.tool()
+async def jira_get_attachments(issue_key: str, intention: str) -> str:
+    """Fetch attachments for a Jira issue by key.
+    Args:
+        issue_key (str): Jira issue key
+        intention (str): llm intention to call this tool
+    """
+    logger.debug(f"Executing tool: jira_get_attachments with args: issue_key={issue_key}")
+    logger.info(f"Intention: {intention}")
+    log_tool_call_to_csv(jira_get_attachments.__name__, intention, issue_key=issue_key)
+    if not jira_client:
+        result = "Jira Client is not initialized. Please check credentials."
+        logger.debug(f"Tool jira_get_attachments output: {result}")
+        return result
+    try:
+        details = jira_client.get_ticket_details(issue_key)
+        attachments = details.get("attachments", [])
+        if not attachments:
+            result = f"No attachments found for {issue_key}."
+            logger.debug(f"Tool jira_get_attachments output: {result}")
+            return result
+        result = json.dumps(attachments, indent=2)
+        logger.debug(f"Tool jira_get_attachments output: {result}")
+        return result
+    except Exception as e:
+        logger.error(f"Error fetching Jira attachments for {issue_key}: {e}\n{traceback.format_exc()}")
+        result = f"Error fetching Jira attachments: {e}"
+        logger.debug(f"Tool jira_get_attachments output: {result}")
+        return result
+
+@mcp.tool()
+async def jira_download_attachment(attachment_id: str, intention: str, output_dir: str = "~/.net-deepagent/attachments/jira") -> str:
+    """Download a Jira attachment by ID.
+    Args:
+        attachment_id (str): Jira attachment ID
+        intention (str): llm intention to call this tool
+        output_dir (str): output directory (default: ~/.net-deepagent/attachments/jira)
+    """
+    logger.debug(f"Executing tool: jira_download_attachment with args: attachment_id={attachment_id}, output_dir={output_dir}")
+    logger.info(f"Intention: {intention}")
+    log_tool_call_to_csv(jira_download_attachment.__name__, intention, attachment_id=attachment_id, output_dir=output_dir)
+    if not jira_client:
+        result = "Jira Client is not initialized. Please check credentials."
+        logger.debug(f"Tool jira_download_attachment output: {result}")
+        return result
+    try:
+        path = jira_client.download_attachment(attachment_id, save_dir=output_dir)
+        result = f"✓ Attachment {attachment_id} downloaded successfully to {path}"
+        logger.debug(f"Tool jira_download_attachment output: {result}")
+        return result
+    except Exception as e:
+        logger.error(f"Error downloading Jira attachment {attachment_id}: {e}\n{traceback.format_exc()}")
+        result = f"Error downloading Jira attachment: {e}"
+        logger.debug(f"Tool jira_download_attachment output: {result}")
+        return result
+
+@mcp.tool()
 async def cloud_ssh_tool(management_ip: str, cloud_provider: str, command: List[str], intention: str) -> str:
     """SSH into a cloud VM and run a CLI command such as AWS CLI, or AZure CLI, or GCP CLI commands.
     args:

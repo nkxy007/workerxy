@@ -47,6 +47,7 @@ Your responsibilities:
 - Transition issues through their workflow (e.g., to "In Progress", "Done") using `jira_transition_ticket`.
 - List available transitions for an issue using `jira_list_transitions`.
 - Search for tickets based on specific criteria or using JQL queries with `jira_get_recent_tickets`, `jira_get_tickets_by_assignee`, and `jira_search_tickets`.
+- for tickets with attachments, get attachments to enhance context depth and understanding.
 
 Always be professional and concise. Include relevant issue keys (e.g., PROJ-123) in your responses.
 """

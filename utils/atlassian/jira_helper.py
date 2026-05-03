@@ -156,7 +156,7 @@ class JiraClient:
         raw = self._request(
             "GET",
             f"issue/{issue_key}",
-            params={"expand": "renderedFields,names,changelog"},
+            params={"expand": "renderedFields,names,changelog,attachment"},
         )
 
         fields = raw.get("fields", {})
@@ -201,6 +201,16 @@ class JiraClient:
             "description": _extract_text(fields.get("description") or {}),
             "comments": comments,
             "changelog": changelog,
+            "attachments": [
+                {
+                    "id": a.get("id"),
+                    "filename": a.get("filename"),
+                    "size": a.get("size"),
+                    "mimeType": a.get("mimeType"),
+                    "created": a.get("created"),
+                }
+                for a in fields.get("attachment", [])
+            ],
         }
 
     def update_ticket(self, issue_key: str, fields: dict) -> dict:
@@ -266,6 +276,40 @@ class JiraClient:
         result = self._request("POST", f"issue/{issue_key}/transitions", payload=payload)
         log.info("Transition applied: %s", match["name"])
         return result
+
+    def download_attachment(self, attachment_id: str, save_dir: str = "~/.net-deepagent/attachments/jira") -> str:
+        """
+        Download an attachment by its ID and save it locally.
+        Returns the path to the downloaded file.
+        """
+        save_path = os.path.expanduser(save_dir)
+        os.makedirs(save_path, exist_ok=True)
+        
+        # First get attachment metadata to get filename and download url
+        meta_url = self._url(f"attachment/{attachment_id}")
+        resp = requests.get(meta_url, auth=self.auth, headers={"Accept": "application/json"}, timeout=30)
+        resp.raise_for_status()
+        meta = resp.json()
+        
+        filename = meta.get("filename", f"attachment_{attachment_id}")
+        content_url = meta.get("content")
+        
+        if not content_url:
+            raise ValueError(f"Attachment {attachment_id} has no download URL")
+            
+        file_path = os.path.join(save_path, filename)
+        
+        log.info("Downloading attachment %s to %s", attachment_id, file_path)
+        
+        # Download the file
+        r = requests.get(content_url, auth=self.auth, stream=True, timeout=60)
+        r.raise_for_status()
+        
+        with open(file_path, "wb") as f:
+            for chunk in r.iter_content(chunk_size=8192):
+                f.write(chunk)
+                
+        return file_path
 
     def search_tickets(
         self,
@@ -551,6 +595,16 @@ def cmd_search(args: argparse.Namespace) -> None:
     print(f"\n  {len(issues)} issue(s) found for JQL: {args.jql}")
     _print_issues(issues)
 
+def cmd_download_attachment(args: argparse.Namespace) -> None:
+    client = _load_client()
+    output_dir = args.output_dir
+    try:
+        path = client.download_attachment(args.attachment_id, save_dir=output_dir)
+        print(f"✓ Attachment downloaded to: {path}")
+    except Exception as e:
+        log.error("Failed to download attachment: %s", e)
+        sys.exit(1)
+
 
 # ---------------------------------------------------------------------------
 # Entry point
@@ -650,6 +704,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_src.add_argument("jql", help='JQL query string, e.g. \'project=PROJ AND status="To Do"\'.')
     p_src.add_argument("--limit", type=int, default=50, help="Max results (default 50).")
     p_src.set_defaults(func=cmd_search)
+
+    # --- download-attachment ---
+    p_dl = sub.add_parser("download-attachment", help="Download a ticket attachment by ID.")
+    p_dl.add_argument("attachment_id", help="Attachment ID")
+    p_dl.add_argument("--output-dir", default="~/.net-deepagent/attachments/jira", help="Directory to save the attachment")
+    p_dl.set_defaults(func=cmd_download_attachment)
 
     return parser
 
