@@ -285,6 +285,8 @@ class GeminiLiveRelay:
                         
                         if full_text:
                             logger.info(f"[{self.session_id}] Turn complete. Text: {full_text[:120]}")
+                            
+                            await self._send_json({"type": "turn_complete", "role": "model"})
 
                             if _TASK_READY_TOKEN in full_text:
                                 task_desc = full_text.split(_TASK_READY_TOKEN, 1)[1].strip()
@@ -299,8 +301,9 @@ class GeminiLiveRelay:
                 if "1008" in error_str and "GoAway" in error_str:
                     logger.info(f"[{self.session_id}] Gemini session expired (duration limit reached).")
                     await self._send_json({
-                        "type": "error", 
-                        "message": "The live session has expired due to time limits. Please click the microphone again to start a new session."
+                        "type": "status", 
+                        "state": "offline",
+                        "message": "Click on microphone to go online"
                     })
                 else:
                     logger.error(f"[{self.session_id}] gemini_to_browser error: {e}", exc_info=True)

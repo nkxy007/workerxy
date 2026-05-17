@@ -37,6 +37,11 @@ WorkerXY is a high-performance, agentic AI system designed to streamline network
 *   **Context Pruning**: Intelligent summarization as you approach token limits (85% threshold).
 *   **Input Protection**: Integrated guardrails to prevent prompt injections.
 
+### 🎙️ Live Voice Assistant
+*   **Real-time Audio**: Bidirectional voice interface powered by Gemini Live.
+*   **Two-Agent Handoff**: The voice assistant takes your request, asks clarifying questions, and seamlessly hands the task off to the Networking DeepAgent for execution.
+*   **Voice Readback**: Hears the final execution results naturally spoken back to you.
+
 ### 🌐 Supported AI Providers
 WorkerXY integrates with the industry's leading language model providers:
 *   **OpenAI**: GPT-4o, GPT-5.1, GPT-5.4 series
@@ -58,6 +63,9 @@ A high-performance terminal UI designed for operational awareness.
 ### 🌐 WorkerXY Dashboard (Streamlit)
 - **Visual Logs**: Watch tool execution and agent thoughts in real-time.
 - **Hot-Configuration**: Reload middlewares and settings without restarting.
+- **Voice Mode**: Integrated real-time microphone support.
+  > **Note for Chrome users accessing remotely via IP**: Chrome blocks microphone access on insecure origins (HTTP). To fix this, navigate to `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add your server's `http://IP:PORT`, enable the flag, and relaunch Chrome. 
+  Note: these flags are not needed if you are running the agent locally and it is using loopback as your destination IP address.
 
 ---
 

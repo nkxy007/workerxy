@@ -151,6 +151,7 @@ const WS_URL = `${WS_PROTO}://${WS_HOST}:8765/ws/${SESSION_ID}`;
 let ws=null, audioCtx=null, workletNode=null, analyser=null, micStream=null;
 let micActive=false, agentWorking=false;
 let reconnectAttempts=0;
+let currentMsg=null; // { role: 'user'|'model', text: '', el: HTMLElement }
 const MAX_RECONNECT=3;
 
 // ─── DOM refs ───────────────────────────────────────────────────────────────
@@ -205,6 +206,8 @@ function handleServerMessage(msg){
       onStatus(msg);break;
     case 'transcript':
       onTranscript(msg);break;
+    case 'turn_complete':
+      onTurnComplete(msg);break;
     case 'response':
       onResponse(msg);break;
     case 'audio_chunk':
@@ -235,6 +238,9 @@ function onStatus(msg){
     appendSystem('Task cancelled.');
     setStatus('connected','🟢 Ready');
   }
+  else if(s==='offline'){
+    setStatus('offline','🔴 Offline', msg.message);
+  }
   else if(s==='reconnecting'){
     setStatus('error',msg.message||'Reconnecting…');
   }
@@ -246,11 +252,32 @@ function onTranscript(msg){
   removeWorking();
 
   const role=msg.role==='user'?'user':'model';
-  const label=msg.role==='user'?'You':'WorkerXY';
-  appendMsg(role, label, msg.text);
+  
+  if (!currentMsg || currentMsg.role !== role) {
+    // Start a new message bubble
+    const label=msg.role==='user'?'You':'WorkerXY';
+    const el=document.createElement('div');
+    el.className=`msg ${role}`;
+    const time=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+    el.innerHTML=`<div class="msg-meta">${label} · ${time}</div>
+      <div class="bubble"></div>`;
+    chat.appendChild(el);
+    currentMsg = { role: role, text: '', el: el.querySelector('.bubble') };
+  }
+  
+  // Append text
+  currentMsg.text += msg.text;
+  currentMsg.el.textContent = currentMsg.text;
+  
   scrollDown();
 
   if(role==='model') setStatus('listening','🟢 Listening…');
+}
+
+function onTurnComplete(msg){
+  if (currentMsg && currentMsg.role === msg.role) {
+    currentMsg = null;
+  }
 }
 
 function onResponse(msg){
@@ -324,8 +351,10 @@ function escHtml(s){
 }
 
 // ─── Status badge ────────────────────────────────────────────────────────────
-function setStatus(cls, text){
+function setStatus(cls, text, title=''){
   badge.className='';badge.classList.add(cls);badge.textContent=text;
+  if(title) badge.title=title;
+  else badge.removeAttribute('title');
 }
 
 // ─── Toast ───────────────────────────────────────────────────────────────────
