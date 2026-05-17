@@ -288,7 +288,7 @@ class GeminiLiveRelay:
 
                             if _TASK_READY_TOKEN in full_text:
                                 task_desc = full_text.split(_TASK_READY_TOKEN, 1)[1].strip()
-                                await self._dispatch_agent(task_desc)
+                                await self._dispatch_agent(task_desc, session)
 
                             elif _TASK_CANCELLED_TOKEN in full_text:
                                 await self._send_json({"type": "status", "state": "cancelled"})
@@ -302,7 +302,7 @@ class GeminiLiveRelay:
     # Agent dispatch
     # ------------------------------------------------------------------
 
-    async def _dispatch_agent(self, task_description: str):
+    async def _dispatch_agent(self, task_description: str, session):
         """Spawn the DeepAgent for the confirmed task."""
         logger.info(f"[{self.session_id}] Dispatching agent. Task: {task_description[:120]}")
         await self._send_json({
@@ -322,6 +322,19 @@ class GeminiLiveRelay:
                     "text": result["text"],
                     "artifacts": result["artifacts"],
                 })
+
+                # --- NEW: Ask Gemini Live to read the response out loud ---
+                prompt = (
+                    "The task is complete. Here is the final response from the DeepAgent. "
+                    "Please read this summary aloud to the user in a natural, conversational tone. "
+                    f"Do not read out the code blocks, just summarize it:\n\n{result['text']}"
+                )
+                from google.genai import types
+                await session.send_client_content(
+                    turns=types.Content(role="user", parts=[types.Part(text=prompt)]),
+                    turn_complete=True,
+                )
+
                 logger.info(f"[{self.session_id}] Agent complete. Result length: {len(result['text'])}")
             except Exception as e:
                 logger.error(f"[{self.session_id}] Agent error: {e}", exc_info=True)
