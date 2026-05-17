@@ -5,14 +5,14 @@ license: Apache-2.0
 metadata:
   author: eve-ng-skill
   version: "1.0"
-  requires: evengsdk, Python 3.8+, EVE-NG instance
+  requires: Python 3.8+, requests, click, pyyaml, jinja2, EVE-NG instance
 ---
 
 # EVE-NG Emulator Skill
 
 ## Overview
 
-EVE-NG (Emulated Virtual Environment - Next Generation) is a powerful network emulation platform that allows you to create virtual network labs with routers, switches, firewalls, and other network devices. This skill enables you to programmatically manage EVE-NG labs using the `evengsdk` Python library and CLI tools.
+EVE-NG (Emulated Virtual Environment - Next Generation) is a powerful network emulation platform that allows you to create virtual network labs with routers, switches, firewalls, and other network devices. This skill enables you to programmatically manage EVE-NG labs using the `eveng_helper.py` Python script and CLI tools.
 
 **What this skill provides:**
 - Automated lab creation and management
@@ -40,11 +40,11 @@ Use this skill when you need to:
 
 ## Installation & Setup
 
-### Install evengsdk
+### Install dependencies
 
 ```bash
 # Install the library
-pip install eve-ng
+pip install requests click pyyaml jinja2
 
 # Verify installation
 eve-ng --help
@@ -55,6 +55,7 @@ eve-ng --help
 Create a `.env` file or export variables:
 
 ```bash
+# values below are place holders real values are in network-facts-and-procedures skill or environment variables.
 export EVE_NG_HOST=192.168.1.100
 export EVE_NG_USERNAME=admin
 export EVE_NG_PASSWORD=eve
@@ -67,19 +68,13 @@ export EVE_NG_LAB_PATH='/mylab.unl'
 ### Test Connectivity
 
 ```python
-from evengsdk.client import EvengClient
+from utils.eveng_helper import EvengClient
 
 # Create client
-client = EvengClient("192.168.1.100", log_file="eve.log", ssl_verify=False)
-
-# Disable SSL warnings for self-signed certificates
-client.disable_insecure_warnings()
-
-# Login
-client.login(username="admin", password="eve")
+client = EvengClient("192.168.1.100", username="admin", password="eve", ssl_verify=False, log_level="INFO")
 
 # Test API access
-templates = client.api.list_node_templates()
+templates = client.list_node_templates()
 print(f"Available templates: {len(templates['data'])}")
 
 # Logout
@@ -126,10 +121,9 @@ client.logout()
 #### Create a Lab
 
 ```python
-from evengsdk.client import EvengClient
+from utils.eveng_helper import EvengClient
 
-client = EvengClient("192.168.1.100", ssl_verify=False)
-client.login(username="admin", password="eve")
+client = EvengClient("192.168.1.100", username="admin", password="eve", ssl_verify=False)
 
 # Define lab
 lab = {
@@ -139,7 +133,7 @@ lab = {
 }
 
 # Create lab
-response = client.api.create_lab(**lab)
+response = client.create_lab(**lab)
 if response['status'] == "success":
     print(f"Lab created: {lab['name']}")
     lab_path = f"{lab['path']}{lab['name']}.unl"
@@ -153,9 +147,9 @@ client.logout()
 
 ```python
 # List all labs
-labs = client.api.list_labs()
-for lab in labs['data']:
-    print(f"Lab: {lab['name']} - Path: {lab['path']}")
+folders = client.list_folders()
+for folder in folders.get('data', {}):
+    print(f"Folder: {folder.get('name')} - Path: {folder.get('path')}")
 ```
 
 #### Delete a Lab
@@ -163,7 +157,7 @@ for lab in labs['data']:
 ```python
 # Delete lab
 lab_path = "/my_network_lab.unl"
-response = client.api.delete_lab(lab_path)
+response = client.delete_lab(lab_path)
 ```
 
 ### 2. Node Management
@@ -200,7 +194,7 @@ nodes = [
 
 # Add nodes to lab
 for node in nodes:
-    response = client.api.add_node(lab_path, **node)
+    response = client.add_node(lab_path, **node)
     print(f"Added node: {node['name']}")
 ```
 
@@ -208,7 +202,7 @@ for node in nodes:
 
 ```python
 # Get all available node templates
-templates = client.api.list_node_templates()
+templates = client.list_node_templates()
 for template_name, template_desc in templates['data'].items():
     print(f"{template_name}: {template_desc}")
 ```
@@ -217,14 +211,14 @@ for template_name, template_desc in templates['data'].items():
 
 ```python
 # Start all nodes in lab
-client.api.start_all_nodes(lab_path)
+client.start_all_nodes(lab_path)
 
 # Stop all nodes
-client.api.stop_all_nodes(lab_path)
+client.stop_all_nodes(lab_path)
 
 # Start specific node
 node_id = 1
-client.api.start_node(lab_path, node_id)
+client.start_node(lab_path, node_id)
 ```
 
 ### 3. Network Management
@@ -241,7 +235,7 @@ mgmt_cloud = {
     "visibility": 1
 }
 
-response = client.api.add_lab_network(lab_path, **mgmt_cloud)
+response = client.add_lab_network(lab_path, **mgmt_cloud)
 print(f"Created network: {mgmt_cloud['name']}")
 ```
 
@@ -255,7 +249,7 @@ internal_net = {
     "visibility": 1
 }
 
-client.api.add_lab_network(lab_path, **internal_net)
+client.add_lab_network(lab_path, **internal_net)
 ```
 
 ### 4. Link Management
@@ -273,7 +267,7 @@ mgmt_connections = [
 ]
 
 for link in mgmt_connections:
-    client.api.connect_node_to_cloud(lab_path, **link)
+    client.connect_node_to_cloud(lab_path, **link)
     print(f"Connected {link['src']} to {link['dst']}")
 ```
 
@@ -287,7 +281,7 @@ p2p_links = [
 ]
 
 for link in p2p_links:
-    client.api.connect_node_to_node(lab_path, **link)
+    client.connect_node_to_node(lab_path, **link)
     print(f"Connected {link['src']}:{link['src_label']} to {link['dst']}:{link['dst_label']}")
 ```
 
@@ -420,10 +414,10 @@ eve-ng lab create-from-topology \
   --template-dir templates/
 
 # Using Python
-from evengsdk.topology import TopologyBuilder
+from utils.eveng_helper import TopologyBuilder
 
-builder = TopologyBuilder(client)
-builder.build_from_yaml("topologies/leaf-spine-lab.yml", template_dir="templates/")
+builder = TopologyBuilder(client, template_dir="templates/")
+builder.build("topologies/leaf-spine-lab.yml")
 ```
 
 ## CLI Usage Examples
@@ -483,15 +477,12 @@ eve-ng show-template --template veos
 ## Complete Example: Leaf-Spine Topology
 
 ```python
-from evengsdk.client import EvengClient
+from utils.eveng_helper import EvengClient
 
 def create_leaf_spine_lab():
     # Initialize client
-    client = EvengClient("192.168.1.100", ssl_verify=False, protocol="http")
-    client.disable_insecure_warnings()
-    client.login(username="admin", password="eve")
-    client.set_log_level("INFO")
-    
+    client = EvengClient("192.168.1.100", username="admin", password="eve", ssl_verify=False, protocol="http")
+                
     # Create lab
     lab = {
         "name": "leaf_spine_lab",
@@ -499,7 +490,7 @@ def create_leaf_spine_lab():
         "path": "/"
     }
     
-    resp = client.api.create_lab(**lab)
+    resp = client.create_lab(**lab)
     if resp['status'] != "success":
         print(f"Error creating lab: {resp}")
         return
@@ -509,7 +500,7 @@ def create_leaf_spine_lab():
     
     # Create management network
     mgmt_cloud = {"name": "mgmt", "network_type": "pnet1"}
-    client.api.add_lab_network(lab_path, **mgmt_cloud)
+    client.add_lab_network(lab_path, **mgmt_cloud)
     print("Created management network")
     
     # Define spine switches
@@ -529,13 +520,13 @@ def create_leaf_spine_lab():
     # Add all nodes
     all_nodes = spines + leaves
     for node in all_nodes:
-        client.api.add_node(lab_path, **node)
+        client.add_node(lab_path, **node)
         print(f"Added node: {node['name']}")
     
     # Connect all nodes to management
     for node in all_nodes:
         link = {"src": node['name'], "src_label": "Management1", "dst": "mgmt"}
-        client.api.connect_node_to_cloud(lab_path, **link)
+        client.connect_node_to_cloud(lab_path, **link)
     print("Connected all nodes to management network")
     
     # Create spine-to-leaf links (full mesh)
@@ -547,7 +538,7 @@ def create_leaf_spine_lab():
                 "dst": leaf['name'],
                 "dst_label": f"Ethernet{spines.index(spine) + 1}"
             }
-            client.api.connect_node_to_node(lab_path, **link)
+            client.connect_node_to_node(lab_path, **link)
             print(f"Connected {link['src']}:{link['src_label']} to {link['dst']}:{link['dst_label']}")
     
     print("\n✅ Lab creation complete!")
@@ -568,7 +559,7 @@ if __name__ == "__main__":
 def create_hub_spoke(client, lab_path):
     # Hub router
     hub = {"name": "hub-router", "template": "vios", "image": "vios-15.6", "left": 300, "top": 200}
-    client.api.add_node(lab_path, **hub)
+    client.add_node(lab_path, **hub)
     
     # Spoke routers
     spokes = [
@@ -578,7 +569,7 @@ def create_hub_spoke(client, lab_path):
     ]
     
     for spoke in spokes:
-        client.api.add_node(lab_path, **spoke)
+        client.add_node(lab_path, **spoke)
         
         # Connect spoke to hub
         link = {
@@ -587,7 +578,7 @@ def create_hub_spoke(client, lab_path):
             "dst": spoke['name'],
             "dst_label": "GigabitEthernet0/0"
         }
-        client.api.connect_node_to_node(lab_path, **link)
+        client.connect_node_to_node(lab_path, **link)
 ```
 
 ### Full Mesh Topology
@@ -596,7 +587,7 @@ def create_hub_spoke(client, lab_path):
 def create_full_mesh(client, lab_path, nodes):
     # Add all nodes
     for node in nodes:
-        client.api.add_node(lab_path, **node)
+        client.add_node(lab_path, **node)
     
     # Create full mesh connections
     interface_counter = {}
@@ -609,7 +600,7 @@ def create_full_mesh(client, lab_path, nodes):
                 "dst": node2['name'],
                 "dst_label": f"Ethernet{interface_counter.get(node2['name'], 0)}"
             }
-            client.api.connect_node_to_node(lab_path, **link)
+            client.connect_node_to_node(lab_path, **link)
             interface_counter[node1['name']] += 1
             interface_counter[node2['name']] = interface_counter.get(node2['name'], 0) + 1
 ```
@@ -628,10 +619,9 @@ response = requests.get("http://192.168.1.100/api/status")
 print(response.status_code)
 
 # Verify credentials
-client = EvengClient("192.168.1.100")
+client = EvengClient("192.168.1.100", username="admin", password="eve")
 try:
-    client.login(username="admin", password="eve")
-    print("✅ Login successful")
+        print("✅ Login successful")
 except Exception as e:
     print(f"❌ Login failed: {e}")
 ```
@@ -643,7 +633,7 @@ except Exception as e:
 **Solution**:
 ```python
 # List available templates
-templates = client.api.list_node_templates()
+templates = client.list_node_templates()
 available = [t for t in templates['data'].keys() if 'missing' not in templates['data'][t]]
 print(f"Available templates: {available}")
 
@@ -680,7 +670,6 @@ eve-ng node show --lab-path /test-lab.unl --node-id 1
 **Solutions**:
 ```python
 # Ensure proper login
-client.login(username="admin", password="eve")
 
 # Check session is active
 # Re-login if needed after long idle periods
@@ -722,13 +711,13 @@ nodes = [
 
 ```python
 # Stop nodes when not in use
-client.api.stop_all_nodes(lab_path)
+client.stop_all_nodes(lab_path)
 
 # Delete unused labs
-client.api.delete_lab("/old-lab.unl")
+client.delete_lab("/old-lab.unl")
 
 # Monitor EVE-NG resources
-status = client.api.get_server_status()
+status = client.get_server_status()
 print(f"CPU: {status['cpu']}%, RAM: {status['ram']}%")
 ```
 
@@ -757,7 +746,7 @@ config = {
 ```python
 def safe_lab_creation(client, lab_config):
     try:
-        response = client.api.create_lab(**lab_config)
+        response = client.create_lab(**lab_config)
         if response['status'] == 'success':
             return response
         else:
@@ -809,7 +798,7 @@ def safe_lab_creation(client, lab_config):
 test-network-automation:
   stage: test
   script:
-    - pip install eve-ng ansible
+    - pip install requests click pyyaml jinja2 ansible
     - eve-ng lab create-from-topology -t test-topology.yml
     - ansible-playbook -i eve-inventory.yml test-playbook.yml
     - eve-ng lab delete --path /test-topology.unl
@@ -856,8 +845,8 @@ class EVELabManager:
     
     def cleanup(self, lab_path):
         """Stop and delete lab"""
-        self.client.api.stop_all_nodes(lab_path)
-        self.client.api.delete_lab(lab_path)
+        self.client.stop_all_nodes(lab_path)
+        self.client.delete_lab(lab_path)
     
     def __enter__(self):
         return self
@@ -901,20 +890,19 @@ eve-ng show-status
 ### Python Quick Start
 
 ```python
-from evengsdk.client import EvengClient
+from utils.eveng_helper import EvengClient
 
 # Connect
 client = EvengClient("host", ssl_verify=False)
-client.login(username="admin", password="eve")
 
 # Create lab
-client.api.create_lab(name="lab", description="desc", path="/")
+client.create_lab(name="lab", description="desc", path="/")
 
 # Add node
-client.api.add_node("/lab.unl", name="r1", template="vios", image="vios-15.6")
+client.add_node("/lab.unl", name="r1", template="vios", image="vios-15.6")
 
 # Create link
-client.api.connect_node_to_node("/lab.unl", src="r1", src_label="Gi0/0", 
+client.connect_node_to_node("/lab.unl", src="r1", src_label="Gi0/0", 
                                   dst="r2", dst_label="Gi0/0")
 
 # Cleanup

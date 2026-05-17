@@ -58,6 +58,7 @@ eval = [
 
 [project.scripts]
 workerxy = "net_deepagent_cli.entrypoint:main"
+eve-ng = "utils.eveng_helper:main"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
