@@ -38,6 +38,12 @@ from enum import Enum
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+class DeviceCommandDetails(BaseModel):
+    management_ip: str = Field(description="Management IP of the device")
+    model: str = Field(default="cisco", description="Model of the device (e.g. cisco, juniper)")
+    commands: List[str] = Field(description="List of commands to run on the device")
+    privileged: bool = Field(default=False, description="Whether to run the commands in privileged mode")
+
 
 from net_deepagent_cli.communication.logger import setup_logger, set_log_level
 
@@ -497,6 +503,47 @@ async def net_run_commands_on_device(device_management_ip: str, commands: List[s
         result = f"Error running commands: {type(e).__name__}: {e}"
         logger.debug(f"Tool net_run_commands_on_device output: {result}")
         return result
+
+@mcp.tool()
+async def net_run_commands_on_multiple_devices(devices_details: List[DeviceCommandDetails], intention: str) -> str:
+    """Run a list of commands on multiple network devices via SSH
+    args:
+        devices_details (List[DeviceCommandDetails]): details of devices and commands(these include management_ip, device model,commands to run, privileged mode)
+        intention (str): llm intention to call this tool
+    returns:
+        str: concatenated output from those multiple devices
+    """
+    logger.debug(f"Executing tool: net_run_commands_on_multiple_devices with {len(devices_details)} devices")
+    logger.info(f"Intention: {intention}")
+    
+    details_dict = [dev.model_dump() if hasattr(dev, "model_dump") else getattr(dev, "dict", lambda: dev)() for dev in devices_details]
+    log_tool_call_to_csv(net_run_commands_on_multiple_devices.__name__, intention, devices_details=details_dict)
+    
+    output = ""
+    for device_detail in devices_details:
+        ip = device_detail.management_ip
+        commands = device_detail.commands
+        privileged = device_detail.privileged
+        model = device_detail.model
+        
+        output += f"\n{'='*40}\nResults for Device: {ip} (Model: {model})\n{'='*40}\n"
+        logger.info(f"Running commands on {ip}: {commands}")
+        try:
+            device = DeviceSSHSession(ip, model=model)
+            if privileged:
+                for command in commands:
+                    _output = device.execute_privileged_command(command)
+                    output += f"Command: {command}\nOutput: {_output}\n"
+            else:
+                for command in commands:
+                    _output = device.execute_command(command)
+                    output += f"Command: {command}\nOutput: {_output}\n"
+        except Exception as e:
+            logger.error(f"Error running commands on {ip}: {e}\n{traceback.format_exc()}")
+            output += f"Error running commands on {ip}: {type(e).__name__}: {e}\n"
+            
+    logger.debug(f"Tool net_run_commands_on_multiple_devices output complete.")
+    return output
 
 @mcp.tool()
 async def servicenow_get_incidents_by_priority(priority: int, intention: str) -> str:
