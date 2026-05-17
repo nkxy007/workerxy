@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WorkerXY — Voice Interface</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#0f1117;--surface:#1a1d27;--surface2:#22263a;
+  --accent:#667eea;--accent2:#764ba2;
+  --text:#e8eaf0;--muted:#7a7f94;
+  --user-bg:linear-gradient(135deg,#667eea,#764ba2);
+  --agent-bg:#22263a;
+  --border:#2e3250;
+  --success:#22c55e;--error:#ef4444;--warn:#f59e0b;
+}
+body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:column;overflow:hidden}
+
+/* Header */
+header{display:flex;align-items:center;gap:12px;padding:14px 20px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0}
+header .logo{width:32px;height:32px;background:var(--user-bg);border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:16px}
+header h1{font-size:15px;font-weight:600;flex:1}
+#status-badge{font-size:11px;font-weight:500;padding:4px 10px;border-radius:20px;background:#1e293b;color:var(--muted);border:1px solid var(--border);transition:all .3s}
+#status-badge.connected{color:var(--success);border-color:var(--success);background:rgba(34,197,94,.1)}
+#status-badge.listening{color:var(--accent);border-color:var(--accent);background:rgba(102,126,234,.1)}
+#status-badge.working{color:var(--warn);border-color:var(--warn);background:rgba(245,158,11,.1)}
+#status-badge.error{color:var(--error);border-color:var(--error);background:rgba(239,68,68,.1)}
+
+/* Chat panel */
+#chat{flex:1;overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:14px;scroll-behavior:smooth}
+#chat::-webkit-scrollbar{width:4px}
+#chat::-webkit-scrollbar-track{background:transparent}
+#chat::-webkit-scrollbar-thumb{background:var(--border);border-radius:2px}
+
+.msg{display:flex;flex-direction:column;max-width:78%;animation:fadeUp .25s ease}
+.msg.user{align-self:flex-end;align-items:flex-end}
+.msg.model{align-self:flex-start;align-items:flex-start}
+@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+
+.msg-meta{font-size:10px;color:var(--muted);margin-bottom:4px}
+.bubble{padding:12px 16px;border-radius:16px;font-size:13.5px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+.msg.user .bubble{background:var(--user-bg);color:#fff;border-bottom-right-radius:4px}
+.msg.model .bubble{background:var(--agent-bg);color:var(--text);border:1px solid var(--border);border-bottom-left-radius:4px}
+.msg.system .bubble{background:transparent;color:var(--muted);font-size:12px;font-style:italic;border:none;padding:4px 0}
+
+/* Typing indicator */
+.typing-dots{display:flex;gap:4px;padding:14px 16px}
+.typing-dots span{width:6px;height:6px;border-radius:50%;background:var(--muted);animation:bounce .9s infinite}
+.typing-dots span:nth-child(2){animation-delay:.2s}
+.typing-dots span:nth-child(3){animation-delay:.4s}
+@keyframes bounce{0%,80%,100%{transform:translateY(0)}40%{transform:translateY(-6px)}}
+
+/* Working spinner */
+.working-card{display:flex;align-items:center;gap:10px;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px 16px;font-size:13px;color:var(--warn)}
+.spinner{width:16px;height:16px;border:2px solid var(--border);border-top-color:var(--warn);border-radius:50%;animation:spin .7s linear infinite;flex-shrink:0}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* Artifact card */
+.artifact-card{background:#0d1117;border:1px solid var(--border);border-radius:12px;overflow:hidden;margin-top:8px;font-size:12px;width:100%;max-width:560px}
+.artifact-header{display:flex;align-items:center;justify-content:space-between;padding:8px 14px;background:#161b22;border-bottom:1px solid var(--border);color:var(--muted)}
+.artifact-header span{font-weight:500;color:var(--text)}
+.artifact-header button{background:none;border:1px solid var(--border);color:var(--muted);padding:2px 10px;border-radius:6px;cursor:pointer;font-size:11px;transition:all .2s}
+.artifact-header button:hover{color:var(--text);border-color:var(--accent)}
+.artifact-body{max-height:280px;overflow-y:auto}
+.artifact-body pre{margin:0;padding:12px;font-size:12px;line-height:1.5}
+
+/* Waveform canvas */
+#waveform{display:block;width:100%;height:40px;background:var(--surface2);border-radius:8px}
+
+/* Controls */
+footer{background:var(--surface);border-top:1px solid var(--border);padding:14px 20px;flex-shrink:0}
+.wave-row{margin-bottom:10px}
+.controls{display:flex;align-items:center;gap:10px}
+#mic-btn{width:48px;height:48px;border-radius:50%;border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;transition:all .25s;background:var(--user-bg);color:#fff;box-shadow:0 4px 14px rgba(102,126,234,.4)}
+#mic-btn:hover{transform:scale(1.07)}
+#mic-btn.active{background:linear-gradient(135deg,#ef4444,#b91c1c);animation:pulse 1.5s infinite}
+#mic-btn.disabled{background:#2e3250;color:var(--muted);box-shadow:none;cursor:not-allowed}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(239,68,68,.4)}50%{box-shadow:0 0 0 10px rgba(239,68,68,0)}}
+.text-row{display:flex;gap:8px;flex:1}
+#text-input{flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;color:var(--text);padding:10px 14px;font-size:13px;font-family:inherit;outline:none;transition:border-color .2s}
+#text-input:focus{border-color:var(--accent)}
+#text-input::placeholder{color:var(--muted)}
+#send-btn{background:var(--user-bg);border:none;color:#fff;padding:10px 18px;border-radius:10px;cursor:pointer;font-size:13px;font-weight:500;white-space:nowrap;transition:opacity .2s}
+#send-btn:hover{opacity:.85}
+.mic-hint{font-size:11px;color:var(--muted);text-align:center;margin-top:8px}
+
+/* Toast */
+#toast{position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#1e293b;border:1px solid var(--border);color:var(--text);padding:10px 18px;border-radius:10px;font-size:13px;display:none;z-index:99;max-width:360px;text-align:center}
+#toast.show{display:block;animation:fadeUp .25s ease}
+#toast.err{border-color:var(--error);color:var(--error)}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">🎙️</div>
+  <h1>WorkerXY — Voice Interface</h1>
+  <span id="status-badge">Connecting…</span>
+</header>
+
+<div id="chat">
+  <div class="msg system"><div class="bubble">Click the mic button to start speaking. WorkerXY will understand your task and get to work.</div></div>
+</div>
+
+<footer>
+  <div class="wave-row"><canvas id="waveform"></canvas></div>
+  <div class="controls">
+    <button id="mic-btn" title="Toggle microphone">🎤</button>
+    <div class="text-row">
+      <input id="text-input" type="text" placeholder="Or type your message…" autocomplete="off">
+      <button id="send-btn">Send ↵</button>
+    </div>
+  </div>
+  <div class="mic-hint">Speak naturally — WorkerXY will ask if it needs more info before starting the task.</div>
+</footer>
+
+<div id="toast"></div>
+
+<!-- AudioWorklet processor inlined as a blob -->
+<script id="worklet-src" type="text/plain">
+class PCMProcessor extends AudioWorkletProcessor {
+  constructor(){super();this._buf=[];this._TARGET=2048}
+  process(inputs){
+    const ch=inputs[0]?.[0];if(!ch)return true;
+    for(const s of ch)this._buf.push(s);
+    while(this._buf.length>=this._TARGET){
+      const chunk=this._buf.splice(0,this._TARGET);
+      const i16=new Int16Array(this._TARGET);
+      for(let i=0;i<this._TARGET;i++)i16[i]=Math.max(-32768,Math.min(32767,chunk[i]*32767));
+      this.port.postMessage(i16.buffer,[i16.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor('pcm-processor',PCMProcessor);
+</script>
+
+<script>
+// ─── State ─────────────────────────────────────────────────────────────────
+const params=new URLSearchParams(location.search);
+const SESSION_ID=params.get('session')||'voice-'+Date.now();
+const WS_HOST = window.location.hostname || 'localhost';
+const WS_PROTO = window.location.protocol === 'https:' ? 'wss' : 'ws';
+const WS_URL = `${WS_PROTO}://${WS_HOST}:8765/ws/${SESSION_ID}`;
+
+let ws=null, audioCtx=null, workletNode=null, analyser=null, micStream=null;
+let micActive=false, agentWorking=false;
+let reconnectAttempts=0;
+const MAX_RECONNECT=3;
+
+// ─── DOM refs ───────────────────────────────────────────────────────────────
+const chat=document.getElementById('chat');
+const micBtn=document.getElementById('mic-btn');
+const textInput=document.getElementById('text-input');
+const sendBtn=document.getElementById('send-btn');
+const badge=document.getElementById('status-badge');
+const canvas=document.getElementById('waveform');
+const ctx2d=canvas.getContext('2d');
+
+// ─── WebSocket ───────────────────────────────────────────────────────────────
+function connect(){
+  ws=new WebSocket(WS_URL);
+  ws.binaryType='arraybuffer';
+
+  ws.onopen=()=>{
+    reconnectAttempts=0;
+    setStatus('connected','🟢 Ready');
+    appendSystem('Connected to WorkerXY.');
+  };
+
+  ws.onmessage=e=>{
+    if(e.data instanceof ArrayBuffer){
+      // Phase 2: audio chunks from Gemini
+      playAudioChunk(e.data);
+      return;
+    }
+    let msg;
+    try{msg=JSON.parse(e.data)}catch{return}
+    handleServerMessage(msg);
+  };
+
+  ws.onclose=()=>{
+    setStatus('error','🔴 Disconnected');
+    stopMic();
+    if(reconnectAttempts<MAX_RECONNECT){
+      reconnectAttempts++;
+      appendSystem(`Connection lost. Reconnecting (${reconnectAttempts}/${MAX_RECONNECT})…`);
+      setTimeout(connect, 2000*reconnectAttempts);
+    } else {
+      appendSystem('Could not reconnect. Please refresh the page.');
+    }
+  };
+
+  ws.onerror=()=>setStatus('error','⚠️ Error');
+}
+
+function handleServerMessage(msg){
+  switch(msg.type){
+    case 'status':
+      onStatus(msg);break;
+    case 'transcript':
+      onTranscript(msg);break;
+    case 'response':
+      onResponse(msg);break;
+    case 'audio_chunk':
+      playAudioChunkB64(msg.data,msg.sample_rate||24000);break;
+    case 'interrupted':
+      clearAudioQueue();break;
+    case 'error':
+      showToast(msg.message||'An error occurred','err');
+      setStatus('error','⚠️ Error');break;
+    case 'pong':break;
+  }
+}
+
+function onStatus(msg){
+  const s=msg.state;
+  if(s==='connected'){setStatus('connected','🟢 Ready')}
+  else if(s==='agent_working'){
+    agentWorking=true;
+    setStatus('working','⚙️ Agent working…');
+    removeWorking();
+    const card=document.createElement('div');
+    card.className='msg model';card.id='working-card';
+    card.innerHTML=`<div class="msg-meta">WorkerXY</div>
+      <div class="working-card"><div class="spinner"></div><span>Agent is working on your task…</span></div>`;
+    chat.appendChild(card);scrollDown();
+  }
+  else if(s==='cancelled'){
+    appendSystem('Task cancelled.');
+    setStatus('connected','🟢 Ready');
+  }
+  else if(s==='reconnecting'){
+    setStatus('error',msg.message||'Reconnecting…');
+  }
+}
+
+function onTranscript(msg){
+  // Remove typing indicator if present
+  document.getElementById('typing')?.remove();
+  removeWorking();
+
+  const role=msg.role==='user'?'user':'model';
+  const label=msg.role==='user'?'You':'WorkerXY';
+  appendMsg(role, label, msg.text);
+  scrollDown();
+
+  if(role==='model') setStatus('listening','🟢 Listening…');
+}
+
+function onResponse(msg){
+  agentWorking=false;
+  removeWorking();
+
+  // Main text response
+  if(msg.text){
+    appendMsg('model','WorkerXY',msg.text);
+  }
+  // Artifact cards
+  if(msg.artifacts&&msg.artifacts.length){
+    msg.artifacts.forEach(a=>appendArtifact(a));
+  }
+  setStatus('connected','🟢 Ready');
+  scrollDown();
+}
+
+// ─── Chat rendering ──────────────────────────────────────────────────────────
+function appendMsg(role, label, text){
+  const el=document.createElement('div');
+  el.className=`msg ${role}`;
+  const time=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+  el.innerHTML=`<div class="msg-meta">${label} · ${time}</div>
+    <div class="bubble">${escHtml(text)}</div>`;
+  chat.appendChild(el);
+}
+
+function appendSystem(text){
+  const el=document.createElement('div');
+  el.className='msg system';
+  el.innerHTML=`<div class="bubble">${escHtml(text)}</div>`;
+  chat.appendChild(el);
+  scrollDown();
+}
+
+function appendArtifact(a){
+  const id='art-'+Math.random().toString(36).slice(2);
+  const el=document.createElement('div');
+  el.className='msg model';
+  el.innerHTML=`
+    <div class="artifact-card">
+      <div class="artifact-header">
+        <span>📄 ${escHtml(a.name||'Artifact')} ${a.language?`<small>(${escHtml(a.language)})</small>`:''}  </span>
+        <button onclick="copyArt('${id}')">Copy</button>
+      </div>
+      <div class="artifact-body">
+        <pre><code id="${id}" class="language-${escHtml(a.language||'text')}">${escHtml(a.content||'')}</code></pre>
+      </div>
+    </div>`;
+  chat.appendChild(el);
+  const codeEl=el.querySelector('code');
+  if(codeEl&&window.hljs)window.hljs.highlightElement(codeEl);
+}
+
+function copyArt(id){
+  const el=document.getElementById(id);
+  if(el)navigator.clipboard.writeText(el.textContent).then(()=>showToast('Copied!'));
+}
+
+function removeWorking(){
+  document.getElementById('working-card')?.remove();
+}
+
+function scrollDown(){
+  setTimeout(()=>{chat.scrollTop=chat.scrollHeight},50);
+}
+
+function escHtml(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+// ─── Status badge ────────────────────────────────────────────────────────────
+function setStatus(cls, text){
+  badge.className='';badge.classList.add(cls);badge.textContent=text;
+}
+
+// ─── Toast ───────────────────────────────────────────────────────────────────
+let toastTimer;
+function showToast(msg, cls=''){
+  const t=document.getElementById('toast');
+  t.textContent=msg;t.className='show '+(cls||'');
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>{t.className=''},3000);
+}
+
+// ─── Mic / AudioWorklet ──────────────────────────────────────────────────────
+async function startMic(){
+  try{
+    if (!window.isSecureContext) {
+      throw new Error("Microphone access requires a Secure Context (HTTPS or localhost).");
+    }
+
+    audioCtx=new AudioContext({sampleRate:16000});
+
+    if (!audioCtx.audioWorklet) {
+      throw new Error("AudioWorklet is not supported in this environment (likely due to missing HTTPS).");
+    }
+
+    // Load worklet from inline script tag
+    const src=document.getElementById('worklet-src').textContent;
+    const blob=new Blob([src],{type:'application/javascript'});
+    const url=URL.createObjectURL(blob);
+    await audioCtx.audioWorklet.addModule(url);
+    URL.revokeObjectURL(url);
+
+    micStream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,sampleRate:16000},video:false});
+    const source=audioCtx.createMediaStreamSource(micStream);
+
+    analyser=audioCtx.createAnalyser();
+    analyser.fftSize=256;
+    source.connect(analyser);
+
+    workletNode=new AudioWorkletNode(audioCtx,'pcm-processor');
+    source.connect(workletNode);
+
+    workletNode.port.onmessage=e=>{
+      if(ws&&ws.readyState===WebSocket.OPEN){
+        ws.send(e.data);
+      }
+    };
+
+    micActive=true;
+    micBtn.classList.add('active');
+    micBtn.textContent='🔴';
+    setStatus('listening','🎙️ Listening…');
+    drawWaveform();
+  }catch(err){
+    showToast('Mic error: '+err.message,'err');
+    console.error(err);
+  }
+}
+
+function stopMic(){
+  if(workletNode){workletNode.disconnect();workletNode=null}
+  if(micStream){micStream.getTracks().forEach(t=>t.stop());micStream=null}
+  if(audioCtx){audioCtx.close();audioCtx=null}
+  analyser=null;micActive=false;
+  micBtn.classList.remove('active');
+  micBtn.textContent='🎤';
+  if(!agentWorking)setStatus('connected','🟢 Ready');
+  ctx2d.clearRect(0,0,canvas.width,canvas.height);
+}
+
+micBtn.onclick=async()=>{
+  if(micBtn.classList.contains('disabled'))return;
+  if(micActive)stopMic();
+  else await startMic();
+};
+
+// ─── Waveform visualizer ─────────────────────────────────────────────────────
+function drawWaveform(){
+  if(!analyser||!micActive)return;
+  requestAnimationFrame(drawWaveform);
+  const W=canvas.clientWidth;const H=canvas.clientHeight;
+  canvas.width=W;canvas.height=H;
+  const buf=new Uint8Array(analyser.frequencyBinCount);
+  analyser.getByteTimeDomainData(buf);
+  ctx2d.clearRect(0,0,W,H);
+  ctx2d.strokeStyle='#667eea';ctx2d.lineWidth=1.5;
+  ctx2d.beginPath();
+  const slice=W/buf.length;let x=0;
+  for(let i=0;i<buf.length;i++){
+    const y=(buf[i]/128)*H/2;
+    i===0?ctx2d.moveTo(x,y):ctx2d.lineTo(x,y);
+    x+=slice;
+  }
+  ctx2d.stroke();
+}
+
+// ─── Text input ───────────────────────────────────────────────────────────────
+function sendText(){
+  const text=textInput.value.trim();
+  if(!text||!ws||ws.readyState!==WebSocket.OPEN)return;
+  ws.send(JSON.stringify({type:'text_input',text}));
+  textInput.value='';
+}
+sendBtn.onclick=sendText;
+textInput.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendText()}};
+
+// ─── Phase 2: audio playback ──────────────────────────────────────────────────
+let playCtx=null, playQueue=[], playing=false;
+
+function playAudioChunk(buf){enqueueAudio(buf,24000)}
+function playAudioChunkB64(b64,sr){
+  const bin=atob(b64);const bytes=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+  enqueueAudio(bytes.buffer,sr);
+}
+
+function enqueueAudio(buf,sr){
+  if(!playCtx)playCtx=new AudioContext({sampleRate:sr});
+  const i16=new Int16Array(buf);
+  const f32=new Float32Array(i16.length);
+  for(let i=0;i<i16.length;i++)f32[i]=i16[i]/32768;
+  const abuf=playCtx.createBuffer(1,f32.length,sr);
+  abuf.copyToChannel(f32,0);
+  playQueue.push(abuf);
+  if(!playing)drainQueue();
+}
+
+function drainQueue(){
+  if(!playQueue.length){playing=false;return}
+  playing=true;
+  const abuf=playQueue.shift();
+  const src=playCtx.createBufferSource();
+  src.buffer=abuf;src.connect(playCtx.destination);
+  src.onended=drainQueue;src.start();
+}
+
+function clearAudioQueue(){playQueue=[];playing=false}
+
+// ─── Boot ────────────────────────────────────────────────────────────────────
+connect();
+</script>
+</body>
+</html>

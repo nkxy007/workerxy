@@ -155,6 +155,26 @@ def get_agent_service():
     return service
 
 
+@st.cache_resource
+def start_voice_server(_agent_service):
+    """Start the aiohttp voice WebSocket server as a daemon thread (once)."""
+    import threading
+    from ui.voice_server import run_server
+
+    def _run():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(run_server(_agent_service))
+        except Exception as e:
+            logger.error(f"Voice server crashed: {e}", exc_info=True)
+
+    t = threading.Thread(target=_run, daemon=True, name="voice-server")
+    t.start()
+    logger.info("Voice server daemon thread started on ws://localhost:8765")
+    return t
+
+
 def run_async(coro):
     """Run async coroutine in sync context."""
     logger.debug(f"Running async coroutine: {coro}")
@@ -259,6 +279,9 @@ if 'agent_initialized' not in st.session_state:
             st.stop()
 else:
     logger.info("Agent already initialized")
+
+# Start voice WebSocket server (daemon — only runs once per process)
+start_voice_server(agent_service)
 
 
 # Initialize session state
@@ -370,7 +393,7 @@ with st.sidebar:
                 st.error(f"Failed to update models: {str(e)}")
                 
     st.markdown("---")
-    
+
     st.subheader("🎙️ Voice Settings")
     voice_model = st.selectbox(
         "Voice Model",
@@ -384,8 +407,6 @@ with st.sidebar:
         index=0,
         help="Transcription (Default Dictation) vs Agent Tool (Voice asks deep agent)"
     )
-    
-    # Removed start/stop buttons as Streamlit audio input does not require a backend daemon.
 
     voice_notify = st.toggle(
         "🔔 Voice Notify on Response",
@@ -393,7 +414,30 @@ with st.sidebar:
         help="Play an audible chime + spoken announcement when the agent finishes responding",
         key="voice_notify_toggle"
     )
-    
+
+    st.markdown("---")
+
+    # ── Live Voice Interface ──────────────────────────────────────────
+    st.subheader("🎤 Live Voice Interface")
+    st.caption("Real-time bidirectional voice chat powered by Gemini Live.")
+    try:
+        # st.context.headers["host"] contains the IP/hostname the browser used
+        # to reach Streamlit (e.g. "192.168.1.50:8501") — strip the port.
+        _raw_host = st.context.headers.get("host", "localhost")
+        _server_host = _raw_host.split(":")[0]
+    except Exception:
+        _server_host = "localhost"
+    voice_url = f"http://{_server_host}:8765?session={st.session_state.session_id}"
+    st.markdown(
+        f'<a href="{voice_url}" target="_blank" style="text-decoration:none;">'
+        '<button style="width:100%;padding:10px;border-radius:8px;border:none;'
+        'background:linear-gradient(135deg,#667eea,#764ba2);color:white;'
+        'font-weight:600;font-size:14px;cursor:pointer;">'
+        '🎙️ Open Voice Interface</button></a>',
+        unsafe_allow_html=True,
+    )
+    st.caption(f"Voice server: {_server_host}:8765 · Session: ...{st.session_state.session_id[-8:]}")
+
     st.markdown("---")
 
     # Upload sections

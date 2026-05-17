@@ -375,6 +375,43 @@ class AgentService:
 
         return full_response
 
+    async def process_message_for_voice(
+        self,
+        message: str,
+        session_id: str,
+    ) -> dict:
+        """
+        Non-streaming agent call for the voice interface.
+
+        Args:
+            message: The confirmed task description from the voice intake agent.
+            session_id: Session identifier shared with the Streamlit UI.
+
+        Returns:
+            Dict with keys:
+                "text"      – full agent response as a string
+                "artifacts" – list of artifact dicts (name, language, content)
+        """
+        logger.info(f"[voice] Processing task for session {session_id}: {message[:80]}")
+        full_text = await self.process_message(message, session_id)
+        artifacts = self._parse_voice_artifacts(full_text)
+        return {"text": full_text, "artifacts": artifacts}
+
+    def _parse_voice_artifacts(self, response: str) -> list:
+        """Extract code/config blocks from a response string."""
+        import re
+        artifacts = []
+        pattern = re.compile(r'```(\w+)?\n(.*?)```', re.DOTALL)
+        for i, m in enumerate(pattern.finditer(response)):
+            lang = m.group(1) or "text"
+            content = m.group(2).strip()
+            artifacts.append({
+                "name": f"Result {i + 1}",
+                "language": lang,
+                "content": content,
+            })
+        return artifacts
+
     async def upload_file(
         self,
         file_data: Any,
