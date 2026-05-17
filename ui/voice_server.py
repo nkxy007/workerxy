@@ -295,8 +295,16 @@ class GeminiLiveRelay:
 
         except Exception as e:
             if not self._closed:
-                logger.error(f"[{self.session_id}] gemini_to_browser error: {e}", exc_info=True)
-                await self._send_json({"type": "error", "message": str(e)})
+                error_str = str(e)
+                if "1008" in error_str and "GoAway" in error_str:
+                    logger.info(f"[{self.session_id}] Gemini session expired (duration limit reached).")
+                    await self._send_json({
+                        "type": "error", 
+                        "message": "The live session has expired due to time limits. Please click the microphone again to start a new session."
+                    })
+                else:
+                    logger.error(f"[{self.session_id}] gemini_to_browser error: {e}", exc_info=True)
+                    await self._send_json({"type": "error", "message": error_str})
 
     # ------------------------------------------------------------------
     # Agent dispatch
