@@ -100,6 +100,11 @@ footer{background:var(--surface);border-top:1px solid var(--border);padding:14px
 <header>
   <div class="logo">🎙️</div>
   <h1>WorkerXY — Voice Interface</h1>
+  <select id="model-select" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px;margin-right:10px;outline:none;">
+    <option value="gemini">Gemini Live (Default)</option>
+    <option value="gpt-realtime-mini">OpenAI (gpt-realtime-mini)</option>
+    <option value="gpt-realtime-2">OpenAI (gpt-realtime-2)</option>
+  </select>
   <span id="status-badge">Connecting…</span>
 </header>
 
@@ -146,7 +151,6 @@ const params=new URLSearchParams(location.search);
 const SESSION_ID=params.get('session')||'voice-'+Date.now();
 const WS_HOST = window.location.hostname || 'localhost';
 const WS_PROTO = window.location.protocol === 'https:' ? 'wss' : 'ws';
-const WS_URL = `${WS_PROTO}://${WS_HOST}:8765/ws/${SESSION_ID}`;
 
 let ws=null, audioCtx=null, workletNode=null, analyser=null, micStream=null;
 let micActive=false, agentWorking=false;
@@ -162,9 +166,12 @@ const sendBtn=document.getElementById('send-btn');
 const badge=document.getElementById('status-badge');
 const canvas=document.getElementById('waveform');
 const ctx2d=canvas.getContext('2d');
+const modelSelect=document.getElementById('model-select');
 
 // ─── WebSocket ───────────────────────────────────────────────────────────────
 function connect(){
+  const provider = modelSelect.value;
+  const WS_URL = `${WS_PROTO}://${WS_HOST}:8765/ws/${SESSION_ID}?provider=${provider}`;
   ws=new WebSocket(WS_URL);
   ws.binaryType='arraybuffer';
 
@@ -373,7 +380,7 @@ async function startMic(){
       throw new Error("Microphone access requires a Secure Context (HTTPS or localhost).");
     }
 
-    audioCtx=new AudioContext({sampleRate:16000});
+    audioCtx=new AudioContext({sampleRate:24000});
 
     if (!audioCtx.audioWorklet) {
       throw new Error("AudioWorklet is not supported in this environment (likely due to missing HTTPS).");
@@ -428,6 +435,16 @@ micBtn.onclick=async()=>{
   if(micBtn.classList.contains('disabled'))return;
   if(micActive)stopMic();
   else await startMic();
+};
+
+modelSelect.onchange=()=>{
+  if(ws){
+    ws.onclose=null; // Prevent normal reconnect
+    ws.close();
+    reconnectAttempts=0;
+    setStatus('connected','🔄 Switching model…');
+    setTimeout(connect, 500);
+  }
 };
 
 // ─── Waveform visualizer ─────────────────────────────────────────────────────

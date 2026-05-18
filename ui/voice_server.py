@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from aiohttp import web, WSMsgType
+import websockets
 
 # ---------------------------------------------------------------------------
 # Path bootstrap — allow running from any CWD
@@ -158,11 +159,11 @@ class GeminiLiveRelay:
                     break
 
                 if msg.type == WSMsgType.BINARY:
-                    # Raw 16-bit PCM, 16 kHz, mono from AudioWorklet
+                    # Raw 16-bit PCM, 24 kHz, mono from AudioWorklet
                     await session.send_realtime_input(
                         audio=types.Blob(
                             data=msg.data,
-                            mime_type="audio/pcm;rate=16000",
+                            mime_type="audio/pcm;rate=24000",
                         )
                     )
 
@@ -386,7 +387,217 @@ def create_app(agent_service: Any) -> web.Application:
     app.router.add_get("/health", _health_handler)
 
     return app
+# ---------------------------------------------------------------------------
+# OpenAI Realtime relay
+# ---------------------------------------------------------------------------
 
+class OpenAILiveRelay:
+    def __init__(self, ws: web.WebSocketResponse, session_id: str, agent_service: Any, model: str):
+        self.ws = ws
+        self.session_id = session_id
+        self.agent_service = agent_service
+        self._model = model
+        self._transcript_buffer: list[str] = []
+        self._agent_task: Optional[asyncio.Task] = None
+        self._closed = False
+
+    async def run(self):
+        api_key = os.environ.get("OPENAI_API_KEY")
+        if not api_key:
+            await self._send_json({"type": "error", "message": "OPENAI_API_KEY not set"})
+            return
+
+        url = f"wss://api.openai.com/v1/realtime?model={self._model}"
+        headers = {
+            "Authorization": f"Bearer {api_key}"
+        }
+
+        logger.info(f"[{self.session_id}] Connecting to OpenAI Realtime: {self._model}")
+        try:
+            async with websockets.connect(url, additional_headers=headers) as openai_ws:
+                logger.info(f"[{self.session_id}] OpenAI Realtime session opened")
+                
+                from ui.voice_intake_prompt import VOICE_INTAKE_SYSTEM_PROMPT
+                
+                # Configure the session
+                await openai_ws.send(json.dumps({
+                    "type": "session.update",
+                    "session": {
+                        "type": "realtime",
+                        "instructions": VOICE_INTAKE_SYSTEM_PROMPT
+                    }
+                }))
+
+                await self._send_json({"type": "status", "state": "connected"})
+                
+                await asyncio.gather(
+                    self._browser_to_openai(openai_ws),
+                    self._openai_to_browser(openai_ws),
+                )
+        except Exception as e:
+            logger.error(f"[{self.session_id}] OpenAI Realtime error: {e}", exc_info=True)
+            await self._send_json({"type": "error", "message": f"OpenAI error: {str(e)}"})
+
+    async def _send_json(self, data: dict):
+        if not self._closed and not self.ws.closed:
+            try:
+                await self.ws.send_json(data)
+            except:
+                pass
+
+    async def _browser_to_openai(self, openai_ws):
+        try:
+            async for msg in self.ws:
+                if self._closed:
+                    break
+                if msg.type == WSMsgType.BINARY:
+                    # Browser sends 24kHz PCM.
+                    audio_b64 = base64.b64encode(msg.data).decode("utf-8")
+                    if not getattr(self, '_first_audio_logged', False):
+                        logger.debug(f"[{self.session_id}] Sending first input_audio_buffer.append chunk ({len(audio_b64)} bytes)")
+                        self._first_audio_logged = True
+                    await openai_ws.send(json.dumps({
+                        "type": "input_audio_buffer.append",
+                        "audio": audio_b64
+                    }))
+                elif msg.type == WSMsgType.TEXT:
+                    try:
+                        frame = json.loads(msg.data)
+                        if frame.get("type") == "text_input":
+                            text = frame.get("text", "").strip()
+                            if text:
+                                await self._send_json({"type": "transcript", "role": "user", "text": text})
+                                await openai_ws.send(json.dumps({
+                                    "type": "conversation.item.create",
+                                    "item": {
+                                        "type": "message",
+                                        "role": "user",
+                                        "content": [{"type": "input_text", "text": text}]
+                                    }
+                                }))
+                                await openai_ws.send(json.dumps({"type": "response.create"}))
+                        elif frame.get("type") == "ping":
+                            await self._send_json({"type": "pong"})
+                    except Exception:
+                        pass
+                elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
+                    self._closed = True
+                    break
+        except Exception as e:
+            logger.error(f"[{self.session_id}] _browser_to_openai error: {e}", exc_info=True)
+            self._closed = True
+
+    async def _openai_to_browser(self, openai_ws):
+        try:
+            async for message in openai_ws:
+                if self._closed:
+                    break
+                
+                event = json.loads(message)
+                etype = event.get("type")
+                
+                if etype != "response.output_audio.delta":
+                    logger.debug(f"[{self.session_id}] Received from OpenAI: {json.dumps(event)[:300]}")
+
+                if etype == "error":
+                    error_data = event.get("error", {})
+                    if error_data.get("code") == "session_expired":
+                        logger.info(f"[{self.session_id}] OpenAI session expired (duration limit reached).")
+                        await self._send_json({
+                            "type": "status", 
+                            "state": "offline",
+                            "message": "Click on microphone to go online"
+                        })
+                    else:
+                        logger.error(f"[{self.session_id}] OpenAI returned error: {json.dumps(event)}")
+                        await self._send_json({"type": "error", "message": error_data.get("message", "Unknown OpenAI Error")})
+
+                elif etype == "response.output_audio.delta":
+                    audio_b64 = event.get("delta", "")
+                    if audio_b64:
+                        await self._send_json({
+                            "type": "audio_chunk",
+                            "data": audio_b64,
+                            "sample_rate": 24000
+                        })
+                
+                elif etype == "conversation.item.input_audio_transcription.completed":
+                    transcript = event.get("transcript", "")
+                    if transcript:
+                        await self._send_json({
+                            "type": "transcript",
+                            "role": "user",
+                            "text": transcript
+                        })
+
+                elif etype == "response.output_audio_transcript.delta":
+                    delta = event.get("delta", "")
+                    if delta:
+                        self._transcript_buffer.append(delta)
+                        await self._send_json({
+                            "type": "transcript",
+                            "role": "model",
+                            "text": delta
+                        })
+                
+                elif etype == "response.output_audio_transcript.done":
+                    full_text = "".join(self._transcript_buffer).strip()
+                    self._transcript_buffer.clear()
+                    if full_text:
+                        await self._send_json({"type": "turn_complete", "role": "model"})
+                        if _TASK_READY_TOKEN in full_text:
+                            task_desc = full_text.split(_TASK_READY_TOKEN, 1)[1].strip()
+                            await self._dispatch_agent(task_desc, openai_ws)
+                        elif _TASK_CANCELLED_TOKEN in full_text:
+                            await self._send_json({"type": "status", "state": "cancelled"})
+
+        except Exception as e:
+            logger.error(f"[{self.session_id}] _openai_to_browser error: {e}", exc_info=True)
+            if not self._closed:
+                await self._send_json({"type": "status", "state": "offline", "message": "Connection lost"})
+
+    async def _dispatch_agent(self, task_description: str, openai_ws):
+        logger.info(f"[{self.session_id}] Dispatching agent. Task: {task_description[:120]}")
+        await self._send_json({
+            "type": "status",
+            "state": "agent_working",
+            "task": task_description,
+        })
+
+        async def _run():
+            try:
+                result = await self.agent_service.process_message_for_voice(
+                    task_description,
+                    self.session_id,
+                )
+                await self._send_json({
+                    "type": "response",
+                    "text": result["text"],
+                    "artifacts": result["artifacts"],
+                })
+
+                prompt = (
+                    "The task is complete. Here is the final response from the DeepAgent. "
+                    "Please read this summary aloud to the user in a natural, conversational tone. "
+                    f"Do not read out the code blocks, just summarize it:\n\n{result['text']}"
+                )
+                
+                await openai_ws.send(json.dumps({
+                    "type": "conversation.item.create",
+                    "item": {
+                        "type": "message",
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": prompt}]
+                    }
+                }))
+                await openai_ws.send(json.dumps({"type": "response.create"}))
+
+                logger.info(f"[{self.session_id}] Agent complete.")
+            except Exception as e:
+                logger.error(f"[{self.session_id}] Agent failed: {e}", exc_info=True)
+                await self._send_json({"type": "error", "message": f"Agent error: {e}"})
+
+        self._agent_task = asyncio.create_task(_run())
 
 async def _serve_voice_html(request: web.Request) -> web.Response:
     """Serve the voice.html file."""
@@ -404,12 +615,16 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
     """Handle WebSocket connections from the voice chat UI."""
     session_id = request.match_info["session_id"]
     agent_service = request.app["agent_service"]
+    provider = request.query.get("provider", "gemini")
 
     ws = web.WebSocketResponse(heartbeat=30)
     await ws.prepare(request)
-    logger.info(f"WS connected: session={session_id}")
+    logger.info(f"WS connected: session={session_id}, provider={provider}")
 
-    relay = GeminiLiveRelay(ws, session_id, agent_service)
+    if provider.startswith("gpt-realtime"):
+        relay = OpenAILiveRelay(ws, session_id, agent_service, model=provider)
+    else:
+        relay = GeminiLiveRelay(ws, session_id, agent_service)
     try:
         await relay.run()
     except Exception as e:
