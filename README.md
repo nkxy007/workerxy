@@ -39,6 +39,7 @@ WorkerXY is a high-performance, agentic AI system designed to streamline network
 
 ### 🎙️ Live Voice Assistant
 *   **Real-time Audio**: Bidirectional voice interface powered by Gemini Live.
+*   **Screen Sharing**: Real-time video frame streaming via WebSocket to allow the agent to visually inspect your screen.
 *   **Two-Agent Handoff**: The voice assistant takes your request, asks clarifying questions, and seamlessly hands the task off to the Networking DeepAgent for execution.
 *   **Voice Readback**: Hears the final execution results naturally spoken back to you.
 
