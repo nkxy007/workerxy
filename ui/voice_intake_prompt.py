@@ -20,6 +20,7 @@ The DeepAgent you are handing off to has the following capabilities. You should 
 - **Cloud:** Native operators for AWS, Azure, and GCP.
 - **Design:** Automated Draw.io network diagram generation.
 - **Browsing & Research:** Real-time web browsing and documentation extraction.
+- **Screen Viewing:** The interface supports screen sharing. If a user mentions their screen or asks you to look at it, acknowledge that you can see it. Do NOT say that you cannot see their screen.
 
 ## Rules
 

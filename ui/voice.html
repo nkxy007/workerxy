@@ -81,6 +81,15 @@ footer{background:var(--surface);border-top:1px solid var(--border);padding:14px
 #mic-btn.active{background:linear-gradient(135deg,#ef4444,#b91c1c);animation:pulse 1.5s infinite}
 #mic-btn.disabled{background:#2e3250;color:var(--muted);box-shadow:none;cursor:not-allowed}
 @keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(239,68,68,.4)}50%{box-shadow:0 0 0 10px rgba(239,68,68,0)}}
+
+#screen-btn{width:48px;height:48px;border-radius:50%;border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;transition:all .25s;background:var(--surface2);color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.2)}
+#screen-btn:hover{transform:scale(1.07);background:var(--user-bg)}
+#screen-btn.active{background:linear-gradient(135deg,#3b82f6,#2563eb);animation:pulse-blue 1.5s infinite}
+@keyframes pulse-blue{0%,100%{box-shadow:0 0 0 0 rgba(59,130,246,.4)}50%{box-shadow:0 0 0 10px rgba(59,130,246,0)}}
+
+#screen-preview-container{position:fixed;bottom:90px;right:20px;width:160px;height:120px;background:#000;border:2px solid var(--border);border-radius:8px;overflow:hidden;display:none;z-index:90;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+#screen-preview-container.show{display:block;animation:fadeUp .25s ease}
+#screen-preview-video{width:100%;height:100%;object-fit:cover}
 .text-row{display:flex;gap:8px;flex:1}
 #text-input{flex:1;background:var(--surface2);border:1px solid var(--border);border-radius:10px;color:var(--text);padding:10px 14px;font-size:13px;font-family:inherit;outline:none;transition:border-color .2s}
 #text-input:focus{border-color:var(--accent)}
@@ -116,6 +125,7 @@ footer{background:var(--surface);border-top:1px solid var(--border);padding:14px
   <div class="wave-row"><canvas id="waveform"></canvas></div>
   <div class="controls">
     <button id="mic-btn" title="Toggle microphone">🎤</button>
+    <button id="screen-btn" title="Toggle Screen Share">🖥️</button>
     <div class="text-row">
       <input id="text-input" type="text" placeholder="Or type your message…" autocomplete="off">
       <button id="send-btn">Send ↵</button>
@@ -124,6 +134,9 @@ footer{background:var(--surface);border-top:1px solid var(--border);padding:14px
   <div class="mic-hint">Speak naturally — WorkerXY will ask if it needs more info before starting the task.</div>
 </footer>
 
+<div id="screen-preview-container">
+  <video id="screen-preview-video" autoplay playsinline muted></video>
+</div>
 <div id="toast"></div>
 
 <!-- AudioWorklet processor inlined as a blob -->
@@ -158,9 +171,16 @@ let reconnectAttempts=0;
 let currentMsg=null; // { role: 'user'|'model', text: '', el: HTMLElement }
 const MAX_RECONNECT=3;
 
+let screenStream=null, screenActive=false, screenInterval=null;
+let screenCanvas=document.createElement('canvas');
+let screenCtx=screenCanvas.getContext('2d');
+
 // ─── DOM refs ───────────────────────────────────────────────────────────────
 const chat=document.getElementById('chat');
 const micBtn=document.getElementById('mic-btn');
+const screenBtn=document.getElementById('screen-btn');
+const screenPreviewContainer=document.getElementById('screen-preview-container');
+const screenPreviewVideo=document.getElementById('screen-preview-video');
 const textInput=document.getElementById('text-input');
 const sendBtn=document.getElementById('send-btn');
 const badge=document.getElementById('status-badge');
@@ -195,6 +215,7 @@ function connect(){
   ws.onclose=()=>{
     setStatus('error','🔴 Disconnected');
     stopMic();
+    if(screenActive)stopScreenShare();
     if(reconnectAttempts<MAX_RECONNECT){
       reconnectAttempts++;
       appendSystem(`Connection lost. Reconnecting (${reconnectAttempts}/${MAX_RECONNECT})…`);
@@ -437,7 +458,17 @@ micBtn.onclick=async()=>{
   else await startMic();
 };
 
+function updateScreenBtnVisibility() {
+  if (modelSelect.value === 'gemini') {
+    screenBtn.style.display = 'flex';
+  } else {
+    screenBtn.style.display = 'none';
+    if(screenActive) stopScreenShare();
+  }
+}
+
 modelSelect.onchange=()=>{
+  updateScreenBtnVisibility();
   if(ws){
     ws.onclose=null; // Prevent normal reconnect
     ws.close();
@@ -446,6 +477,7 @@ modelSelect.onchange=()=>{
     setTimeout(connect, 500);
   }
 };
+updateScreenBtnVisibility(); // initialize
 
 // ─── Waveform visualizer ─────────────────────────────────────────────────────
 function drawWaveform(){
@@ -466,6 +498,62 @@ function drawWaveform(){
   }
   ctx2d.stroke();
 }
+
+// ─── Screen Capture ──────────────────────────────────────────────────────────
+async function startScreenShare(){
+  try{
+    screenStream = await navigator.mediaDevices.getDisplayMedia({video:{frameRate:1},audio:false});
+    screenPreviewVideo.srcObject = screenStream;
+    screenPreviewContainer.classList.add('show');
+    
+    screenStream.getVideoTracks()[0].addEventListener('ended', stopScreenShare);
+
+    screenActive = true;
+    screenBtn.classList.add('active');
+    
+    // Capture loop
+    screenInterval = setInterval(()=>{
+      if(!ws||ws.readyState!==WebSocket.OPEN||!screenActive)return;
+      const video = screenPreviewVideo;
+      if(video.videoWidth === 0 || video.videoHeight === 0) return;
+      
+      screenCanvas.width = video.videoWidth;
+      screenCanvas.height = video.videoHeight;
+      screenCtx.drawImage(video, 0, 0, screenCanvas.width, screenCanvas.height);
+      
+      // Get base64 JPEG
+      const dataUrl = screenCanvas.toDataURL('image/jpeg', 0.5);
+      const b64Data = dataUrl.split(',')[1];
+      
+      ws.send(JSON.stringify({
+        type: 'video_chunk',
+        mime_type: 'image/jpeg',
+        data: b64Data
+      }));
+    }, 1000); // 1 FPS
+  }catch(err){
+    if(err.name !== 'NotAllowedError') showToast('Screen share error: '+err.message,'err');
+    console.error(err);
+  }
+}
+
+function stopScreenShare(){
+  if(screenInterval){clearInterval(screenInterval);screenInterval=null;}
+  if(screenStream){
+    screenStream.getTracks().forEach(t=>t.stop());
+    screenStream=null;
+  }
+  screenPreviewVideo.srcObject = null;
+  screenPreviewContainer.classList.remove('show');
+  screenActive = false;
+  screenBtn.classList.remove('active');
+}
+
+screenBtn.onclick = async()=>{
+  if(screenBtn.classList.contains('disabled'))return;
+  if(screenActive) stopScreenShare();
+  else await startScreenShare();
+};
 
 // ─── Text input ───────────────────────────────────────────────────────────────
 function sendText(){

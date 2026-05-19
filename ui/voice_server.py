@@ -171,7 +171,13 @@ class GeminiLiveRelay:
                     # JSON control frame from browser
                     try:
                         frame = json.loads(msg.data)
-                        await self._handle_browser_control(frame, session)
+                        if frame.get("type") == "video_chunk":
+                            await session.send_realtime_input(video={
+                                "mime_type": frame.get("mime_type", "image/jpeg"),
+                                "data": frame.get("data")
+                            })
+                        else:
+                            await self._handle_browser_control(frame, session)
                     except json.JSONDecodeError:
                         logger.warning(f"[{self.session_id}] Bad JSON frame: {msg.data[:80]}")
 
