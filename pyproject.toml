@@ -48,6 +48,7 @@ dependencies = [
     "aiosqlite",
     "fastapi",
     "uvicorn",
+    "langchain-google-vertexai",
 ]
 
 [project.optional-dependencies]

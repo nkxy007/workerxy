@@ -75,6 +75,15 @@ deepseek_4_high_model = LLMFactory.get_llm(model_name="deepseek-v4-pro", api_key
 deepseek_4_flash_model = LLMFactory.get_llm(model_name="deepseek-v4-flash", api_key=get_credential("DEEPSEEK_API_KEY"))
 deepseek_4_medium_model = LLMFactory.get_llm(model_name="deepseek-v4-pro", api_key=get_credential("DEEPSEEK_API_KEY"), reasoning_effort="medium")
 
+# New Added Models
+gpt_5_5_medium_model = LLMFactory.get_llm(model_name="gpt-5.5", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "medium"})
+gpt_5_5_pro_medium_model = LLMFactory.get_llm(model_name="gpt-5.5-pro", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "medium"})
+claude_sonnet_4_6_model = LLMFactory.get_llm(model_name="claude-sonnet-4.6", api_key=get_credential("ANTHROPIC_KEY"))
+claude_sonnet_4_7_model = LLMFactory.get_llm(model_name="claude-sonnet-4.7", api_key=get_credential("ANTHROPIC_KEY"))
+claude_opus_4_6_model = LLMFactory.get_llm(model_name="claude-opus-4.6", api_key=get_credential("ANTHROPIC_KEY"))
+claude_opus_4_7_model = LLMFactory.get_llm(model_name="claude-opus-4.7", api_key=get_credential("ANTHROPIC_KEY"))
+gemini_3_5_flash_medium_model = LLMFactory.get_llm(model_name="gemini-3.5-flash", api_key=get_credential("GEMINI_KEY"), reasoning={"effort": "medium"})
+
 # Global callback for user clarification (can be overridden by UI)
 _user_clarification_callback: Optional[Callable[[str, str], str]] = None
 
@@ -315,6 +324,13 @@ AVAILABLE_MODELS = {
     "deepseek-4-high": deepseek_4_high_model,
     "deepseek-4-flash": deepseek_4_flash_model,
     "deepseek-4-medium": deepseek_4_medium_model,
+    "gpt-5.5-medium": gpt_5_5_medium_model,
+    "gpt-5.5-pro-medium": gpt_5_5_pro_medium_model,
+    "claude-4.6-sonnet": claude_sonnet_4_6_model,
+    "claude-4.7-sonnet": claude_sonnet_4_7_model,
+    "claude-4.6-opus": claude_opus_4_6_model,
+    "claude-4.7-opus": claude_opus_4_7_model,
+    "gemini-3.5-flash-medium": gemini_3_5_flash_medium_model,
 }
 
 from langchain.agents.middleware import before_model, after_model, AgentState
