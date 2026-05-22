@@ -150,7 +150,15 @@ class DynamicMiddlewareRegistry(AgentMiddleware):
                     if "AdvancedContextMiddleware" in class_path and "summarize_model" not in params:
                         # We use a copy of params to avoid modifying the original config in manager
                         params = params.copy()
-                        params["summarize_model"] = self.main_model_name
+                        try:
+                            from net_deepagent import AVAILABLE_MODELS
+                            resolved = AVAILABLE_MODELS.get(self.main_model_name)
+                            if resolved:
+                                params["summarize_model"] = resolved
+                            else:
+                                params["summarize_model"] = self.main_model_name
+                        except Exception:
+                            params["summarize_model"] = self.main_model_name
                     
                     module_name, class_name = class_path.rsplit(".", 1)
                     module = importlib.import_module(module_name)

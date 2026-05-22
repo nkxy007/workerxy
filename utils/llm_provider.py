@@ -43,6 +43,21 @@ class LLMFactory:
             model_name: The name of the model (e.g., 'gpt-4o', 'claude-3-5-sonnet').
             **kwargs: Additional configuration parameters.
         """
+        # Normalize/map model name aliases and variables to canonical API model names
+        model_mapping = {
+            "gemini-3.1-flash-lite": "gemini-3.1-flash-lite-preview",
+            "gemini-3.1-pro": "gemini-3.1-pro-preview",
+            "gemini-3-flash": "gemini-3-flash-preview",
+            "gemini-3-pro": "gemini-3-pro",
+            "gemini-3.5-flash-medium": "gemini-3.5-flash",
+            "gemini_3_1_flash_lite_model": "gemini-3.1-flash-lite-preview",
+            "gemini_3_1_pro_model": "gemini-3.1-pro-preview",
+            "gemini_3_5_flash_medium_model": "gemini-3.5-flash",
+            "googla_light_model": "gemini-3-flash-preview",
+            "googla_heavy_model": "gemini-3-pro",
+        }
+        model_name = model_mapping.get(model_name, model_name)
+
         provider = cls._determine_provider(model_name)
         
         # Handle provider-specific arguments safely

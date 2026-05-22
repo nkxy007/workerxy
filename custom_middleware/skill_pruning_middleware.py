@@ -150,7 +150,8 @@ class AdvancedContextMiddleware(AgentMiddleware):
         # Resolve summarization model
         if isinstance(summarize_model, str):
             try:
-                summarize_model = init_chat_model(summarize_model)
+                from utils.llm_provider import LLMFactory
+                summarize_model = LLMFactory.get_llm(summarize_model)
             except Exception as e:
                 logger.warning(f"Failed to initialize summarize_model '{summarize_model}': {e}. Summarization disabled.")
                 summarize_model = None
