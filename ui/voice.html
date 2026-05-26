@@ -302,6 +302,30 @@ function onTranscript(msg){
   if(role==='model') setStatus('listening','🟢 Listening…');
 }
 
+// ─── Browser Fallback Transcription for OpenAI ──────────────────────────────
+let recognition = null;
+if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  recognition = new SpeechRec();
+  recognition.continuous = true;
+  recognition.interimResults = false;
+  
+  recognition.onresult = (e) => {
+    // Only use fallback if we are on OpenAI
+    if (modelSelect.value.startsWith('gpt')) {
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        if (e.results[i].isFinal) {
+          const text = e.results[i][0].transcript.trim();
+          if (text) {
+            onTranscript({ role: 'user', text: text + ' ' });
+            onTurnComplete({ role: 'user' });
+          }
+        }
+      }
+    }
+  };
+}
+
 function onTurnComplete(msg){
   if (currentMsg && currentMsg.role === msg.role) {
     currentMsg = null;
@@ -414,7 +438,16 @@ async function startMic(){
     await audioCtx.audioWorklet.addModule(url);
     URL.revokeObjectURL(url);
 
-    micStream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,sampleRate:16000},video:false});
+    micStream=await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1, 
+        sampleRate: 16000,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      },
+      video: false
+    });
     const source=audioCtx.createMediaStreamSource(micStream);
 
     analyser=audioCtx.createAnalyser();
@@ -435,6 +468,10 @@ async function startMic(){
     micBtn.textContent='🔴';
     setStatus('listening','🎙️ Listening…');
     drawWaveform();
+    
+    if (recognition && modelSelect.value.startsWith('gpt')) {
+      try { recognition.start(); } catch(e){}
+    }
   }catch(err){
     showToast('Mic error: '+err.message,'err');
     console.error(err);
@@ -450,6 +487,10 @@ function stopMic(){
   micBtn.textContent='🎤';
   if(!agentWorking)setStatus('connected','🟢 Ready');
   ctx2d.clearRect(0,0,canvas.width,canvas.height);
+  
+  if (recognition) {
+    try { recognition.stop(); } catch(e){}
+  }
 }
 
 micBtn.onclick=async()=>{
