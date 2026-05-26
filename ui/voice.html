@@ -102,11 +102,44 @@ footer{background:var(--surface);border-top:1px solid var(--border);padding:14px
 #toast{position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#1e293b;border:1px solid var(--border);color:var(--text);padding:10px 18px;border-radius:10px;font-size:13px;display:none;z-index:99;max-width:360px;text-align:center}
 #toast.show{display:block;animation:fadeUp .25s ease}
 #toast.err{border-color:var(--error);color:var(--error)}
+
+/* Sidebar */
+#menu-btn { background: none; border: none; color: var(--text); font-size: 20px; cursor: pointer; padding: 4px; margin-right: 8px; transition: color 0.2s; }
+#menu-btn:hover { color: var(--accent); }
+#sidebar-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 100; display: none; opacity: 0; transition: opacity 0.3s ease; }
+#sidebar-overlay.show { display: block; opacity: 1; }
+#sidebar { position: fixed; top: 0; left: -300px; width: 300px; height: 100%; background: var(--surface); border-right: 1px solid var(--border); z-index: 101; display: flex; flex-direction: column; transition: left 0.3s ease; }
+#sidebar.open { left: 0; }
+.sidebar-header { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+.sidebar-header h2 { font-size: 16px; font-weight: 600; }
+#close-sidebar-btn { background: none; border: none; color: var(--muted); font-size: 24px; cursor: pointer; line-height: 1; }
+#close-sidebar-btn:hover { color: var(--text); }
+#new-session-btn { margin: 16px; padding: 10px; background: var(--user-bg); border: none; color: #fff; border-radius: 8px; cursor: pointer; font-size: 14px; font-weight: 500; transition: opacity 0.2s; }
+#new-session-btn:hover { opacity: 0.9; }
+#session-list { flex: 1; overflow-y: auto; padding: 0 16px 16px; display: flex; flex-direction: column; gap: 8px; }
+.session-card { padding: 12px; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; transition: border-color 0.2s; }
+.session-card:hover { border-color: var(--accent); }
+.session-card.active { border-color: var(--accent); background: rgba(102,126,234,0.1); }
+.session-title { font-size: 13px; font-weight: 600; margin-bottom: 4px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-preview { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-date { font-size: 10px; color: var(--muted); margin-top: 6px; text-align: right; }
+
+/* Modal */
+.modal { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); z-index: 200; display: none; align-items: center; justify-content: center; opacity: 0; transition: opacity 0.2s ease; }
+.modal.show { display: flex; opacity: 1; }
+.modal-content { background: var(--surface); padding: 24px; border-radius: 12px; border: 1px solid var(--border); max-width: 400px; width: 90%; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }
+.modal-content h3 { margin-bottom: 12px; font-size: 16px; }
+.modal-content p { color: var(--muted); font-size: 13px; margin-bottom: 20px; line-height: 1.5; }
+.modal-actions { display: flex; gap: 10px; justify-content: flex-end; }
+.btn-primary { background: var(--user-bg); border: none; color: #fff; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.btn-danger { background: var(--error); border: none; color: #fff; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.btn-secondary { background: var(--surface2); border: 1px solid var(--border); color: var(--text); padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 13px; }
 </style>
 </head>
 <body>
 
 <header>
+  <button id="menu-btn" title="Menu">☰</button>
   <div class="logo">🎙️</div>
   <h1>WorkerXY — Voice Interface</h1>
   <select id="model-select" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px;margin-right:10px;outline:none;">
@@ -116,6 +149,30 @@ footer{background:var(--surface);border-top:1px solid var(--border);padding:14px
   </select>
   <span id="status-badge">Connecting…</span>
 </header>
+
+<div id="sidebar-overlay"></div>
+<aside id="sidebar">
+  <div class="sidebar-header">
+    <h2>Sessions</h2>
+    <button id="close-sidebar-btn">×</button>
+  </div>
+  <button id="new-session-btn" class="btn-primary">+ New Voice Session</button>
+  <div id="session-list">
+    <!-- Sessions injected here via JS -->
+  </div>
+</aside>
+
+<div id="save-modal" class="modal">
+  <div class="modal-content">
+    <h3>Save Session?</h3>
+    <p>You are about to switch sessions. Would you like to save the current session to your history?</p>
+    <div class="modal-actions">
+      <button id="modal-save-btn" class="btn-primary">Save & Continue</button>
+      <button id="modal-discard-btn" class="btn-danger">Discard Current</button>
+      <button id="modal-cancel-btn" class="btn-secondary">Cancel</button>
+    </div>
+  </div>
+</div>
 
 <div id="chat">
   <div class="msg system"><div class="bubble">Click the mic button to start speaking. WorkerXY will understand your task and get to work.</div></div>
@@ -170,6 +227,9 @@ let micActive=false, agentWorking=false;
 let reconnectAttempts=0;
 let currentMsg=null; // { role: 'user'|'model', text: '', el: HTMLElement }
 const MAX_RECONNECT=3;
+
+let isSessionDirty=false;
+let sessionMessageCount=0;
 
 let screenStream=null, screenActive=false, screenInterval=null;
 let screenCanvas=document.createElement('canvas');
@@ -245,9 +305,36 @@ function handleServerMessage(msg){
     case 'error':
       showToast(msg.message||'An error occurred','err');
       setStatus('error','⚠️ Error');break;
+    case 'history':
+      onHistory(msg);break;
     case 'pong':break;
   }
 }
+
+function onHistory(msg) {
+  // Clear chat first to avoid duplicates if reconnecting
+  chat.innerHTML = '<div class="msg system"><div class="bubble">Click the mic button to start speaking. WorkerXY will understand your task and get to work.</div></div>';
+  
+  if (msg.messages) {
+    sessionMessageCount = msg.messages.length;
+    msg.messages.forEach(m => {
+      const role = m.role === 'assistant' ? 'model' : m.role;
+      const label = role === 'model' ? 'WorkerXY' : 'You';
+      if (role === 'system') appendSystem(m.content);
+      else appendMsg(role, label, m.content, true);
+    });
+  } else {
+    sessionMessageCount = 0;
+  }
+  
+  if (msg.artifacts) {
+    msg.artifacts.forEach(a => appendArtifact(a, true));
+  }
+  
+  isSessionDirty = false;
+  scrollDown();
+}
+
 
 function onStatus(msg){
   const s=msg.state;
@@ -283,6 +370,9 @@ function onTranscript(msg){
   
   if (!currentMsg || currentMsg.role !== role) {
     // Start a new message bubble
+    sessionMessageCount++;
+    isSessionDirty = true;
+    
     const label=msg.role==='user'?'You':'WorkerXY';
     const el=document.createElement('div');
     el.className=`msg ${role}`;
@@ -349,7 +439,11 @@ function onResponse(msg){
 }
 
 // ─── Chat rendering ──────────────────────────────────────────────────────────
-function appendMsg(role, label, text){
+function appendMsg(role, label, text, fromHistory=false){
+  if (!fromHistory) {
+    sessionMessageCount++;
+    isSessionDirty = true;
+  }
   const el=document.createElement('div');
   el.className=`msg ${role}`;
   const time=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
@@ -366,7 +460,11 @@ function appendSystem(text){
   scrollDown();
 }
 
-function appendArtifact(a){
+function appendArtifact(a, fromHistory=false){
+  if (!fromHistory) {
+    sessionMessageCount++;
+    isSessionDirty = true;
+  }
   const id='art-'+Math.random().toString(36).slice(2);
   const el=document.createElement('div');
   el.className='msg model';
@@ -459,7 +557,11 @@ async function startMic(){
 
     workletNode.port.onmessage=e=>{
       if(ws&&ws.readyState===WebSocket.OPEN){
-        ws.send(e.data);
+        const isOpenAI = modelSelect.value.startsWith('gpt');
+        // Only mute if we are on OpenAI and the assistant is currently speaking
+        if (!isOpenAI || !playing) {
+          ws.send(e.data);
+        }
       }
     };
 
@@ -637,6 +739,109 @@ function drainQueue(){
 }
 
 function clearAudioQueue(){playQueue=[];playing=false}
+
+// ─── Sidebar & Modal Logic ───────────────────────────────────────────────────
+const menuBtn = document.getElementById('menu-btn');
+const sidebar = document.getElementById('sidebar');
+const overlay = document.getElementById('sidebar-overlay');
+const closeSidebarBtn = document.getElementById('close-sidebar-btn');
+const sessionList = document.getElementById('session-list');
+
+function toggleSidebar(show) {
+  if (show) {
+    sidebar.classList.add('open');
+    overlay.classList.add('show');
+    loadSessions();
+  } else {
+    sidebar.classList.remove('open');
+    overlay.classList.remove('show');
+  }
+}
+
+menuBtn.addEventListener('click', () => toggleSidebar(true));
+closeSidebarBtn.addEventListener('click', () => toggleSidebar(false));
+overlay.addEventListener('click', () => toggleSidebar(false));
+
+async function loadSessions() {
+  try {
+    const res = await fetch('/api/sessions');
+    const data = await res.json();
+    if (!data.sessions) return;
+    
+    sessionList.innerHTML = '';
+    data.sessions.forEach(sess => {
+      const card = document.createElement('div');
+      card.className = 'session-card';
+      if (sess.session_id === SESSION_ID) card.classList.add('active');
+      
+      const date = new Date(sess.last_activity).toLocaleString();
+      card.innerHTML = `
+        <div class="session-title">${sess.title || 'Untitled'}</div>
+        <div class="session-preview">${sess.preview || 'No messages yet'}</div>
+        <div class="session-date">${date}</div>
+      `;
+      card.addEventListener('click', () => handleSessionNavigation(sess.session_id));
+      sessionList.appendChild(card);
+    });
+  } catch (err) {
+    console.error('Failed to load sessions', err);
+  }
+}
+
+const saveModal = document.getElementById('save-modal');
+const modalSaveBtn = document.getElementById('modal-save-btn');
+const modalDiscardBtn = document.getElementById('modal-discard-btn');
+const modalCancelBtn = document.getElementById('modal-cancel-btn');
+let pendingNavigationTarget = null;
+
+async function showSaveModal(targetUrl) {
+  if (!isSessionDirty) {
+    if (sessionMessageCount === 0) {
+      try { await fetch(`/api/sessions/${SESSION_ID}`, { method: 'DELETE' }); } catch(e){}
+    }
+    window.location.href = targetUrl;
+    return;
+  }
+  
+  pendingNavigationTarget = targetUrl;
+  saveModal.classList.add('show');
+}
+
+function hideSaveModal() {
+  saveModal.classList.remove('show');
+  pendingNavigationTarget = null;
+}
+
+modalCancelBtn.addEventListener('click', hideSaveModal);
+
+modalSaveBtn.addEventListener('click', () => {
+  if (pendingNavigationTarget) {
+    window.location.href = pendingNavigationTarget;
+  }
+});
+
+modalDiscardBtn.addEventListener('click', async () => {
+  try {
+    await fetch(`/api/sessions/${SESSION_ID}`, { method: 'DELETE' });
+  } catch (err) {
+    console.error('Failed to delete session', err);
+  }
+  if (pendingNavigationTarget) {
+    window.location.href = pendingNavigationTarget;
+  }
+});
+
+function handleSessionNavigation(targetSessionId) {
+  if (targetSessionId === SESSION_ID) {
+    toggleSidebar(false);
+    return;
+  }
+  showSaveModal(`/?session=${targetSessionId}`);
+}
+
+document.getElementById('new-session-btn').addEventListener('click', () => {
+  showSaveModal('/');
+});
 
 // ─── Boot ────────────────────────────────────────────────────────────────────
 connect();

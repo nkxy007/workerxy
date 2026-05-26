@@ -78,7 +78,17 @@ class GeminiLiveRelay:
         
         self.ws: Optional[web.WebSocketResponse] = None
         self.browser_in_q = asyncio.Queue()
+        
         self.transcript_history: list[str] = []
+        # Pre-fill LLM context with existing session history
+        existing_msgs = self.agent_service.session_manager.get_messages(self.session_id)
+        for msg in existing_msgs:
+            if msg["role"] == "user":
+                self.transcript_history.append(f"User: {msg['content']}")
+            elif msg["role"] == "assistant":
+                self.transcript_history.append(f"Assistant: {msg['content']}")
+            elif msg["role"] == "system":
+                self.transcript_history.append(f"System: {msg['content']}")
 
     def close(self):
         self._closed = True
@@ -342,7 +352,17 @@ class OpenAILiveRelay:
         
         self.ws: Optional[web.WebSocketResponse] = None
         self.browser_in_q = asyncio.Queue()
+        
         self.transcript_history: list[str] = []
+        # Pre-fill LLM context with existing session history
+        existing_msgs = self.agent_service.session_manager.get_messages(self.session_id)
+        for msg in existing_msgs:
+            if msg["role"] == "user":
+                self.transcript_history.append(f"User: {msg['content']}")
+            elif msg["role"] == "assistant":
+                self.transcript_history.append(f"Assistant: {msg['content']}")
+            elif msg["role"] == "system":
+                self.transcript_history.append(f"System: {msg['content']}")
 
     def close(self):
         self._closed = True
@@ -580,6 +600,10 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
     agent_service = request.app["agent_service"]
     provider = request.query.get("provider", "gemini")
 
+    # Ensure session is loaded from disk into memory
+    if not agent_service.session_manager.session_exists(session_id):
+        agent_service.session_manager.load_from_disk(session_id)
+
     ws = web.WebSocketResponse(heartbeat=30)
     await ws.prepare(request)
     logger.info(f"WS connected: session={session_id}, provider={provider}")
@@ -601,6 +625,17 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
 
     # Attach the new browser WebSocket
     relay.ws = ws
+
+    # Send existing session history to the browser UI
+    existing_session = agent_service.session_manager.get_session(session_id)
+    if existing_session:
+        messages = existing_session.get("messages", [])
+        artifacts = existing_session.get("artifacts", [])
+        if messages or artifacts:
+            try:
+                await ws.send_json({"type": "history", "messages": messages, "artifacts": artifacts})
+            except Exception:
+                pass
 
     try:
         async for msg in ws:
@@ -636,6 +671,39 @@ async def _sync_handler(request: web.Request) -> web.Response:
 async def _health_handler(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok", "ts": time.time()})
 
+async def _list_sessions_handler(request: web.Request) -> web.Response:
+    try:
+        agent_service = request.app["agent_service"]
+        limit = int(request.query.get("limit", 20))
+        if agent_service.session_manager.persistence_handler:
+            sessions = agent_service.session_manager.persistence_handler.list_sessions(limit=limit)
+        else:
+            sessions = []
+        return web.json_response({"sessions": sessions})
+    except Exception as e:
+        logger.error(f"list_sessions error: {e}", exc_info=True)
+        return web.json_response({"error": str(e)}, status=500)
+
+async def _delete_session_handler(request: web.Request) -> web.Response:
+    try:
+        session_id = request.match_info["session_id"]
+        agent_service = request.app["agent_service"]
+        
+        # Cleanup active relay if running
+        relay = _ACTIVE_RELAYS.get(session_id)
+        if relay:
+            relay.close()
+            del _ACTIVE_RELAYS[session_id]
+
+        success = agent_service.session_manager.delete_from_disk(session_id)
+        if success:
+            return web.json_response({"ok": True})
+        else:
+            return web.json_response({"error": "Failed to delete session"}, status=400)
+    except Exception as e:
+        logger.error(f"delete_session error: {e}", exc_info=True)
+        return web.json_response({"error": str(e)}, status=500)
+
 def create_app(agent_service: Any) -> web.Application:
     app = web.Application()
     app["agent_service"] = agent_service
@@ -643,6 +711,8 @@ def create_app(agent_service: Any) -> web.Application:
     app.router.add_get("/voice", _serve_voice_html)
     app.router.add_get("/ws/{session_id}", _ws_handler)
     app.router.add_post("/api/sync_to_session", _sync_handler)
+    app.router.add_get("/api/sessions", _list_sessions_handler)
+    app.router.add_delete("/api/sessions/{session_id}", _delete_session_handler)
     app.router.add_get("/health", _health_handler)
     return app
 
