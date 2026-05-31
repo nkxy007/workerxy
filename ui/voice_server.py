@@ -68,10 +68,11 @@ _ACTIVE_RELAYS = {}
 # ---------------------------------------------------------------------------
 
 class GeminiLiveRelay:
-    def __init__(self, session_id: str, agent_service: Any):
+    def __init__(self, session_id: str, agent_service: Any, search_past: bool = False):
         self.session_id = session_id
         self.agent_service = agent_service
         self._model = DEFAULT_MODEL
+        self._search_past = search_past
         self._transcript_buffer: list[str] = []
         self._agent_task: Optional[asyncio.Task] = None
         self._closed = False
@@ -110,6 +111,9 @@ class GeminiLiveRelay:
         if self.transcript_history:
             history_str = "\n".join(self.transcript_history)
             system_prompt += f"\n\n[SYSTEM NOTE: Your connection was reset due to timeout. Here is a transcript of the conversation so far. Resume the interaction exactly where you left off:]\n{history_str}"
+
+        if self._search_past:
+            system_prompt += "\n\n[SYSTEM NOTE: The user has enabled Past Session Search. If the user asks about a past conversation, you must output EXACTLY the token [SEARCH_SESSIONS] followed by a 1-5 word keyword search query. Do NOT output [TASK_READY]. Example: [SEARCH_SESSIONS] router IP address]"
 
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
@@ -293,6 +297,9 @@ class GeminiLiveRelay:
                         if _TASK_READY_TOKEN in full_text:
                             task_desc = full_text.split(_TASK_READY_TOKEN, 1)[1].strip()
                             await self._dispatch_agent(task_desc)
+                        elif "[SEARCH_SESSIONS]" in full_text:
+                            query = full_text.split("[SEARCH_SESSIONS]", 1)[1].strip()
+                            await self._dispatch_session_search(query)
                         elif _TASK_CANCELLED_TOKEN in full_text:
                             await self._send_json({"type": "status", "state": "cancelled"})
 
@@ -304,6 +311,33 @@ class GeminiLiveRelay:
                 else:
                     logger.error(f"[{self.session_id}] _gemini_to_browser error: {e}", exc_info=True)
                     await self._send_json({"type": "error", "message": str(e)})
+
+    async def _dispatch_session_search(self, query: str):
+        logger.info(f"[{self.session_id}] Dispatching session search. Query: {query}")
+        await self._send_json({"type": "status", "state": "agent_working", "task": f"Searching past sessions for: {query}"})
+
+        async def _run():
+            try:
+                results = await self.agent_service.search_saved_sessions(query)
+                prompt = (
+                    f"Here are the search results from past sessions for '{query}':\n\n{results}\n\n"
+                    "Please summarize the findings naturally to the user."
+                )
+                class _MockMsg:
+                    def __init__(self, data):
+                        self.type = WSMsgType.TEXT
+                        self.data = data
+
+                await self.browser_in_q.put(_MockMsg(json.dumps({
+                    "type": "system_prompt",
+                    "text": prompt
+                })))
+                logger.info(f"[{self.session_id}] Session search complete.")
+            except Exception as e:
+                logger.error(f"[{self.session_id}] Session search failed: {e}", exc_info=True)
+                await self._send_json({"type": "error", "message": f"Search error: {e}"})
+
+        self._agent_task = asyncio.create_task(_run())
 
     async def _dispatch_agent(self, task_description: str):
         logger.info(f"[{self.session_id}] Dispatching agent. Task: {task_description[:120]}")
@@ -342,10 +376,11 @@ class GeminiLiveRelay:
 # ---------------------------------------------------------------------------
 
 class OpenAILiveRelay:
-    def __init__(self, session_id: str, agent_service: Any, model: str):
+    def __init__(self, session_id: str, agent_service: Any, model: str, search_past: bool = False):
         self.session_id = session_id
         self.agent_service = agent_service
         self._model = model
+        self._search_past = search_past
         self._transcript_buffer: list[str] = []
         self._agent_task: Optional[asyncio.Task] = None
         self._closed = False
@@ -384,12 +419,17 @@ class OpenAILiveRelay:
             history_str = "\n".join(self.transcript_history)
             instructions += f"\n\n[SYSTEM NOTE: Your connection was reset due to timeout. Here is a transcript of the conversation so far. Resume the interaction exactly where you left off:]\n{history_str}"
             
+        if self._search_past:
+            instructions += "\n\n[SYSTEM NOTE: The user has enabled Past Session Search. If the user asks about a past conversation, you must output EXACTLY the token [SEARCH_SESSIONS] followed by a 1-5 word keyword search query. Do NOT output [TASK_READY]. Example: [SEARCH_SESSIONS] router IP address]"
+
+        session_config = {
+            "type": "realtime",
+            "instructions": instructions
+        }
+            
         return {
             "type": "session.update",
-            "session": {
-                "type": "realtime",
-                "instructions": instructions
-            }
+            "session": session_config
         }
 
     async def run(self):
@@ -540,12 +580,42 @@ class OpenAILiveRelay:
                         if _TASK_READY_TOKEN in full_text:
                             task_desc = full_text.split(_TASK_READY_TOKEN, 1)[1].strip()
                             await self._dispatch_agent(task_desc)
+                        elif "[SEARCH_SESSIONS]" in full_text:
+                            query = full_text.split("[SEARCH_SESSIONS]", 1)[1].strip()
+                            await self._dispatch_session_search(query)
                         elif _TASK_CANCELLED_TOKEN in full_text:
                             await self._send_json({"type": "status", "state": "cancelled"})
 
         except Exception as e:
             if not self._closed:
                 logger.error(f"[{self.session_id}] _openai_to_browser error: {e}", exc_info=True)
+
+    async def _dispatch_session_search(self, query: str):
+        logger.info(f"[{self.session_id}] Dispatching session search. Query: {query}")
+        await self._send_json({"type": "status", "state": "agent_working", "task": f"Searching past sessions for: {query}"})
+
+        async def _run():
+            try:
+                results = await self.agent_service.search_saved_sessions(query)
+                prompt = (
+                    f"Here are the search results from past sessions for '{query}':\n\n{results}\n\n"
+                    "Please summarize the findings naturally to the user."
+                )
+                class _MockMsg:
+                    def __init__(self, data):
+                        self.type = WSMsgType.TEXT
+                        self.data = data
+
+                await self.browser_in_q.put(_MockMsg(json.dumps({
+                    "type": "system_prompt",
+                    "text": prompt
+                })))
+                logger.info(f"[{self.session_id}] Session search complete.")
+            except Exception as e:
+                logger.error(f"[{self.session_id}] Session search failed: {e}", exc_info=True)
+                await self._send_json({"type": "error", "message": f"Search error: {e}"})
+
+        self._agent_task = asyncio.create_task(_run())
 
     async def _dispatch_agent(self, task_description: str):
         logger.info(f"[{self.session_id}] Dispatching agent. Task: {task_description[:120]}")
@@ -599,6 +669,7 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
     session_id = request.match_info["session_id"]
     agent_service = request.app["agent_service"]
     provider = request.query.get("provider", "gemini")
+    search_past = request.query.get("search_past", "false") == "true"
 
     # Ensure session is loaded from disk into memory
     if not agent_service.session_manager.session_exists(session_id):
@@ -615,9 +686,9 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
             relay.close() # cleanup old
         
         if provider.startswith("gpt-realtime"):
-            relay = OpenAILiveRelay(session_id, agent_service, model=provider)
+            relay = OpenAILiveRelay(session_id, agent_service, model=provider, search_past=search_past)
         else:
-            relay = GeminiLiveRelay(session_id, agent_service)
+            relay = GeminiLiveRelay(session_id, agent_service, search_past=search_past)
         
         relay._provider = provider
         _ACTIVE_RELAYS[session_id] = relay

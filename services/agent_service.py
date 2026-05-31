@@ -586,6 +586,22 @@ class AgentService:
             logger.warning(f"Failed to load session {session_id} from disk")
         return success
 
+    async def search_saved_sessions(self, query: str, limit: int = 5) -> str:
+        """
+        Search saved sessions for keywords.
+        
+        Args:
+            query: Keyword search string
+            limit: Maximum number of results
+            
+        Returns:
+            Formatted string of search results
+        """
+        logger.info(f"Searching saved sessions for: {query}")
+        return await asyncio.to_thread(
+            self.session_persistence.search_sessions, query, limit
+        )
+
     async def delete_saved_session(self, session_id: str) -> bool:
         """
         Delete a session from disk and memory.

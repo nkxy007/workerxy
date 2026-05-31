@@ -147,6 +147,9 @@ footer{background:var(--surface);border-top:1px solid var(--border);padding:14px
     <option value="gpt-realtime-mini">OpenAI (gpt-realtime-mini)</option>
     <option value="gpt-realtime-2">OpenAI (gpt-realtime-2)</option>
   </select>
+  <label style="font-size:12px;display:flex;align-items:center;gap:4px;margin-right:10px;cursor:pointer;">
+    <input type="checkbox" id="search-past-toggle" style="accent-color:var(--accent);"> Search Past Sessions
+  </label>
   <span id="status-badge">Connecting…</span>
 </header>
 
@@ -247,11 +250,13 @@ const badge=document.getElementById('status-badge');
 const canvas=document.getElementById('waveform');
 const ctx2d=canvas.getContext('2d');
 const modelSelect=document.getElementById('model-select');
+const searchPastToggle=document.getElementById('search-past-toggle');
 
 // ─── WebSocket ───────────────────────────────────────────────────────────────
 function connect(){
   const provider = modelSelect.value;
-  const WS_URL = `${WS_PROTO}://${WS_HOST}:8765/ws/${SESSION_ID}?provider=${provider}`;
+  const searchPast = document.getElementById('search-past-toggle').checked;
+  const WS_URL = `${WS_PROTO}://${WS_HOST}:8765/ws/${SESSION_ID}?provider=${provider}&search_past=${searchPast}`;
   ws=new WebSocket(WS_URL);
   ws.binaryType='arraybuffer';
 
@@ -558,8 +563,8 @@ async function startMic(){
     workletNode.port.onmessage=e=>{
       if(ws&&ws.readyState===WebSocket.OPEN){
         const isOpenAI = modelSelect.value.startsWith('gpt');
-        // Only mute if we are on OpenAI and the assistant is currently speaking
-        if (!isOpenAI || !playing) {
+        // Gate mic while model is speaking (+ 600ms trailing buffer)
+        if (!isOpenAI || !isModelSpeaking) {
           ws.send(e.data);
         }
       }
@@ -617,6 +622,16 @@ modelSelect.onchange=()=>{
     ws.close();
     reconnectAttempts=0;
     setStatus('connected','🔄 Switching model…');
+    setTimeout(connect, 500);
+  }
+};
+
+searchPastToggle.onchange=()=>{
+  if(ws){
+    ws.onclose=null; // Prevent normal reconnect
+    ws.close();
+    reconnectAttempts=0;
+    setStatus('connected','🔄 Reconnecting…');
     setTimeout(connect, 500);
   }
 };
@@ -710,9 +725,30 @@ textInput.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send
 
 // ─── Phase 2: audio playback ──────────────────────────────────────────────────
 let playCtx=null, playQueue=[], playing=false;
+// isModelSpeaking: true while model audio is playing + 600ms after.
+// Used to gate the mic so model audio doesn't echo back as user input.
+let isModelSpeaking=false, micGateTimer=null;
+
+function pauseRecognition() {
+  if (recognition && micActive && modelSelect.value.startsWith('gpt')) {
+    try { recognition.abort(); } catch(e){}
+  }
+}
+
+function resumeRecognition() {
+  if (recognition && micActive && modelSelect.value.startsWith('gpt')) {
+    try { recognition.start(); } catch(e){}
+  }
+}
 
 function playAudioChunk(buf){enqueueAudio(buf,24000)}
 function playAudioChunkB64(b64,sr){
+  // Mark model as speaking — keeps mic gate closed
+  if (!isModelSpeaking) {
+    isModelSpeaking=true;
+    pauseRecognition();
+  }
+  clearTimeout(micGateTimer);
   const bin=atob(b64);const bytes=new Uint8Array(bin.length);
   for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
   enqueueAudio(bytes.buffer,sr);
@@ -730,7 +766,16 @@ function enqueueAudio(buf,sr){
 }
 
 function drainQueue(){
-  if(!playQueue.length){playing=false;return}
+  if(!playQueue.length){
+    playing=false;
+    // Keep mic gate closed for 600ms after last chunk to absorb room reverb
+    clearTimeout(micGateTimer);
+    micGateTimer=setTimeout(()=>{ 
+      isModelSpeaking=false; 
+      resumeRecognition();
+    },600);
+    return;
+  }
   playing=true;
   const abuf=playQueue.shift();
   const src=playCtx.createBufferSource();
@@ -738,7 +783,16 @@ function drainQueue(){
   src.onended=drainQueue;src.start();
 }
 
-function clearAudioQueue(){playQueue=[];playing=false}
+function clearAudioQueue(){
+  playQueue=[];
+  playing=false;
+  // User interrupted — open mic immediately
+  clearTimeout(micGateTimer);
+  if (isModelSpeaking) {
+    isModelSpeaking=false;
+    resumeRecognition();
+  }
+}
 
 // ─── Sidebar & Modal Logic ───────────────────────────────────────────────────
 const menuBtn = document.getElementById('menu-btn');

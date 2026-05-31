@@ -219,6 +219,108 @@ class SessionPersistence:
             logger.error(f"Error listing sessions: {e}", exc_info=True)
             return []
 
+    def search_sessions(self, query: str, limit: int = 5) -> str:
+        """
+        Search sessions for a keyword or phrase.
+        
+        Args:
+            query: The search string.
+            limit: Maximum number of results to return.
+            
+        Returns:
+            A formatted string containing the search results.
+        """
+        results = []
+        query_lower = query.lower()
+        keywords = query_lower.split()
+
+        try:
+            for session_dir in self.base_dir.iterdir():
+                if not session_dir.is_dir():
+                    continue
+
+                session_file = session_dir / "session.json"
+                metadata_file = session_dir / "metadata.json"
+                
+                if not session_file.exists():
+                    continue
+                    
+                try:
+                    with open(session_file, 'r', encoding='utf-8') as f:
+                        session_data = json.load(f)
+                        
+                    metadata = {}
+                    if metadata_file.exists():
+                        with open(metadata_file, 'r', encoding='utf-8') as f:
+                            metadata = json.load(f)
+                            
+                    # Combine all text for searching
+                    messages = session_data.get('messages', [])
+                    all_text = " ".join([m.get('content', '') for m in messages]).lower()
+                    title = metadata.get('title', '').lower()
+                    
+                    # Simple scoring based on term frequency
+                    score = 0
+                    # Exact phrase match gets high score
+                    if query_lower in all_text or query_lower in title:
+                        score += 10
+                        
+                    # Keyword matches
+                    for kw in keywords:
+                        if len(kw) < 3:
+                            continue
+                        if kw in title:
+                            score += 3
+                        if kw in all_text:
+                            score += 1
+                            
+                    if score > 0:
+                        # Extract a snippet
+                        snippet = ""
+                        for msg in messages:
+                            content = msg.get('content', '')
+                            if any(kw in content.lower() for kw in keywords if len(kw) >= 3):
+                                # Get a context window
+                                idx = content.lower().find(keywords[0] if len(keywords[0])>=3 else query_lower)
+                                if idx == -1: idx = 0
+                                start = max(0, idx - 40)
+                                end = min(len(content), idx + 80)
+                                snippet = f"...{content[start:end]}..."
+                                break
+                                
+                        if not snippet:
+                            snippet = metadata.get('preview', '')
+                            
+                        results.append({
+                            'session_id': session_dir.name,
+                            'title': metadata.get('title', 'Untitled'),
+                            'date': metadata.get('last_activity', '')[:10],
+                            'score': score,
+                            'snippet': snippet
+                        })
+                        
+                except Exception as e:
+                    logger.warning(f"Error searching session {session_dir.name}: {e}")
+                    
+            # Sort by score descending
+            results.sort(key=lambda x: x['score'], reverse=True)
+            
+            if not results:
+                return "No matching sessions found."
+                
+            formatted_results = []
+            for i, r in enumerate(results[:limit]):
+                formatted_results.append(
+                    f"{i+1}. Session: {r['title']} (Date: {r['date']})\n"
+                    f"   Context: {r['snippet'].strip()}"
+                )
+                
+            return "\n\n".join(formatted_results)
+            
+        except Exception as e:
+            logger.error(f"Error during search: {e}", exc_info=True)
+            return f"Error occurred during search: {str(e)}"
+
     def delete_session(self, session_id: str) -> Tuple[bool, Optional[str]]:
         """
         Delete a saved session.
