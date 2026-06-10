@@ -83,6 +83,12 @@ claude_sonnet_4_7_model = LLMFactory.get_llm(model_name="claude-sonnet-4.7", api
 claude_opus_4_6_model = LLMFactory.get_llm(model_name="claude-opus-4.6", api_key=get_credential("ANTHROPIC_KEY"))
 claude_opus_4_7_model = LLMFactory.get_llm(model_name="claude-opus-4.7", api_key=get_credential("ANTHROPIC_KEY"))
 gemini_3_5_flash_medium_model = LLMFactory.get_llm(model_name="gemini-3.5-flash", api_key=get_credential("GEMINI_KEY"), reasoning={"effort": "medium"})
+claude_opus_4_8_medium_model = LLMFactory.get_llm(model_name="claude-opus-4.8", api_key=get_credential("ANTHROPIC_KEY"), reasoning={"effort": "medium"})
+claude_opus_4_8_high_model = LLMFactory.get_llm(model_name="claude-opus-4.8", api_key=get_credential("ANTHROPIC_KEY"), reasoning={"effort": "high"})
+claude_sonnet_4_8_medium_model = LLMFactory.get_llm(model_name="claude-sonnet-4.8", api_key=get_credential("ANTHROPIC_KEY"), reasoning={"effort": "medium"})
+claude_sonnet_4_8_high_model = LLMFactory.get_llm(model_name="claude-sonnet-4.8", api_key=get_credential("ANTHROPIC_KEY"), reasoning={"effort": "high"})
+claude_fable_5_medium_model = LLMFactory.get_llm(model_name="claude-fable-5", api_key=get_credential("ANTHROPIC_KEY"), reasoning={"effort": "medium"})
+claude_fable_5_high_model = LLMFactory.get_llm(model_name="claude-fable-5", api_key=get_credential("ANTHROPIC_KEY"), reasoning={"effort": "high"})
 
 # Global callback for user clarification (can be overridden by UI)
 _user_clarification_callback: Optional[Callable[[str, str], str]] = None
@@ -331,6 +337,12 @@ AVAILABLE_MODELS = {
     "claude-4.6-opus": claude_opus_4_6_model,
     "claude-4.7-opus": claude_opus_4_7_model,
     "gemini-3.5-flash-medium": gemini_3_5_flash_medium_model,
+    "claude-4.8-opus-medium": claude_opus_4_8_medium_model,
+    "claude-4.8-opus-high": claude_opus_4_8_high_model,
+    "claude-4.8-sonnet-medium": claude_sonnet_4_8_medium_model,
+    "claude-4.8-sonnet-high": claude_sonnet_4_8_high_model,
+    "claude-5-fable-medium": claude_fable_5_medium_model,
+    "claude-5-fable-high": claude_fable_5_high_model,
 }
 
 from langchain.agents.middleware import before_model, after_model, AgentState
