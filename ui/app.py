@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 import uuid
 import logging
+import json
 import streamlit.components.v1 as components
 from PIL import Image
 
@@ -38,6 +39,12 @@ logger.info("="*50)
 # Page configuration
 BASE_DIR = Path(__file__).parent
 img = Image.open(BASE_DIR / "favicon.png")
+
+SKILLS_DIR = Path.home() / '.net-deepagent' / 'net-agent' / 'skills'
+SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+
+SUBAGENTS_DIR = Path.home() / '.net-deepagent' / 'net-agent' / 'subagents'
+SUBAGENTS_DIR.mkdir(parents=True, exist_ok=True)
 
 st.set_page_config(
     page_title="WorkerXY AI Assistant",
@@ -349,6 +356,80 @@ def save_before_new_task():
         if st.button("✖️ Cancel", use_container_width=True):
             st.rerun()
 
+@st.dialog("Skill Editor")
+def add_skill_dialog(existing_name=None, existing_content=""):
+    st.write("Create or edit a skill adhering to the AgentSkills.io specification.")
+    skill_name = st.text_input("Skill Name", value=existing_name if existing_name else "", disabled=bool(existing_name), help="This will be the folder name, e.g. network-facts")
+    skill_content = st.text_area("Skill Content (Markdown)", value=existing_content, height=400, help="Markdown content to be saved as SKILL.md")
+    
+    if st.button("Save Skill", use_container_width=True):
+        if skill_name and skill_content:
+            skill_path = SKILLS_DIR / skill_name
+            skill_path.mkdir(parents=True, exist_ok=True)
+            with open(skill_path / 'SKILL.md', 'w') as f:
+                f.write(skill_content)
+            st.success(f"Skill '{skill_name}' saved successfully!")
+            time.sleep(1)
+            st.rerun()
+        else:
+            st.error("Both name and content are required.")
+
+@st.dialog("Subagent Editor")
+def add_subagent_dialog(existing_data=None):
+    st.write("Create or edit a subagent")
+    
+    if existing_data is None:
+        existing_data = {}
+        
+    agent_name = st.text_input("Name", value=existing_data.get("name", ""), disabled=bool(existing_data.get("name")), help="e.g. finitech_agent")
+    description = st.text_area("Description", value=existing_data.get("description", ""))
+    system_prompt = st.text_area("System Prompt", value=existing_data.get("system_prompt", ""))
+    
+    col1, col2 = st.columns(2)
+    with col1:
+        available_models = agent_service.get_available_models()
+        default_model = existing_data.get("model", available_models[0] if available_models else "")
+        model_index = available_models.index(default_model) if default_model in available_models else 0
+        model = st.selectbox("Model", options=available_models, index=model_index)
+    with col2:
+        enabled = st.toggle("Enabled", value=existing_data.get("enabled", False))
+        
+    tool_filter = existing_data.get("tool_filter", {})
+    tool_prefixes = st.text_input("Tool Filter Prefixes (comma separated)", value=",".join(tool_filter.get("prefixes", [])))
+    tool_names = st.text_input("Tool Filter Names (comma separated)", value=",".join(tool_filter.get("names", [])))
+    tool_categories = st.text_input("Tool Filter Categories (comma separated)", value=",".join(tool_filter.get("categories", [])))
+    
+    include_tools = st.text_input("Include Tools (comma separated)", value=",".join(existing_data.get("include_tools", [])))
+    skills = st.text_input("Skills (comma separated)", value=",".join(existing_data.get("skills", [])))
+    
+    if st.button("Save Subagent", use_container_width=True):
+        if agent_name:
+            subagent_data = {
+                "name": agent_name,
+                "description": description,
+                "system_prompt": system_prompt,
+                "tool_filter": {
+                    "prefixes": [x.strip() for x in tool_prefixes.split(",")] if tool_prefixes.strip() else [],
+                    "names": [x.strip() for x in tool_names.split(",")] if tool_names.strip() else [],
+                    "categories": [x.strip() for x in tool_categories.split(",")] if tool_categories.strip() else []
+                },
+                "include_tools": [x.strip() for x in include_tools.split(",")] if include_tools.strip() else [],
+                "skills": [x.strip() for x in skills.split(",")] if skills.strip() else [],
+                "model": model,
+                "enabled": enabled
+            }
+            
+            subagent_path = SUBAGENTS_DIR / agent_name
+            subagent_path.mkdir(parents=True, exist_ok=True)
+            with open(subagent_path / 'agent.json', 'w') as f:
+                json.dump(subagent_data, f, indent=2)
+                
+            st.success(f"Subagent '{agent_name}' saved successfully!")
+            time.sleep(1)
+            st.rerun()
+        else:
+            st.error("Name is required.")
+
 # Sidebar
 with st.sidebar:
     st.title("🤖 Network AI Assistant")
@@ -596,7 +677,7 @@ with st.sidebar:
 st.title("WorkerXY - CoworkerX Workspace")
 
 # Create main tabs
-tab1, tab2, tab3, tab4, tab5 = st.tabs(["💬 Chat", "📦 Artifacts", "📡 Stream Logs", "⚠️ Errors", "🤖 A2A Agents"])
+tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(["💬 Chat", "📦 Artifacts", "📡 Stream Logs", "⚠️ Errors", "🤖 A2A Agents", "🛠️ Skills", "🤖 Subagents"])
 
 with tab1:
     # Chat interface
@@ -929,6 +1010,92 @@ with tab5:
                         st.success("✅ Available")
                     else:
                         st.error("❌ Unavailable")
+
+with tab6:
+    # Skills view
+    st.markdown("### Agent Skills")
+    
+    col1, col2 = st.columns([4, 1])
+    with col1:
+        st.caption("Manage skills conforming to the AgentSkills.io specification")
+    with col2:
+        if st.button("➕ Add New Skill", use_container_width=True):
+            add_skill_dialog()
+            
+    st.markdown("---")
+    
+    if SKILLS_DIR.exists() and SKILLS_DIR.is_dir():
+        skill_dirs = [d for d in SKILLS_DIR.iterdir() if d.is_dir()]
+        
+        if not skill_dirs:
+            st.info("No skills found. Click 'Add New Skill' to create one.")
+        else:
+            for skill_dir in skill_dirs:
+                skill_file = skill_dir / 'SKILL.md'
+                if skill_file.exists():
+                    with st.expander(f"🛠️ {skill_dir.name}"):
+                        try:
+                            content = skill_file.read_text()
+                            st.markdown(content)
+                            if st.button("✏️ Edit Skill", key=f"edit_skill_{skill_dir.name}"):
+                                add_skill_dialog(existing_name=skill_dir.name, existing_content=content)
+                        except Exception as e:
+                            st.error(f"Error reading skill file: {e}")
+                else:
+                    with st.expander(f"🛠️ {skill_dir.name} (Incomplete)"):
+                        st.warning(f"Missing SKILL.md in {skill_dir}")
+    else:
+        st.info("Skills directory not found. It will be created when you add a skill.")
+
+with tab7:
+    st.markdown("### Subagents")
+    
+    col1, col2, col3 = st.columns([3, 1, 1])
+    with col1:
+        st.caption("Manage subagents")
+    with col2:
+        if st.button("➕ Add New Subagent", use_container_width=True):
+            add_subagent_dialog()
+    with col3:
+        if st.button("🔄 Reload Main Agent", use_container_width=True):
+            with st.spinner("Reloading main agent..."):
+                try:
+                    run_async(agent_service.initialize(
+                        main_model=st.session_state.selected_model,
+                        subagent_model=st.session_state.selected_subagent_model
+                    ))
+                    st.success("Main agent reloaded successfully!")
+                except Exception as e:
+                    st.error(f"Failed to reload agent: {str(e)}")
+            
+    st.markdown("---")
+    
+    if SUBAGENTS_DIR.exists() and SUBAGENTS_DIR.is_dir():
+        subagent_dirs = [d for d in SUBAGENTS_DIR.iterdir() if d.is_dir()]
+        
+        if not subagent_dirs:
+            st.info("No subagents found. Click 'Add New Subagent' to create one.")
+        else:
+            for subagent_dir in subagent_dirs:
+                agent_file = subagent_dir / 'agent.json'
+                if agent_file.exists():
+                    try:
+                        with open(agent_file, 'r') as f:
+                            agent_data = json.load(f)
+                        
+                        enabled_status = "🟢" if agent_data.get("enabled") else "🔴"
+                        with st.expander(f"{enabled_status} {agent_data.get('name', subagent_dir.name)}"):
+                            st.json(agent_data)
+                            if st.button("✏️ Edit Subagent", key=f"edit_subagent_{subagent_dir.name}"):
+                                add_subagent_dialog(existing_data=agent_data)
+                    except Exception as e:
+                        with st.expander(f"⚠️ {subagent_dir.name} (Error)"):
+                            st.error(f"Error reading agent.json: {e}")
+                else:
+                    with st.expander(f"🤖 {subagent_dir.name} (Incomplete)"):
+                        st.warning(f"Missing agent.json in {subagent_dir}")
+    else:
+        st.info("Subagents directory not found. It will be created when you add a subagent.")
 
 # Display uploaded files summary
 uploaded_files = agent_service.get_uploaded_files(st.session_state.session_id)
