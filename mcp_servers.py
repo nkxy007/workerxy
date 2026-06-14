@@ -602,7 +602,18 @@ async def servicenow_get_incidents_by_incident_id(incident_id: str, intention: s
     if result_raw['success']:
         # get_incident_by_id returns {'result': {...}} so result['data']['result'] is the object
         incident = result_raw['data'].get('result', {})
-        details = f"Incident Details:\nNumber: {incident.get('number')}\nShort Description: {incident.get('short_description')}\nState: {incident.get('state')}\nPriority: {incident.get('priority')}\n"
+        details = (
+            f"Incident Details:\n"
+            f"Number: {incident.get('number')}\n"
+            f"Short Description: {incident.get('short_description')}\n"
+            f"State: {incident.get('state')}\n"
+            f"Priority: {incident.get('priority')}\n"
+            f"Description: {incident.get('description')}\n"
+            f"Category: {incident.get('category')}\n"
+            f"Caller: {incident.get('caller_id')}\n"
+            f"Creation Date: {incident.get('sys_created_on')}\n"
+            f"Opened At: {incident.get('opened_at')}\n"
+        )
         logger.debug(f"Tool servicenow_get_incidents_by_incident_id output: {details}")
         return details
     else:

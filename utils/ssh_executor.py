@@ -4,8 +4,22 @@ device_ssh_session.py
 Persistent SSH session manager for multi-vendor network devices.
 
 Supported models:
-    cisco, cisco_nxos, cisco_xr, juniper, paloalto, huawei,
-    nokia, nokia_mdcli, arista, fortinet, hpe_comware, hpe_procurve, linux
+    Cisco:     cisco, cisco_nxos, cisco_xr, cisco_asa, cisco_wlc
+    Juniper:   juniper, juniper_ssr
+    Arista:    arista
+    Nokia:     nokia, nokia_mdcli
+    Palo Alto: paloalto, paloalto_ion
+    Aruba/HPE: aruba_cx, hpe_comware, hpe_procurve
+    Huawei:    huawei
+    Fortinet:  fortinet
+    Extreme:   extreme_exos
+    Dell:      dell_os10
+    MikroTik:  mikrotik
+    F5:        f5_bigip
+    Check Point: checkpoint
+    Ciena:     ciena_saos
+    Ribbon:    ribbon_sbc
+    Linux/NOS: linux, sonic, vyos
 
 Usage:
     # Context manager (auto connect/disconnect)
@@ -54,6 +68,8 @@ DEVICE_PROFILES: dict[str, dict] = {
         "enable_cmd": "enable",
     },
     # ---------------------------------------------------------------- Cisco NX-OS
+    # Deliberately mirrors the cisco profile today; kept separate for future
+    # divergence (e.g., NX-API pagination, vrf-aware prompts).
     "cisco_nxos": {
         "prompt": re.compile(r"[a-zA-Z0-9_\-]+[>#]\s*$"),
         "pagination_cmd": "terminal length 0",
@@ -91,7 +107,9 @@ DEVICE_PROFILES: dict[str, dict] = {
     #   [hostname]          = system view (config mode, via 'system-view')
     #   [hostname-iface]    = interface submode
     "huawei": {
-        "prompt": re.compile(r"[<\[][a-zA-Z0-9_\-]+[>\]]"),
+        # Anchored to end-of-line to avoid false matches inside config output
+        # (e.g. a 'description' field that contains the hostname).
+        "prompt": re.compile(r"[<\[][a-zA-Z0-9_\-]+[>\]]\s*$"),
         "pagination_cmd": "screen-length 0 temporary",
         "enable_cmd": None,  # use system-view for config, not enable
     },
@@ -105,7 +123,8 @@ DEVICE_PROFILES: dict[str, dict] = {
     # ---------------------------------------------------------------- Nokia SR OS (MD-CLI)
     # MD-CLI prompts look like: (ex)[/] A:hostname#
     "nokia_mdcli": {
-        "prompt": re.compile(r"\(ex\)?\[.*?\]\s*[A-Za-z0-9_\-]+#\s*$"),
+        # Mode token can be (ex), (ro), (gl), (pr), or absent — match all variants.
+        "prompt": re.compile(r"(?:\([a-z]{2}\))?\[.*?\]\s*[A-Za-z0-9_\-]+#\s*$"),
         "pagination_cmd": "environment console length 0",
         "enable_cmd": None,
     },
@@ -119,13 +138,15 @@ DEVICE_PROFILES: dict[str, dict] = {
     # No pagination toggle; FortiOS SSH has an aggressive idle timeout —
     # keep-alives or reconnect logic are recommended for long-lived sessions.
     "fortinet": {
-        "prompt": re.compile(r"[a-zA-Z0-9_\-]+ [#$]\s*$"),
+        # Optional VDOM context variant: 'FG100E (vdom-name) #'
+        "prompt": re.compile(r"[a-zA-Z0-9_\-]+(?:\s+\([^)]+\))?\s+[#$]\s*$"),
         "pagination_cmd": None,
         "enable_cmd": None,
     },
     # ---------------------------------------------------------------- HPE Comware (H3C / FlexFabric)
     "hpe_comware": {
-        "prompt": re.compile(r"[<\[][a-zA-Z0-9_\-]+[>\]]"),
+        # Anchored to end-of-line — same rationale as huawei above.
+        "prompt": re.compile(r"[<\[][a-zA-Z0-9_\-]+[>\]]\s*$"),
         "pagination_cmd": "screen-length disable",
         "enable_cmd": None,
     },
@@ -137,24 +158,138 @@ DEVICE_PROFILES: dict[str, dict] = {
     },
     # ---------------------------------------------------------------- Linux
     "linux": {
+        # '$' matches regular user prompts; '#' matches root after 'sudo -s'.
+        # sudo password prompting is handled by execute_privileged_command.
         "prompt": re.compile(r"[#$]\s*$"),
         "pagination_cmd": None,
+        "enable_cmd": "sudo -s",  # escalates to root shell; password handled if prompted
+    },
+    # ---------------------------------------------------------------- Cisco ASA Firewall
+    # Config submodes append (config)#, (config-if)#, (config-nat)# etc.
+    # 'terminal pager 0' is ASA-specific; 'terminal length 0' is rejected.
+    "cisco_asa": {
+        "prompt": re.compile(r"[a-zA-Z0-9_\-]+(?:\([^)]+\))?\s*[>#]\s*$"),
+        "pagination_cmd": "terminal pager 0",
+        "enable_cmd": "enable",
+    },
+    # ---------------------------------------------------------------- Cisco WLC (AireOS)
+    # WLC prompt wraps the hostname in parentheses: '(hostname) >'
+    "cisco_wlc": {
+        "prompt": re.compile(r"\([a-zA-Z0-9_\-]+\)\s*>\s*$"),
+        "pagination_cmd": "config paging disable",
+        "enable_cmd": None,  # AireOS drops directly into privileged mode
+    },
+    # ---------------------------------------------------------------- Aruba OS-CX
+    # Completely separate OS from hpe_procurve (ArubaOS-Switch).
+    # Used on the 6300/6400/8400 series; IOS-style config submode prompts.
+    "aruba_cx": {
+        "prompt": re.compile(r"[a-zA-Z0-9_\-]+(?:\([^)]+\))?\s*[>#]\s*$"),
+        "pagination_cmd": "no page",
+        "enable_cmd": "enable",
+    },
+    # ---------------------------------------------------------------- MikroTik RouterOS
+    # Prompt: '[admin@hostname] > '  or  '[admin@hostname] /ip> ' inside a menu.
+    "mikrotik": {
+        "prompt": re.compile(r"\[[^\]]+@[^\]]+\][^>]*>\s*$"),
+        "pagination_cmd": None,  # SSH mode disables the pager by default
+        "enable_cmd": None,      # SSH user already has full access
+    },
+    # ---------------------------------------------------------------- Extreme Networks ExtremeXOS
+    # Unsaved-config indicator prepends a '*': '* hostname #'
+    "extreme_exos": {
+        "prompt": re.compile(r"\*?\s*[a-zA-Z0-9_\-]+\s+#\s*$"),
+        "pagination_cmd": "disable clipaging",
+        "enable_cmd": None,  # already in privileged mode on login
+    },
+    # ---------------------------------------------------------------- VyOS
+    # Operational shell: 'vyos@hostname:~$'
+    # Config mode (after 'configure'): 'vyos@hostname#'
+    "vyos": {
+        "prompt": re.compile(r"[a-zA-Z0-9_\-]+@[a-zA-Z0-9_\-]+[^$#]*[#$]\s*$"),
+        "pagination_cmd": None,
+        "enable_cmd": None,  # vyos user has passwordless sudo
+    },
+    # ---------------------------------------------------------------- Dell EMC OS10
+    # IOS-style CLI; used on PowerSwitch S-series data-centre switches.
+    "dell_os10": {
+        "prompt": re.compile(r"[a-zA-Z0-9_\-]+(?:\([^)]+\))?\s*[>#]\s*$"),
+        "pagination_cmd": "terminal length 0",
+        "enable_cmd": "enable",
+    },
+    # ---------------------------------------------------------------- F5 BIG-IP (bash shell)
+    # Prompt includes HA state: '[admin@bigip1:Active:Standalone] ~ #'
+    # Automation typically targets bash; TMSH is invoked as a sub-shell.
+    "f5_bigip": {
+        "prompt": re.compile(r"\[[^\]]+\]\s+\S+\s*#\s*$"),
+        "pagination_cmd": None,  # bash, no pager
+        "enable_cmd": None,      # admin has root-level bash access
+    },
+    # ---------------------------------------------------------------- SONiC (Azure / Dell / Broadcom)
+    # Linux-based open NOS; functionally identical to the linux profile
+    # but named separately for intent clarity in agent tool calls.
+    "sonic": {
+        "prompt": re.compile(r"[a-zA-Z0-9_\-]+@[a-zA-Z0-9_\-]+[^$#]*[#$]\s*$"),
+        "pagination_cmd": None,
         "enable_cmd": "sudo -s",
+    },
+    # ---------------------------------------------------------------- Check Point Gaia
+    # Two shells: clish (ops, 'hostname>') and expert/bash ('[Expert@host:0]#').
+    # 'expert' command transitions from clish to the expert bash shell.
+    "checkpoint": {
+        "prompt": re.compile(r"(?:\[Expert@[^\]]+\]|[a-zA-Z0-9_\-]+)[>#]\s*$"),
+        "pagination_cmd": None,
+        "enable_cmd": "expert",  # prompts for expert password
+    },
+    # ---------------------------------------------------------------- Ciena SAOS
+    # Carrier-grade optical/Ethernet platform; common in service-provider networks.
+    # Prompt: 'username@hostname>' or just 'hostname>'
+    "ciena_saos": {
+        "prompt": re.compile(r"[a-zA-Z0-9_\-]+(?:@[a-zA-Z0-9_\-]+)?\s*>\s*$"),
+        "pagination_cmd": "system shell session set more false",
+        "enable_cmd": None,
+    },
+    # ---------------------------------------------------------------- Juniper Session Smart Router (SSR / 128T)
+    # Prompt: 'admin@router.node#'  (dot-separated router+node name)
+    "juniper_ssr": {
+        "prompt": re.compile(r"[a-zA-Z0-9_\-]+@[a-zA-Z0-9_.\-]+#\s*$"),
+        "pagination_cmd": None,
+        "enable_cmd": None,
+    },
+    # ---------------------------------------------------------------- Ribbon / GENBAND SBC
+    # Session border controllers; CLI drops into privileged mode on login.
+    "ribbon_sbc": {
+        "prompt": re.compile(r"[A-Za-z0-9_\-]+>\s*$"),
+        "pagination_cmd": None,
+        "enable_cmd": None,
     },
 }
 
 # Keyword hints for auto-detecting vendor from SNMP sysDescr
 _VENDOR_HINTS: dict[str, list[str]] = {
-    "cisco":       ["cisco ios xe", "cisco ios", "nx-os"],
-    "cisco_xr":    ["cisco ios xr", "iosxr"],
-    "juniper":     ["juniper", "junos"],
-    "paloalto":    ["palo alto", "pan-os", "panorama"],
-    "huawei":      ["huawei", "vrp"],
-    "nokia":       ["nokia", "timos", "sros"],
-    "arista":      ["arista", "eos", "veos"],
-    "fortinet":    ["fortinet", "fortios", "fortigate"],
-    "hpe_comware": ["comware", "h3c"],
-    "hpe_procurve":["procurve", "arubaos-switch"],
+    "cisco":        ["cisco ios xe", "cisco ios", "nx-os"],
+    "cisco_xr":     ["cisco ios xr", "iosxr"],
+    "juniper":      ["juniper", "junos"],
+    "paloalto":     ["palo alto", "pan-os", "panorama"],
+    "paloalto_ion": ["prisma sd-wan", "ion device", "cloudgenix"],
+    "huawei":       ["huawei", "vrp"],
+    "nokia":        ["nokia", "timos", "sros"],
+    "arista":       ["arista", "eos", "veos"],
+    "fortinet":     ["fortinet", "fortios", "fortigate"],
+    "hpe_comware":  ["comware", "h3c"],
+    "hpe_procurve": ["procurve", "arubaos-switch"],
+    "cisco_asa":    ["cisco adaptive security", "cisco asa", "adaptive security appliance"],
+    "cisco_wlc":    ["cisco controller", "aireos", "wireless lan controller"],
+    "aruba_cx":     ["aruba-cx", "arubaos-cx", "aruba os-cx"],
+    "mikrotik":     ["mikrotik", "routeros"],
+    "extreme_exos": ["extremexos", "exos", "extreme networks"],
+    "vyos":         ["vyos"],
+    "dell_os10":    ["dell emc os10", "os10", "dell os10"],
+    "f5_bigip":     ["f5", "big-ip", "bigip", "tmos"],
+    "sonic":        ["sonic software", "azure sonic", "dell sonic"],
+    "checkpoint":   ["check point", "checkpoint gaia", "gaia os"],
+    "ciena_saos":   ["ciena", "saos"],
+    "juniper_ssr":  ["128 technology", "session smart", "juniper ssr", "128t"],
+    "ribbon_sbc":   ["ribbon", "genband", "sonus"],
 }
 
 
@@ -283,17 +418,19 @@ class DeviceSSHSession:
         timeout = timeout or self.command_timeout
         prompt_re = self._profile["prompt"]
         buf = ""
+        clean = ""
         deadline = time.time() + timeout
 
         while time.time() < deadline:
             if self._shell.recv_ready():
                 chunk = self._shell.recv(65535).decode("utf-8", errors="ignore")
                 buf += chunk
-                # Normalise line endings + strip ANSI before prompt test
+                # Normalise line endings + strip ANSI before prompt test.
+                # Return `clean` so callers always work with printable text.
                 clean = _ANSI_ESCAPE.sub("", buf)
                 clean = clean.replace("\r\n", "\n").replace("\r", "\n")
                 if prompt_re.search(clean):
-                    return buf
+                    return clean
             elif self._shell.exit_status_ready():
                 break
             time.sleep(0.05)
@@ -450,9 +587,13 @@ class DeviceSSHSession:
         """Remove the echoed command and trailing prompt line from shell output."""
         lines = output.splitlines()
 
-        # Drop first line if it echoes the command
-        if lines and command.strip() in lines[0]:
-            lines = lines[1:]
+        # Drop first line if it exactly echoes the command.
+        # Strip ANSI from the candidate line before comparing — some devices
+        # colour-wrap the echoed command.
+        if lines:
+            first_line = _ANSI_ESCAPE.sub("", lines[0]).strip()
+            if first_line == command.strip():
+                lines = lines[1:]
 
         # Drop last line if it looks like a device prompt
         if lines and re.search(r"[>#$%\]>]\s*$", lines[-1]):
