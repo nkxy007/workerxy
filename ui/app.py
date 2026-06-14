@@ -7,6 +7,7 @@ from pathlib import Path
 import uuid
 import logging
 import json
+import yaml
 import streamlit.components.v1 as components
 from PIL import Image
 
@@ -359,20 +360,89 @@ def save_before_new_task():
 @st.dialog("Skill Editor")
 def add_skill_dialog(existing_name=None, existing_content=""):
     st.write("Create or edit a skill adhering to the AgentSkills.io specification.")
-    skill_name = st.text_input("Skill Name", value=existing_name if existing_name else "", disabled=bool(existing_name), help="This will be the folder name, e.g. network-facts")
-    skill_content = st.text_area("Skill Content (Markdown)", value=existing_content, height=400, help="Markdown content to be saved as SKILL.md")
+    
+    # Parse existing content
+    frontmatter = {}
+    markdown_body = ""
+    if existing_content:
+        # Check if it has yaml frontmatter
+        if existing_content.startswith("---\n"):
+            parts = existing_content.split("---\n", 2)
+            if len(parts) >= 3:
+                try:
+                    frontmatter = yaml.safe_load(parts[1]) or {}
+                    markdown_body = parts[2]
+                except Exception as e:
+                    st.error(f"Error parsing frontmatter: {e}")
+                    markdown_body = existing_content
+            else:
+                markdown_body = existing_content
+        else:
+            markdown_body = existing_content
+            
+    # Default values from frontmatter
+    desc_val = frontmatter.get("description", "")
+    license_val = frontmatter.get("license", "")
+    comp_val = frontmatter.get("compatibility", "")
+    tools_val = frontmatter.get("allowed-tools", "")
+    
+    meta = frontmatter.get("metadata", {})
+    author_val = meta.get("author", "")
+    version_val = meta.get("version", "1.0.0")
+
+    skill_name = st.text_input("Skill Name *", value=existing_name if existing_name else "", disabled=bool(existing_name), help="This will be the folder name, e.g. network-facts")
+    description = st.text_area("Description *", value=desc_val, help="Short description of the skill")
+    
+    col1, col2 = st.columns(2)
+    with col1:
+        author = st.text_input("Author", value=author_val)
+        license_input = st.text_input("License", value=license_val)
+    with col2:
+        version = st.text_input("Version", value=version_val)
+        allowed_tools = st.text_input("Allowed Tools", value=tools_val)
+        
+    compatibility = st.text_area("Compatibility", value=comp_val)
+    skill_content = st.text_area("Markdown Body *", value=markdown_body, height=400, help="Markdown content")
     
     if st.button("Save Skill", use_container_width=True):
-        if skill_name and skill_content:
+        if not skill_name or not description or not skill_content:
+            st.error("Name, Description, and Markdown Body are mandatory fields.")
+        else:
+            # Reconstruct frontmatter
+            new_frontmatter = {
+                "name": skill_name,
+                "description": description
+            }
+            if license_input:
+                new_frontmatter["license"] = license_input
+            if compatibility:
+                new_frontmatter["compatibility"] = compatibility
+            
+            # always keep old metadata if exists, then update
+            new_meta = meta.copy()
+            if author:
+                new_meta["author"] = author
+            if version:
+                new_meta["version"] = version
+                
+            new_meta["last-updated"] = datetime.now().strftime("%Y-%m-%d")
+            
+            new_frontmatter["metadata"] = new_meta
+            
+            if allowed_tools:
+                new_frontmatter["allowed-tools"] = allowed_tools
+                
+            yaml_str = yaml.dump(new_frontmatter, sort_keys=False)
+            
+            final_content = f"---\n{yaml_str}---\n{skill_content}"
+            
             skill_path = SKILLS_DIR / skill_name
             skill_path.mkdir(parents=True, exist_ok=True)
             with open(skill_path / 'SKILL.md', 'w') as f:
-                f.write(skill_content)
+                f.write(final_content)
             st.success(f"Skill '{skill_name}' saved successfully!")
             time.sleep(1)
             st.rerun()
-        else:
-            st.error("Both name and content are required.")
 
 @st.dialog("Subagent Editor")
 def add_subagent_dialog(existing_data=None):
