@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 from typing import Optional, TYPE_CHECKING
+from datetime import datetime
 
 from langchain_core.tools import tool
 
@@ -46,6 +47,17 @@ def set_automata_manager(manager: "AutomataManager") -> None:
 # ---------------------------------------------------------------------------
 
 @tool
+def automata_get_current_machine_time() -> str:
+    """Get the current machine time in ISO-8601 format WITH the local timezone offset.
+    
+    Use this tool to determine the current time when calculating the end_time
+    for a scheduled job, or verifying if an existing job has expired.
+    Always preserve the returned timezone offset (e.g., +10:00) when calculating
+    future times. DO NOT replace it with 'Z'.
+    """
+    return datetime.now().astimezone().isoformat()
+
+@tool
 def automata_create_job(
     prompt: str,
     interval_seconds: int,
@@ -57,6 +69,10 @@ def automata_create_job(
     Use this tool when a ticket or user requests a periodic / recurring task
     such as "ping 8.8.8.8 every 1 hour for 4 hours" or
     "check CPU usage every 15 minutes until midnight".
+
+    CRITICAL: The `prompt` argument MUST be stripped of all scheduling metadata.
+    For the request "schedule a ping every 5 mins", the `prompt` MUST be exactly "ping 8.8.8.8".
+    DO NOT include words like "schedule", "every", "minutes", or the timeframe in the prompt.
 
     You MUST convert any natural language time expression to concrete values
     BEFORE calling this tool:

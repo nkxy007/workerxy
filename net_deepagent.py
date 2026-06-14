@@ -477,6 +477,7 @@ async def create_network_agent(
     # Build automata tool list — these are injected into the automata_agent subagent below,
     # NOT into main_agent_tools. The main agent delegates scheduling tasks to the subagent.
     from tools_helpers.automata_tools import (
+        automata_get_current_machine_time,
         automata_create_job,
         automata_list_jobs,
         automata_stop_job,
@@ -486,6 +487,7 @@ async def create_network_agent(
         automata_update_job,
     )
     automata_tool_list = [
+        automata_get_current_machine_time,
         automata_create_job,
         automata_list_jobs,
         automata_stop_job,
@@ -606,7 +608,9 @@ async def create_network_agent(
     # Note: Compiled subagents currently ignore the middleware key in deepagents,
     # but we include them here for completeness and future-proofing.
     for _sa in subagents:
-        _sa["middleware"] = [log_before_calling_model, log_after_model, announce_tool_call, fallback_middleware]
+        if isinstance(_sa, dict):
+            _sa["middleware"] = [log_before_calling_model, log_after_model, announce_tool_call, fallback_middleware]
+            _sa["model"] = subagent_model
 
 
     ## create deep agent

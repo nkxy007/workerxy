@@ -3,10 +3,11 @@ import json
 import logging
 from pathlib import Path
 from typing import Dict, List, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.events import EVENT_JOB_REMOVED
 from prompt_toolkit.completion import WordCompleter
 from langchain_core.messages import HumanMessage
 from net_deepagent_cli.ui import HierarchicalCompleter
@@ -34,8 +35,22 @@ class AutomataManager:
         self.logs_dir = self.config_dir / "automata_results"
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         
+        # Add event listener for auto-removed (expired) jobs
+        self.scheduler.add_listener(self._on_job_removed, EVENT_JOB_REMOVED)
+        
         # Load tasks
         self.load_tasks()
+
+    def _on_job_removed(self, event):
+        """Handle automatic job removal (e.g. when end_time is reached)"""
+        task_id = event.job_id
+        if task_id in self.tasks and self.tasks[task_id].get("enabled"):
+            # If it's still enabled but the scheduler dropped it, it naturally expired
+            self.tasks[task_id]["enabled"] = False
+            self.tasks[task_id]["stale"] = True
+            self.tasks[task_id]["last_status"] = "Completed"
+            self.save_tasks()
+            logger.info(f"Task {task_id} naturally completed/expired and was removed.")
 
     def start(self):
         """Start the scheduler"""
@@ -133,9 +148,9 @@ class AutomataManager:
             "enabled": True
         }
         
-        self.schedule_task_internal(task_id, task_info, is_new=run_immediately)
         self.tasks[task_id] = task_info
         self.save_tasks()
+        self.schedule_task_internal(task_id, task_info, is_new=run_immediately)
         return task_id
 
     def remove_task(self, task_id: str):
@@ -197,7 +212,9 @@ class AutomataManager:
         if end_time_str:
             try:
                 end_date = datetime.fromisoformat(end_time_str)
-                if end_date < datetime.now():
+                # Ensure we compare aware vs aware, or naive vs naive
+                now_dt = datetime.now(timezone.utc) if end_date.tzinfo else datetime.now()
+                if end_date < now_dt:
                     logger.info(f"Task {task_id} has expired (End Time: {end_time_str}). Not scheduling.")
                     task_info["enabled"] = False
                     task_info["stale"] = True
@@ -249,7 +266,13 @@ class AutomataManager:
         
         try:
              # Prepare input for the agent
-             inputs = {"messages": [HumanMessage(content=prompt)]}
+             safe_prompt = (
+                 f"You are currently executing an automated, scheduled background task.\n"
+                 f"CRITICAL INSTRUCTION: Do NOT schedule any new tasks. Do not call the schedule/automata tools.\n"
+                 f"Your ONLY job is to perform the following requested action and report the result:\n\n"
+                 f"Action to perform: {prompt}"
+             )
+             inputs = {"messages": [HumanMessage(content=safe_prompt)]}
              result = await self.agent.ainvoke(inputs)
              
              # Extract content
@@ -275,21 +298,24 @@ class AutomataManager:
     async def get_agent_help_for_parsing(self, user_input: str) -> Dict[str, Any]:
         """Ask the agent to parse the user input into prompt, interval, and optional end_time"""
         try:
-            now = datetime.now().isoformat()
+            now = datetime.now().astimezone().isoformat()
             # We construct a specific prompt for the agent to act as a parser
             parsing_prompt = (
                 f"You are a parser helper. The user wants to schedule a task.\n"
                 f"Current Time: {now}\n"
                 f"User Input: '{user_input}'\n"
-                f"Extract the task description, the interval in seconds, and an optional end_time.\n"
+                f"Extract the actual task description, the interval in seconds, and an optional end_time.\n"
+                f"CRITICAL: The 'prompt' MUST ONLY contain the action to perform (e.g., 'ping 8.8.8.8').\n"
+                f"It MUST NOT contain words like 'schedule', 'every', 'minutes', 'hours', 'until', etc.\n"
                 f"Return ONLY a JSON object with keys:\n"
-                f"- 'prompt' (str): The task to perform.\n"
+                f"- 'prompt' (str): The pure action payload.\n"
                 f"- 'interval_seconds' (int): How often to run it (0 if not specified).\n"
                 f"- 'end_time' (str, optional): ISO 8601 timestamp when the task should stop (null if not specified).\n"
                 f"- 'run_immediately' (bool): True if the task should run immediately right now, False otherwise (default True).\n"
                 f"If the user says 'for 5 hours', calculate the end_time based on the Current Time.\n"
                 f"If the user says 'till 1:30', assume the next occurrence of 1:30 AM/PM and return the ISO timestamp.\n"
-                f"Example JSON: {{\"prompt\": \"check ping\", \"interval_seconds\": 60, \"end_time\": \"2024-05-20T15:00:00\", \"run_immediately\": true}}"
+                f"CRITICAL: Always preserve the exact timezone offset from the Current Time (e.g., '+10:00'). DO NOT use 'Z' or UTC unless explicitly requested.\n"
+                f"Example JSON: {{\"prompt\": \"check ping\", \"interval_seconds\": 60, \"end_time\": \"2024-05-20T15:00:00+10:00\", \"run_immediately\": true}}"
             )
             
             # Use raw LLM if available to bypass tool-calling loop when parsing text
@@ -392,8 +418,10 @@ async def process_automata_command(manager: AutomataManager, command: str, ui) -
                 end_time_raw = t.get("end_time")
                 if end_time_raw:
                     try:
-                        # Try to make it a bit more readable
+                        # Convert to local time before formatting for display
                         dt = datetime.fromisoformat(end_time_raw)
+                        if dt.tzinfo:
+                            dt = dt.astimezone()
                         end_time_str = dt.strftime("%Y-%m-%d %H:%M")
                     except:
                         end_time_str = end_time_raw
@@ -415,13 +443,25 @@ async def process_automata_command(manager: AutomataManager, command: str, ui) -
                         status = "DISABLED"
                         status_style = "dim"
                     
+                
+                # Format last_run cleanly
+                last_run_str = t.get("last_run", "Never")
+                if last_run_str != "Never":
+                    try:
+                        lr_dt = datetime.fromisoformat(last_run_str)
+                        if lr_dt.tzinfo:
+                            lr_dt = lr_dt.astimezone()
+                        last_run_str = lr_dt.strftime("%Y-%m-%d %H:%M")
+                    except:
+                        pass
+                
                 from rich.markup import escape
                 table.add_row(
                     t["id"],
                     (lambda p: p[:100] + "…" if brief and len(p) > 100 else p)(escape(str(t.get("prompt", "")))),
                     interval_str,
                     end_time_str,
-                    t.get("last_run", "Never"),
+                    last_run_str,
                     f"[{status_style}]{escape(str(status))}[/{status_style}]"
                 )
             ui.console.print(table)

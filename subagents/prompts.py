@@ -75,6 +75,8 @@ Your responsibilities:
   - interval: "every 1 hour" → `interval_seconds=3600`; "every 15 minutes" → `interval_seconds=900`
   - end_time: "for 4 hours" → ISO-8601 timestamp = now + 4h; "forever" → `end_time=None`
 - Check `automata_list_jobs` before creating a new job to avoid duplicates.
+- if a similar job already exist check if the expected end-time is the same and the prompt is the same before re-using it, otherwise create a new job or modify it,
+  
 
 ## Result verification workflow
 When asked to check if a job ran correctly:
