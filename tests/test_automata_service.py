@@ -273,3 +273,75 @@ class TestThreadSafety:
         finally:
             loop.call_soon_threadsafe(loop.stop)
             t.join(timeout=2)
+
+
+# ---------------------------------------------------------------------------
+# 6. NLP parsing (automata_parse_natural_language)
+# ---------------------------------------------------------------------------
+
+
+class TestNLPParsing:
+    def test_parse_nlp_success(self, wired_service, mock_manager):
+        """Happy path: parse returns the correct dict from the mock manager."""
+        result = wired_service.automata_parse_natural_language("ping 8.8.8.8 every 5 minutes")
+        assert result == {
+            "prompt": "ping test",
+            "interval_seconds": 300,
+            "end_time": None,
+            "run_immediately": True,
+        }
+
+    def test_parse_nlp_returns_empty_on_llm_failure(self, wired_service, mock_manager):
+        """When get_agent_help_for_parsing raises, the service returns {}."""
+
+        async def _raise(user_input):
+            raise RuntimeError("LLM timeout")
+
+        mock_manager.get_agent_help_for_parsing = _raise
+        result = wired_service.automata_parse_natural_language("ping every 5 minutes")
+        assert result == {}
+
+    def test_parse_nlp_list_content_normalization(self):
+        """Regression: raw_llm returning list-of-blocks content must be normalised.
+
+        This directly exercises the fixed code path in get_agent_help_for_parsing
+        where result.content is a list of dicts (Gemini-style content blocks)
+        instead of a plain string.
+        """
+        import asyncio
+        from unittest.mock import MagicMock, AsyncMock, patch
+        from net_deepagent_cli.automata import AutomataManager
+
+        # Build a minimal fake agent whose raw_llm returns list-block content
+        fake_llm = MagicMock()
+        list_block_content = [
+            {
+                "type": "text",
+                "text": (
+                    '{"prompt": "ping 8.8.8.8", "interval_seconds": 300,'
+                    ' "end_time": null, "run_immediately": true}'
+                ),
+            }
+        ]
+        llm_result = MagicMock()
+        llm_result.content = list_block_content
+        fake_llm.ainvoke = AsyncMock(return_value=llm_result)
+
+        fake_agent = MagicMock()
+        fake_agent.raw_llm = fake_llm
+
+        # Construct AutomataManager without triggering __init__ so we can
+        # inject all dependencies directly.
+        mgr = AutomataManager.__new__(AutomataManager)
+        mgr.agent = fake_agent
+        mgr.config_dir = MagicMock()
+        mgr.tasks_file = MagicMock()
+        mgr.tasks_file.exists.return_value = False
+        mgr.tasks = {}
+        mgr.logs_dir = MagicMock()
+        mgr.scheduler = MagicMock()
+
+        parsed = asyncio.run(mgr.get_agent_help_for_parsing("ping 8.8.8.8 every 5 minutes"))
+        assert parsed.get("interval_seconds") == 300
+        assert parsed.get("prompt") == "ping 8.8.8.8"
+

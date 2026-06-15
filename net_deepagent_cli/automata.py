@@ -320,12 +320,12 @@ class AutomataManager:
             
             # Use raw LLM if available to bypass tool-calling loop when parsing text
             llm = getattr(self.agent, "raw_llm", None)
-            
+
             if llm:
                 result = await llm.ainvoke([HumanMessage(content=parsing_prompt)])
-                content = result.content
-                if hasattr(content, "text"):
-                    content = content.text
+                # Use _normalize_content to handle plain strings, list-of-blocks,
+                # and attribute-based content objects returned by different LLM backends.
+                content = self._normalize_content(result.content)
             else:
                 inputs = {"messages": [HumanMessage(content=parsing_prompt)]}
                 result = await self.agent.ainvoke(inputs)
@@ -334,19 +334,25 @@ class AutomataManager:
                     content = self._normalize_content(last_msg.content)
                 else:
                     return {}
-                
-                # Cleanup potential markdown code blocks
-                if "```json" in content:
-                    content = content.split("```json")[1].split("```")[0].strip()
-                elif "```" in content:
-                    content = content.split("```")[1].split("```")[0].strip()
-                    
-                import json
-                return json.loads(content)
+
+            # Cleanup potential markdown code blocks
+            if "```json" in content:
+                content = content.split("```json")[1].split("```")[0].strip()
+            elif "```" in content:
+                content = content.split("```")[1].split("```")[0].strip()
+
+            # Regex fallback: extract the first {...} JSON object in case the LLM
+            # adds preamble or trailing text that wasn't caught by the markdown strip.
+            import re as _re
+            import json
+            json_match = _re.search(r'\{.*\}', content, _re.DOTALL)
+            if json_match:
+                content = json_match.group(0)
+
+            return json.loads(content)
         except Exception as e:
             logger.error(f"LLM parsing failed: {e}")
             return {}
-        return {}
 
     def list_tasks(self) -> List[Dict]:
         """List tasks, sorted by active status first"""

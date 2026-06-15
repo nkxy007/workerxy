@@ -183,6 +183,18 @@ def start_voice_server(_agent_service):
     return t
 
 
+@st.cache_resource
+def start_automata_manager(_agent_service):
+    """Start AutomataManager on a dedicated background loop (once per process).
+    Must be called after _agent_service.initialize() has completed."""
+    try:
+        _agent_service.start_automata_background(agent_name="net-agent")
+        logger.info("Automata background manager started from Streamlit.")
+    except Exception as e:
+        logger.error(f"Failed to start AutomataManager: {e}", exc_info=True)
+    return True
+
+
 def run_async(coro):
     """Run async coroutine in sync context."""
     logger.debug(f"Running async coroutine: {coro}")
@@ -291,6 +303,9 @@ else:
 # Start voice WebSocket server (daemon — only runs once per process)
 start_voice_server(agent_service)
 
+# Start Automata background scheduler (daemon — only runs once per process)
+start_automata_manager(agent_service)
+
 
 # Initialize session state
 if 'session_id' not in st.session_state:
@@ -309,6 +324,10 @@ if 'voice_helper' not in st.session_state:
     st.session_state.voice_helper = None
 if 'voice_thread' not in st.session_state:
     st.session_state.voice_thread = None
+# Automata: tracks NLP-parsed values for the add-task form
+if 'automata_nlp_input' not in st.session_state:
+    st.session_state.automata_nlp_input = ""
+
 
 # Session Management Functions
 @st.dialog("Save Session before New Task")
@@ -747,7 +766,10 @@ with st.sidebar:
 st.title("WorkerXY - CoworkerX Workspace")
 
 # Create main tabs
-tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(["💬 Chat", "📦 Artifacts", "📡 Stream Logs", "⚠️ Errors", "🤖 A2A Agents", "🛠️ Skills", "🤖 Subagents"])
+tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
+    "💬 Chat", "⏱️ Automata", "📦 Artifacts", "📡 Stream Logs",
+    "⚠️ Errors", "🤖 A2A Agents", "🛠️ Skills", "🤖 Subagents"
+])
 
 with tab1:
     # Chat interface
@@ -928,6 +950,253 @@ with tab1:
         st.rerun()
 
 with tab2:
+    # Automata — Scheduled Background Tasks
+    st.markdown("### ⏱️ Automata — Scheduled Tasks")
+    st.caption(
+        "Schedule recurring tasks that run automatically in the background. "
+        "Results are saved as Markdown log files after each execution."
+    )
+
+    # ---- Add Task Panel -------------------------------------------------------
+    with st.expander("➕ Schedule a New Task", expanded=True):
+        input_mode = st.radio(
+            "Input Mode",
+            ["🧠 Natural Language", "📋 Structured Form"],
+            horizontal=True,
+            key="automata_input_mode",
+        )
+
+        if input_mode == "🧠 Natural Language":
+            st.caption(
+                "Describe the task in plain English. "
+                "The AI will extract the prompt, interval, and optional end time."
+            )
+            nlp_text = st.text_area(
+                "Task description",
+                placeholder='e.g. "Check ping to 8.8.8.8 every 5 minutes for 2 hours"',
+                key="automata_nlp_text",
+                height=80,
+                label_visibility="collapsed",
+            )
+            if st.button(
+                "🧠 Parse & Schedule with AI",
+                key="automata_nlp_btn",
+                use_container_width=True,
+            ):
+                if nlp_text.strip():
+                    with st.spinner("🧠 AI is parsing your request..."):
+                        parsed = agent_service.automata_parse_natural_language(nlp_text.strip())
+                    if (
+                        parsed
+                        and "prompt" in parsed
+                        and "interval_seconds" in parsed
+                        and int(parsed.get("interval_seconds", 0)) > 0
+                    ):
+                        with st.spinner("⏳ Scheduling task..."):
+                            task_id = agent_service.automata_add_task(
+                                prompt=parsed["prompt"],
+                                interval_seconds=int(parsed["interval_seconds"]),
+                                end_time=parsed.get("end_time"),
+                                run_immediately=parsed.get("run_immediately", True),
+                            )
+                        if task_id and not task_id.startswith("Error"):
+                            st.success(
+                                f"✅ Task scheduled!\n"
+                                f"**ID:** `{task_id}`  •  "
+                                f"**Prompt:** {parsed['prompt']}  •  "
+                                f"**Interval:** {parsed['interval_seconds']}s"
+                            )
+                            st.rerun()
+                        else:
+                            st.error(f"Failed to schedule: {task_id}")
+                    else:
+                        st.error(
+                            "❌ Could not parse interval from your description. "
+                            'Try: \'check ping every 5 minutes\' or \'every 1 hour monitor CPU\''
+                        )
+                        if parsed:
+                            st.warning(
+                                f"ℹ️ LLM returned: `{parsed}` — "
+                                "check that `interval_seconds` is present and > 0."
+                            )
+                else:
+                    st.warning("Please enter a task description first.")
+
+        else:  # Structured Form
+            auto_prompt = st.text_area(
+                "Task Prompt *",
+                placeholder="e.g. Ping 8.8.8.8 and report average latency",
+                key="automata_struct_prompt",
+                height=80,
+            )
+            col_sa, col_sb = st.columns(2)
+            with col_sa:
+                auto_interval_val = st.number_input(
+                    "Interval",
+                    min_value=1,
+                    value=5,
+                    key="automata_struct_ival",
+                )
+            with col_sb:
+                auto_interval_unit = st.selectbox(
+                    "Unit",
+                    ["seconds", "minutes", "hours"],
+                    index=1,
+                    key="automata_struct_unit",
+                )
+            _unit_map = {"seconds": 1, "minutes": 60, "hours": 3600}
+            auto_interval_s = int(auto_interval_val * _unit_map[auto_interval_unit])
+
+            col_sc, col_sd = st.columns(2)
+            with col_sc:
+                auto_use_end = st.toggle(
+                    "Set End Time", value=False, key="automata_struct_use_end"
+                )
+            with col_sd:
+                auto_run_imm = st.toggle(
+                    "Run Immediately", value=True, key="automata_struct_run_imm"
+                )
+
+            auto_end_iso = None
+            if auto_use_end:
+                col_se, col_sf = st.columns(2)
+                with col_se:
+                    auto_end_date = st.date_input("End Date", key="automata_struct_end_date")
+                with col_sf:
+                    auto_end_time = st.time_input("End Time", key="automata_struct_end_time")
+                from datetime import datetime as _dt, date as _date
+                auto_end_iso = _dt.combine(auto_end_date, auto_end_time).isoformat()
+
+            if st.button(
+                "➕ Schedule Task",
+                key="automata_struct_btn",
+                use_container_width=True,
+            ):
+                if auto_prompt.strip() and auto_interval_s > 0:
+                    with st.spinner("⏳ Scheduling..."):
+                        task_id = agent_service.automata_add_task(
+                            prompt=auto_prompt.strip(),
+                            interval_seconds=auto_interval_s,
+                            end_time=auto_end_iso,
+                            run_immediately=auto_run_imm,
+                        )
+                    if task_id and not task_id.startswith("Error"):
+                        st.success(f"✅ Task scheduled! **ID:** `{task_id}`")
+                        st.rerun()
+                    else:
+                        st.error(f"Failed to schedule: {task_id}")
+                else:
+                    st.error("Please enter a task prompt and a positive interval.")
+
+    st.markdown("---")
+
+    # ---- Task List ------------------------------------------------------------
+    _tasks = agent_service.automata_list_tasks()
+    _active_count = sum(1 for _t in _tasks if _t.get("enabled", False))
+
+    hdr_col1, hdr_col2 = st.columns([5, 1])
+    with hdr_col1:
+        st.markdown(f"#### Tasks ({_active_count} active / {len(_tasks)} total)")
+    with hdr_col2:
+        if st.button("🔄 Refresh", key="automata_refresh_btn"):
+            st.rerun()
+
+    if not _tasks:
+        st.info("📋 No tasks scheduled yet. Add one above!")
+    else:
+        for _task in _tasks:
+            _tid = _task.get("id", "?")
+            _tprompt = _task.get("prompt", "")
+            _tenabled = _task.get("enabled", False)
+            _tstale = _task.get("stale", False)
+            _tlast_status = _task.get("last_status", "Unknown")
+            _tlast_run = _task.get("last_run", "Never")
+            _tinterval_s = _task.get("interval_seconds", 0)
+            _tend_raw = _task.get("end_time")
+
+            # Format interval string
+            if _tinterval_s >= 3600:
+                _tinterval_str = f"{_tinterval_s / 3600:.1f}h"
+            elif _tinterval_s >= 60:
+                _tinterval_str = f"{_tinterval_s / 60:.1f}m"
+            else:
+                _tinterval_str = f"{_tinterval_s}s"
+
+            # Status badge
+            if not _tenabled:
+                if _tstale and _tlast_status == "Expired":
+                    _tbadge = "⏳ Expired"
+                elif _tstale:
+                    _tbadge = "🟡 Stale"
+                else:
+                    _tbadge = "🔴 Stopped"
+            elif isinstance(_tlast_status, str) and _tlast_status.startswith("error"):
+                _tbadge = "❌ Error"
+            else:
+                _tbadge = "🟢 Active"
+
+            _tprompt_short = _tprompt[:80] + "…" if len(_tprompt) > 80 else _tprompt
+
+            with st.expander(
+                f"{_tbadge}  `{_tid}`  —  {_tprompt_short}  ·  every {_tinterval_str}"
+            ):
+                det_c1, det_c2, det_c3 = st.columns(3)
+                with det_c1:
+                    st.markdown(f"**Last Run:** {_tlast_run}")
+                with det_c2:
+                    st.markdown(f"**Ends:** {_tend_raw or 'Forever'}")
+                with det_c3:
+                    st.markdown(f"**Status:** {_tlast_status}")
+
+                st.markdown(f"**Full Prompt:** {_tprompt}")
+                st.markdown("")
+
+                # Action buttons
+                btn_c1, btn_c2, btn_c3, btn_c4 = st.columns(4)
+                with btn_c1:
+                    if _tenabled:
+                        if st.button("⏹ Stop", key=f"auto_stop_{_tid}", use_container_width=True):
+                            agent_service.automata_stop_task(_tid)
+                            st.rerun()
+                    else:
+                        if st.button("▶️ Resume", key=f"auto_resume_{_tid}", use_container_width=True):
+                            agent_service.automata_resume_task(_tid)
+                            st.rerun()
+                with btn_c2:
+                    if st.button("🗑️ Remove", key=f"auto_remove_{_tid}", use_container_width=True):
+                        agent_service.automata_remove_task(_tid)
+                        st.rerun()
+                with btn_c3:
+                    _new_ival = st.number_input(
+                        "New interval (s)",
+                        min_value=1,
+                        value=max(1, _tinterval_s),
+                        key=f"auto_upd_ival_{_tid}",
+                        label_visibility="collapsed",
+                    )
+                with btn_c4:
+                    if st.button("⟳ Update", key=f"auto_upd_btn_{_tid}", use_container_width=True):
+                        agent_service.automata_update_interval(_tid, int(_new_ival))
+                        st.rerun()
+
+                # Log viewer
+                _tlogs = agent_service.automata_get_logs(_tid)
+                if _tlogs:
+                    st.markdown(f"**📋 Execution Logs ({len(_tlogs)} files):**")
+                    _tlog_names = [p.name for p in _tlogs]
+                    _tselected = st.selectbox(
+                        "Select log",
+                        _tlog_names,
+                        key=f"auto_log_sel_{_tid}",
+                        label_visibility="collapsed",
+                    )
+                    if _tselected:
+                        _tlog_content = agent_service.automata_read_log(_tselected)
+                        st.markdown(_tlog_content)
+                else:
+                    st.caption("🗒️ No execution logs yet — logs appear after the first run.")
+
+with tab3:
     # Artifacts view
     st.markdown("### Generated Artifacts")
 
@@ -960,7 +1229,7 @@ with tab2:
                             key=f"download_btn_{idx}"
                         )
 
-with tab3:
+with tab4:
     # Stream logs
     st.markdown("### Processing Stream Logs")
 
@@ -982,7 +1251,7 @@ with tab3:
             </div>
             """, unsafe_allow_html=True)
 
-with tab4:
+with tab5:
     # Errors view
     st.markdown("### Error Logs")
 
@@ -1001,7 +1270,7 @@ with tab4:
                 with st.expander("Details"):
                     st.code(error_traceback)
 
-with tab5:
+with tab6:
     # A2A Agents view
     st.markdown("### Agent-to-Agent Network")
     
@@ -1081,7 +1350,7 @@ with tab5:
                     else:
                         st.error("❌ Unavailable")
 
-with tab6:
+with tab7:
     # Skills view
     st.markdown("### Agent Skills")
     
@@ -1117,7 +1386,7 @@ with tab6:
     else:
         st.info("Skills directory not found. It will be created when you add a skill.")
 
-with tab7:
+with tab8:
     st.markdown("### Subagents")
     
     col1, col2, col3 = st.columns([3, 1, 1])
