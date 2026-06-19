@@ -250,6 +250,9 @@ async def handle_command(command: str, ui, messages, agent=None):
     elif cmd == "/middlewares":
         await handle_middlewares(ui)
 
+    elif cmd == "/monitorability":
+        await handle_monitorability(ui)
+
     elif cmd == "/exit":
         await handle_exit(messages, ui)
         raise EOFError()
@@ -752,3 +755,33 @@ async def handle_bootup(ui, messages, agent):
     )
     messages.append(HumanMessage(content=BOOTUP_PROMPT))
     await stream_agent_response(agent, messages, ui, auto_approve=True)
+
+async def handle_monitorability(ui):
+    """Interactive menu to toggle monitorability tracking"""
+    from monitorability.monitorability_config import monitorability_enabled, set_monitorability_enabled
+    from InquirerPy import inquirer
+    from InquirerPy.base.control import Choice
+
+    current_state = monitorability_enabled()
+    status_text = "[ON]" if current_state else "[OFF]"
+    
+    ui.console.print(f"\n[bold cyan]--- Monitorability Configuration ---[/bold cyan]")
+    ui.console.print(f"Current Status: [bold {'green' if current_state else 'red'}]{status_text}[/]")
+    
+    choices = [
+        Choice(value="toggle", name=f"{'[Disable]' if current_state else '[Enable]'} Monitorability Tracking"),
+        Choice(value="done", name="Done")
+    ]
+    
+    choice = await inquirer.select(
+        message="Options:",
+        choices=choices,
+        default="done"
+    ).execute_async()
+    
+    if choice == "toggle":
+        new_state = not current_state
+        set_monitorability_enabled(new_state)
+        ui.print_message(f"Monitorability tracking has been [bold {'green' if new_state else 'red'}]{'ENABLED' if new_state else 'DISABLED'}[/].", role="system")
+    else:
+        ui.print_message("No changes made.", role="system")
