@@ -36,6 +36,7 @@ async def run_headless():
     parser.add_argument("--mcp-server", default="http://localhost:8000/mcp", help="MCP server URL")
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"], help="Set the logging level")
     parser.add_argument("--hashicorp", action="store_true", help="Use HashiCorp Vault for credentials")
+    parser.add_argument("--monitorability", action="store_true", help="Enable monitorability tracking (accuracy & efficiency recording)")
     
     # A2A Server flags
     parser.add_argument("--a2a", action="store_true", help="Enable A2A v1.0 server alongside RabbitMQ listener")
@@ -47,6 +48,15 @@ async def run_headless():
     # Set log level immediately
     from net_deepagent_cli.communication.logger import set_log_level
     set_log_level(args.log_level)
+
+    # Enable monitorability if requested
+    if args.monitorability:
+        try:
+            from monitorability.monitorability_config import set_monitorability_enabled
+            set_monitorability_enabled(True)
+            logger.info("Monitorability explicitly enabled via --monitorability flag.")
+        except ImportError:
+            logger.warning("Monitorability module not found.")
     
     # We still create a TerminalUI instance but it will be largely suppressed
     # or used for formatted logging if needed.

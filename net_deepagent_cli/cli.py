@@ -51,6 +51,7 @@ async def run_cli():
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "NOTICE", "WARNING", "ERROR", "CRITICAL"], help="Set the log level for file logging")
     parser.add_argument("--monitor", default=None, choices=["DEBUG", "INFO", "NOTICE", "WARNING", "ERROR", "CRITICAL"], help="Set the log level for screen/console output only (default: matches --log-level)")
     parser.add_argument("--hashicorp", action="store_true", help="Use HashiCorp Vault for credentials")
+    parser.add_argument("--monitorability", action="store_true", help="Enable monitorability tracking (accuracy & efficiency recording)")
     
     args = parser.parse_args()
 
@@ -60,6 +61,14 @@ async def run_cli():
     # Screen level: --monitor if provided, else fall back to --log-level
     screen_level = args.monitor if args.monitor is not None else args.log_level
     set_screen_log_level(screen_level)
+
+    # Enable monitorability if requested via flag
+    if args.monitorability:
+        try:
+            from monitorability.monitorability_config import set_monitorability_enabled
+            set_monitorability_enabled(True)
+        except ImportError:
+            pass
     
     # Load or create config
     config_manager = AgentConfig(args.agent)
