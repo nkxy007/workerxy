@@ -43,6 +43,11 @@ WorkerXY is a high-performance, agentic AI system designed to streamline network
 *   **Two-Agent Handoff**: The voice assistant takes your request, asks clarifying questions, and seamlessly hands the task off to the Networking DeepAgent for execution.
 *   **Voice Readback**: Hears the final execution results naturally spoken back to you.
 
+### 📊 Monitorability & Auditing
+*   **Accuracy Calibration**: Tasks with < 50% confidence or failed executions are automatically flagged for manual review in the Review Queue.
+*   **Efficiency Tracking**: Captures the duration, tool iterations, and granular JSON tool payloads (with exact arguments) to analyze efficiency loops over time.
+*   **Interactive Dashboards**: Comprehensive Streamlit data tables, plots, and metrics to continuously audit the agent's accuracy and efficiency metrics natively in the UI.
+
 ### 🌐 Supported AI Providers
 WorkerXY integrates with the industry's leading language model providers:
 *   **OpenAI**: GPT-4o, GPT-5.1, GPT-5.4 series

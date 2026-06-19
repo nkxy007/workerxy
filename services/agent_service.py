@@ -4,6 +4,8 @@ Provides a service layer between UI and the net_deepagent backend.
 """
 
 import asyncio
+import concurrent.futures
+import threading
 import traceback
 import logging
 from typing import Optional, AsyncIterator, Dict, Any, List, Tuple
@@ -30,6 +32,16 @@ from utils.session_manager import SessionManager
 from utils.file_handler import FileHandler
 from utils.session_persistence import SessionPersistence
 from a2a_capability.middleware import A2AHTTPMiddleware
+
+# Automata — imported lazily to avoid circular issues at module load time
+try:
+    from net_deepagent_cli.automata import AutomataManager
+    from tools_helpers.automata_tools import set_automata_manager
+    _AUTOMATA_AVAILABLE = True
+except ImportError as _e:
+    _AUTOMATA_AVAILABLE = False
+    import logging as _l
+    _l.getLogger(__name__).warning(f"Automata imports not available: {_e}")
 
 
 class AgentService:
@@ -66,7 +78,12 @@ class AgentService:
             # Initialize A2A middleware
             self.a2a_middleware = A2AHTTPMiddleware()
             self.a2a_tools = []
-            
+
+            # Automata background task manager
+            self.automata_manager = None          # AutomataManager instance
+            self._automata_loop = None            # persistent background asyncio loop
+            self._automata_thread = None          # daemon thread hosting the loop
+
             AgentService._initialized = True
             logger.info("AgentService initialized successfully")
 
@@ -135,6 +152,12 @@ class AgentService:
                 design_model_name=self.default_design_model,
                 extra_tools=self.a2a_tools,
             )
+            
+            # --- NEW FIX: Update AutomataManager if it's already running ---
+            if getattr(self, "automata_manager", None):
+                self.automata_manager.agent = self.agent
+                logger.info("Updated AutomataManager with new agent reference.")
+                
             logger.info(f"Network agent created successfully! Agent type: {type(self.agent)}")
             logger.info(f"Agent object: {self.agent}")
             logger.debug(f"Agent has astream method: {hasattr(self.agent, 'astream')}")
@@ -183,6 +206,8 @@ class AgentService:
         Yields:
             Dict chunks from agent stream with metadata
         """
+        import time
+        start_time = time.time()
         logger.info(f"Stream response started for session {session_id}")
         logger.debug(f"Message: {message[:100]}...")
 
@@ -261,6 +286,15 @@ class AgentService:
                         f"Generated: {content[:50]}...",
                         {"chunk_size": len(content)}
                     )
+                    
+                    if hasattr(msg, "tool_calls") and msg.tool_calls:
+                        for tc in msg.tool_calls:
+                            self.session_manager.add_stream_log(
+                                session_id,
+                                "Tool Intent",
+                                f"Calling {tc['name']}",
+                                {"tool": tc["name"], "args": tc.get("args", {})}
+                            )
 
                 # Tool call
                 elif "messages" in chunk.get("tools", ""):
@@ -301,6 +335,52 @@ class AgentService:
                 "Response Complete",
                 f"Total length: {len(full_response)} chars"
             )
+
+            # --- MONITORABILITY FLIGHT RECORDER ---
+            from monitorability.monitorability_config import monitorability_enabled
+            if monitorability_enabled():
+                try:
+                    tool_details = [{"name": log["metadata"].get("tool"), "args": log["metadata"].get("args", {})} 
+                                    for log in self.get_stream_logs(session_id) 
+                                    if log.get("event") == "Tool Intent" and "metadata" in log]
+                    
+                    errors = self.get_errors(session_id)
+                    severity = "failed" if errors else "normal"
+                    
+                    from monitorability.accuracy_recorder import get_recorder, _extract_confidence
+                    flight_recorder = await get_recorder()
+                    await flight_recorder.record(
+                        session_id=session_id,
+                        full_response=full_response,
+                        tool_names=tool_details,
+                        severity=severity
+                    )
+                    
+                    confidence = _extract_confidence(full_response)
+                    if severity in ("critical", "failed") or (confidence is not None and confidence < 0.5):
+                        msg_prefix = "Task encountered an error or was critical." if severity in ("critical", "failed") else "Task was completed with low confidence (< 50%)."
+                        if hasattr(self, "_clarification_callback") and callable(self._clarification_callback):
+                            asyncio.create_task(
+                                asyncio.to_thread(
+                                    self._clarification_callback,
+                                    f"{msg_prefix} Please review its accuracy in the Monitorability tab.",
+                                    "review_accuracy"
+                                )
+                            )
+                            
+                    from monitorability.efficiency_recorder import get_efficiency_recorder
+                    eff_recorder = await get_efficiency_recorder()
+                    duration_sec = time.time() - start_time
+                    await eff_recorder.record_event(
+                        task_id=f"{session_id}-{int(start_time)}",
+                        session_id=session_id,
+                        tool_call_count=len(tool_details),
+                        duration_seconds=duration_sec,
+                        task_status="success" if severity == "normal" else severity,
+                        tool_details=tool_details
+                    )
+                except Exception as e:
+                    logger.error(f"Flight/Efficiency recorder failed: {e}", exc_info=True)
 
             # Extract artifacts if any
             logger.debug("Extracting artifacts...")
@@ -712,3 +792,190 @@ class AgentService:
             logger.warning(f"⚠️ A2A registry not found at {registry_path}")
         
         return await self.get_a2a_agents()
+
+    # -----------------------------------------------------------------------
+    # Automata — Scheduled Background Tasks
+    # -----------------------------------------------------------------------
+
+    def start_automata_background(self, agent_name: str = "net-agent") -> None:
+        """Start the AutomataManager on a dedicated daemon thread with its own
+        persistent asyncio event loop.
+
+        Must only be called *after* ``initialize()`` has completed so that
+        ``self.agent`` is available.  Safe to call multiple times — idempotent.
+
+        Architecture note
+        -----------------
+        APScheduler's ``AsyncIOScheduler`` must live on a single, long-lived
+        event loop.  Streamlit creates a *new* loop per user action via
+        ``run_async()``, which is unsuitable.  We therefore spin up a dedicated
+        daemon thread that runs ``loop.run_forever()`` for the lifetime of the
+        process — identical in spirit to the Voice Server daemon thread already
+        present in ``app.py``.
+        """
+        if self.automata_manager is not None:
+            logger.info("AutomataManager already running — skipping.")
+            return
+
+        if self.agent is None:
+            logger.error(
+                "Cannot start Automata: agent not yet initialized. "
+                "Call initialize() first."
+            )
+            return
+
+        if not _AUTOMATA_AVAILABLE:
+            logger.error("Automata feature is unavailable (import failed).")
+            return
+
+        loop = asyncio.new_event_loop()
+        self._automata_loop = loop
+
+        # Instantiate synchronously — __init__ is pure Python, safe on any thread.
+        # load_tasks() calls scheduler.add_job() which APScheduler allows before start().
+        manager = AutomataManager(agent_name=agent_name, agent_instance=self.agent)
+        self.automata_manager = manager
+
+        def _thread_target():
+            asyncio.set_event_loop(loop)
+            # APScheduler's AsyncIOScheduler.start() calls get_running_loop(),
+            # so it must be executed while the loop is actually running.
+            loop.call_soon(manager.start)
+            try:
+                loop.run_forever()
+            finally:
+                manager.stop()
+                loop.close()
+
+        t = threading.Thread(
+            target=_thread_target,
+            daemon=True,
+            name="automata-scheduler"
+        )
+        t.start()
+        self._automata_thread = t
+
+        # Wire the LangChain @tool wrappers so the main agent can manage jobs
+        # programmatically through natural language.
+        set_automata_manager(manager)
+        logger.info(
+            f"✅ AutomataManager started for agent '{agent_name}' "
+            "on background thread 'automata-scheduler'."
+        )
+
+    def _run_in_automata_loop(self, func: callable, *args, **kwargs) -> Any:
+        """Execute *func* on the automata event-loop thread and return the result.
+
+        Uses ``loop.call_soon_threadsafe`` + a ``concurrent.futures.Future``
+        so the calling (Streamlit) thread blocks until completion.
+
+        Raises
+        ------
+        RuntimeError
+            If the automata background loop is not running.
+        TimeoutError
+            If the call does not complete within 10 seconds.
+        """
+        if self._automata_loop is None:
+            raise RuntimeError(
+                "Automata background loop is not running. "
+                "Call start_automata_background() first."
+            )
+
+        f: concurrent.futures.Future = concurrent.futures.Future()
+
+        def _dispatch():
+            try:
+                f.set_result(func(*args, **kwargs))
+            except Exception as exc:  # noqa: BLE001
+                f.set_exception(exc)
+
+        self._automata_loop.call_soon_threadsafe(_dispatch)
+        return f.result(timeout=10)
+
+    # -- Read-only proxies (safe to call directly — no scheduler mutation) ----
+
+    def automata_list_tasks(self) -> List[Dict[str, Any]]:
+        """Return all automata tasks sorted by active status."""
+        if self.automata_manager is None:
+            return []
+        return self.automata_manager.list_tasks()
+
+    def automata_get_logs(self, task_id: str) -> List[Any]:
+        """Return a list of ``Path`` objects for log files of *task_id*."""
+        if self.automata_manager is None:
+            return []
+        return self.automata_manager.get_task_logs(task_id)
+
+    def automata_read_log(self, filename: str) -> str:
+        """Return the text content of a specific log file."""
+        if self.automata_manager is None:
+            return "AutomataManager not started."
+        return self.automata_manager.read_log(filename)
+
+    # -- Mutating proxies (submitted to the background loop thread-safely) ----
+
+    def automata_add_task(
+        self,
+        prompt: str,
+        interval_seconds: int,
+        end_time: Optional[str] = None,
+        run_immediately: bool = True,
+    ) -> str:
+        """Schedule a new recurring task.  Returns the 8-char task ID."""
+        if self.automata_manager is None:
+            return "Error: AutomataManager not started."
+
+        def _add():
+            return self.automata_manager.add_task(
+                prompt=prompt,
+                interval_seconds=interval_seconds,
+                end_time=end_time,
+                run_immediately=run_immediately,
+            )
+
+        return self._run_in_automata_loop(_add)
+
+    def automata_stop_task(self, task_id: str) -> bool:
+        """Pause a task without removing it."""
+        if self.automata_manager is None:
+            return False
+        return self._run_in_automata_loop(self.automata_manager.stop_task, task_id)
+
+    def automata_resume_task(self, task_id: str) -> bool:
+        """Resume a stopped or stale task."""
+        if self.automata_manager is None:
+            return False
+        return self._run_in_automata_loop(self.automata_manager.resume_task, task_id)
+
+    def automata_remove_task(self, task_id: str) -> bool:
+        """Permanently delete a task."""
+        if self.automata_manager is None:
+            return False
+        return self._run_in_automata_loop(self.automata_manager.remove_task, task_id)
+
+    def automata_update_interval(self, task_id: str, interval_seconds: int) -> bool:
+        """Change the repeat interval of an existing task."""
+        if self.automata_manager is None:
+            return False
+        return self._run_in_automata_loop(
+            self.automata_manager.update_task_interval, task_id, interval_seconds
+        )
+
+    def automata_parse_natural_language(self, user_input: str) -> Dict[str, Any]:
+        """Call the LLM parser on the automata background loop to convert a
+        natural-language expression into ``{prompt, interval_seconds, end_time,
+        run_immediately}``.
+
+        Blocks the calling thread (up to 30 s) while the LLM responds.
+        Returns ``{}`` on failure.
+        """
+        if self.automata_manager is None or self._automata_loop is None:
+            return {}
+        coro = self.automata_manager.get_agent_help_for_parsing(user_input)
+        future = asyncio.run_coroutine_threadsafe(coro, self._automata_loop)
+        try:
+            return future.result(timeout=30) or {}
+        except Exception as exc:
+            logger.error(f"automata_parse_natural_language failed: {exc}")
+            return {}

@@ -163,6 +163,8 @@ async def interactive_loop(agent, args, ui: TerminalUI):
 
 async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: bool, **kwargs):
     """Stream agent response with real-time updates"""
+    import time
+    start_time = time.time()
     
     # In LangGraph/DeepAgent, the state is passed. 
     try:
@@ -266,6 +268,48 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
                                     role = "user"
                                 
                                 agent.skill_learning_middleware.process_message({'role': role, 'content': content})
+
+        # --- Phase 0: Monitorability Flight Recorder ---
+        from monitorability.monitorability_config import monitorability_enabled
+        if monitorability_enabled():
+            try:
+                final_ai = next(
+                    (
+                        m for m in reversed(messages)
+                        if isinstance(m, AIMessage) and not getattr(m, "tool_calls", None)
+                    ),
+                    None,
+                )
+                if final_ai and final_ai.content:
+                    tool_details = []
+                    for m in messages:
+                        if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+                            for tc in m.tool_calls:
+                                tool_details.append({"name": tc.get("name"), "args": tc.get("args", {})})
+                    
+                    from monitorability.accuracy_recorder import get_recorder
+                    import datetime
+                    flight_recorder = await get_recorder()
+                    await flight_recorder.record(
+                        session_id=session_id or f"tui-{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}",
+                        full_response=final_ai.content,
+                        tool_names=tool_details,
+                        severity="normal"
+                    )
+                    
+                    from monitorability.efficiency_recorder import get_efficiency_recorder
+                    eff_recorder = await get_efficiency_recorder()
+                    duration_sec = time.time() - start_time
+                    await eff_recorder.record_event(
+                        task_id=f"{session_id or 'tui'}-{int(start_time)}",
+                        session_id=session_id or "tui",
+                        tool_call_count=len(tool_details),
+                        duration_seconds=duration_sec,
+                        task_status="success",
+                        tool_details=tool_details
+                    )
+            except Exception as e:
+                logger.error(f"Flight/Efficiency recorder failed: {e}", exc_info=True)
 
         # --- Phase 1: Discord auto-reply (headless mode only) ---
         # Fires once after the full agent turn completes (all tool iterations done).

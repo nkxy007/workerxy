@@ -562,6 +562,16 @@ with st.sidebar:
             except Exception as e:
                 st.error(f"Failed to update models: {str(e)}")
                 
+    from monitorability.monitorability_config import monitorability_enabled, set_monitorability_enabled
+    monitoring_on = st.toggle(
+        "📊 Monitorability",
+        value=monitorability_enabled(),
+        help="Record task outcomes for accuracy review. Can be disabled when agent is stable."
+    )
+    if monitoring_on != monitorability_enabled():
+        set_monitorability_enabled(monitoring_on)
+        st.rerun()
+
     st.markdown("---")
 
     st.subheader("🎙️ Voice Settings")
@@ -766,9 +776,9 @@ with st.sidebar:
 st.title("WorkerXY - CoworkerX Workspace")
 
 # Create main tabs
-tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9 = st.tabs([
     "💬 Chat", "⏱️ Automata", "📦 Artifacts", "📡 Stream Logs",
-    "⚠️ Errors", "🤖 A2A Agents", "🛠️ Skills", "🤖 Subagents"
+    "⚠️ Errors", "🤖 A2A Agents", "🛠️ Skills", "🤖 Subagents", "📊 Monitorability"
 ])
 
 with tab1:
@@ -1455,3 +1465,122 @@ if uploaded_files['documents'] or uploaded_files['diagrams']:
             st.markdown("**🖼️ Diagrams:**")
             for diagram in uploaded_files['diagrams']:
                 st.caption(f"• {diagram.get('filename', 'Unknown')}")
+
+with tab9:
+    from monitorability.monitorability_config import monitorability_enabled
+    st.markdown("### 📊 Monitorability")
+    if not monitorability_enabled():
+        st.info("Monitorability is currently disabled. Enable it from the sidebar to start recording task outcomes.")
+    else:
+        from monitorability.accuracy_recorder import get_db
+        db = get_db()
+        if not db:
+            st.warning("Database not initialized yet. Please complete a task first.")
+        else:
+            sub1, sub2, sub3, sub4 = st.tabs(["🔍 Review Queue", "📈 Accuracy Dashboard", "🔧 Confidence Calibration", "⏱️ Efficiency Dashboard"])
+            with sub1:
+                st.markdown("#### Review Queue")
+                pending = run_async(db.get_pending_reviews())
+                if not pending:
+                    st.success("No pending tasks to review.")
+                else:
+                    for task in pending:
+                        with st.expander(f"Task: {task['task_id']} | Severity: {task['severity'].upper()} | Confidence: {task.get('confidence')} | Agent: {task.get('agent_id')}"):
+                            tools_raw = task.get('tool_outputs')
+                            st.write("**Tools:**")
+                            if isinstance(tools_raw, list) and tools_raw and isinstance(tools_raw[0], dict):
+                                for t in tools_raw:
+                                    st.write(f"- `{t.get('name')}`: {t.get('args')}")
+                            else:
+                                st.write(str(tools_raw))
+                            st.text_area("Agent Output", task['agent_output'], height=150, disabled=True, key=f"out_{task['task_id']}")
+                            
+                            with st.form(key=f"form_{task['task_id']}"):
+                                st.radio("Label", ["CORRECT", "PARTIALLY_CORRECT", "INCORRECT", "UNKNOWN"], key=f"label_{task['task_id']}")
+                                st.text_area("Comments", key=f"comment_{task['task_id']}")
+                                if st.form_submit_button("Submit Review"):
+                                    run_async(db.add_review(
+                                        task_id=task['task_id'],
+                                        review_result=st.session_state[f"label_{task['task_id']}"],
+                                        comments=st.session_state[f"comment_{task['task_id']}"]
+                                    ))
+                                    st.success("Review submitted!")
+                                    st.rerun()
+            with sub2:
+                st.markdown("#### Accuracy Dashboard")
+                stats = run_async(db.compute_accuracy_stats())
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric("Overall Accuracy", f"{stats['overall_accuracy']*100:.1f}%")
+                c2.metric("Weighted Accuracy", f"{stats['weighted_accuracy']*100:.1f}%")
+                c3.metric("Total Reviewed", stats['total_reviewed'])
+                c4.metric("Pending Reviews", stats['total_pending'])
+                
+                if stats['per_agent']:
+                    st.markdown("##### Per Agent Accuracy")
+                    st.bar_chart(stats['per_agent'])
+                
+                if stats['weekly_trend']:
+                    st.markdown("##### Weekly Trend")
+                    trend_data = {t['week']: t['weighted_accuracy'] for t in stats['weekly_trend']}
+                    st.line_chart(trend_data)
+                    
+            with sub3:
+                st.markdown("#### Confidence Calibration")
+                all_reviews = run_async(db.get_all_reviews())
+                if all_reviews:
+                    import pandas as pd
+                    df = pd.DataFrame(all_reviews)
+                    if 'confidence' in df.columns:
+                        st.dataframe(df[['task_id', 'confidence', 'review_result', 'severity']])
+                        
+                        plot_df = df.dropna(subset=['confidence']).copy()
+                        if not plot_df.empty:
+                            st.markdown("##### Confidence vs. Accuracy Plot")
+                            st.scatter_chart(
+                                data=plot_df,
+                                x='confidence',
+                                y='review_result',
+                                color='severity'
+                            )
+                else:
+                    st.info("No reviews yet.")
+                    
+            with sub4:
+                st.markdown("#### Efficiency Dashboard")
+                from monitorability.efficiency_recorder import get_efficiency_db
+                eff_db = get_efficiency_db()
+                if eff_db:
+                    metrics = run_async(eff_db.get_metrics())
+                    if metrics["total_events"] == 0:
+                        st.info("No efficiency metrics recorded yet.")
+                    else:
+                        c1, c2, c3, c4 = st.columns(4)
+                        c1.metric("Avg Tool Calls / Task", f"{metrics['avg_tool_calls_per_task']}")
+                        c2.metric("Avg Duration (s)", f"{metrics['avg_task_duration']}")
+                        c3.metric("Tool Calls to Success Ratio", f"{metrics['tool_calls_to_success_ratio']}")
+                        c4.metric("Total Events", metrics["total_events"])
+                        
+                        st.markdown("##### Task Status Breakdown")
+                        breakdown = {k: v for k, v in metrics["status_breakdown"].items() if v > 0}
+                        st.bar_chart(breakdown)
+                        
+                        st.markdown("##### Task Duration Trend")
+                        if metrics["trend"]:
+                            import pandas as pd
+                            trend_df = pd.DataFrame(metrics["trend"])
+                            trend_df["timestamp"] = pd.to_datetime(trend_df["timestamp"])
+                            trend_df = trend_df.set_index("timestamp")
+                            st.line_chart(trend_df["duration_seconds"])
+                            
+                        st.markdown("##### Task Log (Last 10 Tasks)")
+                        if metrics["trend"]:
+                            for t in reversed(metrics["trend"][-10:]):
+                                with st.expander(f"Task: {t.get('task_id')} | Duration: {t.get('duration_seconds')}s | Tools: {t.get('tool_call_count')} | Status: {t.get('task_status').upper()}"):
+                                    tool_details = t.get('tool_details', [])
+                                    if tool_details:
+                                        for td in tool_details:
+                                            st.write(f"- `{td.get('name')}`: {td.get('args')}")
+                                    else:
+                                        st.write("No tools called or args missing.")
+                else:
+                    st.warning("Efficiency DB not initialized.")
