@@ -37,13 +37,26 @@ class EfficiencyDB:
                     duration_seconds REAL NOT NULL,
                     task_status      TEXT NOT NULL,
                     tool_details     TEXT,
-                    timestamp        TEXT NOT NULL
+                    timestamp        TEXT NOT NULL,
+                    task_input       TEXT,
+                    llm_model        TEXT
                 );
             """)
             try:
                 await conn.execute("ALTER TABLE efficiency_events ADD COLUMN tool_details TEXT")
             except aiosqlite.OperationalError:
                 pass # Column already exists
+                
+            try:
+                await conn.execute("ALTER TABLE efficiency_events ADD COLUMN task_input TEXT")
+            except aiosqlite.OperationalError:
+                pass
+                
+            try:
+                await conn.execute("ALTER TABLE efficiency_events ADD COLUMN llm_model TEXT")
+            except aiosqlite.OperationalError:
+                pass
+                
             await conn.commit()
 
     async def create_event(
@@ -54,6 +67,8 @@ class EfficiencyDB:
         duration_seconds: float,
         task_status: str,
         tool_details: List[Dict[str, Any]],
+        task_input: str = "",
+        llm_model: str = "",
     ) -> None:
         ts = datetime.now(timezone.utc).isoformat()
         event_id = str(uuid.uuid4())
@@ -61,10 +76,10 @@ class EfficiencyDB:
             await conn.execute(
                 """
                 INSERT INTO efficiency_events
-                    (event_id, task_id, session_id, tool_call_count, duration_seconds, task_status, tool_details, timestamp)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (event_id, task_id, session_id, tool_call_count, duration_seconds, task_status, tool_details, timestamp, task_input, llm_model)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (event_id, task_id, session_id, tool_call_count, duration_seconds, task_status, json.dumps(tool_details), ts),
+                (event_id, task_id, session_id, tool_call_count, duration_seconds, task_status, json.dumps(tool_details), ts, task_input, llm_model),
             )
             await conn.commit()
 
@@ -112,7 +127,9 @@ class EfficiencyDB:
                 "duration_seconds": r["duration_seconds"],
                 "tool_call_count": r["tool_call_count"],
                 "task_status": r["task_status"],
-                "tool_details": json.loads(r["tool_details"]) if r["tool_details"] else []
+                "tool_details": json.loads(r["tool_details"]) if r["tool_details"] else [],
+                "task_input": r["task_input"],
+                "llm_model": r["llm_model"],
             })
 
         n = len(rows)
@@ -137,6 +154,8 @@ class EfficiencyRecorder:
         duration_seconds: float,
         task_status: str,
         tool_details: List[Dict[str, Any]] = None,
+        task_input: str = "",
+        llm_model: str = "",
     ) -> None:
         if tool_details is None:
             tool_details = []
@@ -146,7 +165,9 @@ class EfficiencyRecorder:
             tool_call_count=tool_call_count,
             duration_seconds=duration_seconds,
             task_status=task_status,
-            tool_details=tool_details
+            tool_details=tool_details,
+            task_input=task_input,
+            llm_model=llm_model,
         )
 
 _db_singleton: Optional[EfficiencyDB] = None

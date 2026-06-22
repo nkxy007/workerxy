@@ -1496,6 +1496,9 @@ with tab9:
             else:
                 for task in pending:
                     with st.expander(f"Task: {task['task_id']} | Severity: {task['severity'].upper()} | Confidence: {task.get('confidence')} | Agent: {task.get('agent_id')}"):
+                        st.write(f"**Task Prompt:** {task.get('task_input') or 'N/A'}")
+                        st.write(f"**Model:** {task.get('llm_model') or 'N/A'}")
+                        
                         tools_raw = task.get('tool_outputs')
                         st.write("**Tools:**")
                         if isinstance(tools_raw, list) and tools_raw and isinstance(tools_raw[0], dict):
@@ -1586,6 +1589,9 @@ with tab9:
                         if metrics["trend"]:
                             for t in reversed(metrics["trend"][-10:]):
                                 with st.expander(f"Task: {t.get('task_id')} | Duration: {t.get('duration_seconds')}s | Tools: {t.get('tool_call_count')} | Status: {t.get('task_status').upper()}"):
+                                    st.write(f"**Task Prompt:** {t.get('task_input') or 'N/A'}")
+                                    st.write(f"**Model:** {t.get('llm_model') or 'N/A'}")
+                                    st.write("**Tools:**")
                                     tool_details = t.get('tool_details', [])
                                     if tool_details:
                                         for td in tool_details:

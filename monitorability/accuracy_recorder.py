@@ -84,11 +84,13 @@ class AccuracyDB:
                     task_id      TEXT PRIMARY KEY,
                     timestamp    TEXT NOT NULL,
                     session_id   TEXT,
-                    agent_id     TEXT DEFAULT 'net-agent',
+                    agent_id     TEXT,
                     agent_output TEXT,
                     confidence   REAL,
-                    tool_outputs TEXT,          -- JSON array of tool names
-                    severity     TEXT DEFAULT 'normal'
+                    tool_outputs TEXT,
+                    severity     TEXT,
+                    task_input   TEXT,
+                    llm_model    TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS accuracy_reviews (
@@ -101,6 +103,17 @@ class AccuracyDB:
                     FOREIGN KEY(task_id) REFERENCES tasks(task_id)
                 );
             """)
+            
+            try:
+                await conn.execute("ALTER TABLE tasks ADD COLUMN task_input TEXT")
+            except aiosqlite.OperationalError:
+                pass
+                
+            try:
+                await conn.execute("ALTER TABLE tasks ADD COLUMN llm_model TEXT")
+            except aiosqlite.OperationalError:
+                pass
+
             await conn.commit()
         logger.debug(f"[AccuracyDB] Database initialised at {self.db_path}")
 
@@ -116,6 +129,8 @@ class AccuracyDB:
         tool_outputs: List[str],
         severity: str,
         agent_id: str = "net-agent",
+        task_input: str = "",
+        llm_model: str = "",
     ) -> None:
         """Insert a new task record.
 
@@ -127,6 +142,8 @@ class AccuracyDB:
             tool_outputs: List of tool names called during this task.
             severity: One of 'critical', 'failed', or 'normal'.
             agent_id: Name of the agent that handled the task.
+            task_input: The user's original prompt or task description.
+            llm_model: The name of the LLM model used.
         """
         ts = datetime.now(timezone.utc).isoformat()
         async with aiosqlite.connect(self.db_path) as conn:
@@ -134,8 +151,8 @@ class AccuracyDB:
                 """
                 INSERT OR IGNORE INTO tasks
                     (task_id, timestamp, session_id, agent_id, agent_output,
-                     confidence, tool_outputs, severity)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                     confidence, tool_outputs, severity, task_input, llm_model)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task_id,
@@ -146,10 +163,12 @@ class AccuracyDB:
                         block.get("text", "") if isinstance(block, dict) and block.get("type") == "text" 
                         else str(block) if isinstance(block, str) else ""
                         for block in agent_output
-                    ])[:4000],
+                    ]),
                     confidence,
                     json.dumps(tool_outputs),
                     severity,
+                    task_input,
+                    llm_model,
                 ),
             )
             await conn.commit()
@@ -359,31 +378,29 @@ class FlightRecorder:
         tool_names: List[str],
         severity: str = "normal",
         agent_id: str = "net-agent",
-    ) -> str:
-        """Record a completed task and return the generated task_id.
+        task_input: str = "",
+        llm_model: str = "",
+    ) -> None:
+        """Parse final output and save task execution data.
 
-        Args:
-            session_id: Session identifier from the UI or TUI.
-            full_response: The agent's final text response.
-            tool_names: List of tool names called during the task.
-            severity: 'normal', 'failed', or 'critical'.
-            agent_id: Name of the agent (default 'net-agent').
-
-        Returns:
-            The task_id of the newly created record.
+        Extracts the confidence percentage from the raw agent text.
         """
-        task_id = f"{session_id}-{uuid.uuid4().hex[:8]}"
-        confidence = _extract_confidence(full_response)
-
-        await self.db.create_task_record(
-            task_id=task_id,
-            session_id=session_id,
-            agent_output=full_response,
-            confidence=confidence,
-            tool_outputs=tool_names,
-            severity=severity,
-            agent_id=agent_id,
-        )
+        try:
+            confidence = _extract_confidence(full_response)
+            task_id = f"{session_id}-{int(datetime.now(timezone.utc).timestamp())}"
+            await self.db.create_task_record(
+                task_id=task_id,
+                session_id=session_id,
+                agent_output=full_response,
+                confidence=confidence,
+                tool_outputs=tool_names,
+                severity=severity,
+                agent_id=agent_id,
+                task_input=task_input,
+                llm_model=llm_model,
+            )
+        except Exception as e:
+            logger.error(f"[FlightRecorder] Failed to record task: {e}")
 
         logger.info(
             f"[FlightRecorder] Task recorded task_id={task_id} "

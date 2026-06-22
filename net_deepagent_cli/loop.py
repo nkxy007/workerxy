@@ -147,7 +147,7 @@ async def interactive_loop(agent, args, ui: TerminalUI):
             messages.append(HumanMessage(content=user_input))
             
             # Stream agent response
-            await stream_agent_response(agent, messages, ui, args.auto_approve)
+            await stream_agent_response(agent, messages, ui, args.auto_approve, task_input=user_input, llm_model=getattr(args, "model", "net-agent-model"))
             
             # Check for skill updates (if middleware is attached)
             if hasattr(agent, 'skill_learning_middleware'):
@@ -294,7 +294,9 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
                         session_id=session_id or f"tui-{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}",
                         full_response=final_ai.content,
                         tool_names=tool_details,
-                        severity="normal"
+                        severity="normal",
+                        task_input=kwargs.get("task_input", ""),
+                        llm_model=kwargs.get("llm_model", ""),
                     )
                     
                     from monitorability.efficiency_recorder import get_efficiency_recorder
@@ -306,7 +308,9 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
                         tool_call_count=len(tool_details),
                         duration_seconds=duration_sec,
                         task_status="success",
-                        tool_details=tool_details
+                        tool_details=tool_details,
+                        task_input=kwargs.get("task_input", ""),
+                        llm_model=kwargs.get("llm_model", ""),
                     )
             except Exception as e:
                 logger.error(f"Flight/Efficiency recorder failed: {e}", exc_info=True)

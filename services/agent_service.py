@@ -354,7 +354,9 @@ class AgentService:
                         session_id=session_id,
                         full_response=full_response,
                         tool_names=tool_details,
-                        severity=severity
+                        severity=severity,
+                        task_input=message,
+                        llm_model=self.default_main_model,
                     )
                     
                     confidence = _extract_confidence(full_response)
@@ -378,7 +380,9 @@ class AgentService:
                         tool_call_count=len(tool_details),
                         duration_seconds=duration_sec,
                         task_status="success" if severity == "normal" else severity,
-                        tool_details=tool_details
+                        tool_details=tool_details,
+                        task_input=message,
+                        llm_model=self.default_main_model,
                     )
                 except Exception as e:
                     logger.error(f"Flight/Efficiency recorder failed: {e}", exc_info=True)
