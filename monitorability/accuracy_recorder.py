@@ -98,6 +98,7 @@ class AccuracyDB:
                     task_id       TEXT NOT NULL,
                     reviewer      TEXT DEFAULT 'human',
                     review_result TEXT NOT NULL,
+                    efficiency_result TEXT DEFAULT 'UNKNOWN',
                     comments      TEXT,
                     timestamp     TEXT NOT NULL,
                     FOREIGN KEY(task_id) REFERENCES tasks(task_id)
@@ -111,6 +112,11 @@ class AccuracyDB:
                 
             try:
                 await conn.execute("ALTER TABLE tasks ADD COLUMN llm_model TEXT")
+            except aiosqlite.OperationalError:
+                pass
+                
+            try:
+                await conn.execute("ALTER TABLE accuracy_reviews ADD COLUMN efficiency_result TEXT")
             except aiosqlite.OperationalError:
                 pass
 
@@ -179,6 +185,7 @@ class AccuracyDB:
         *,
         task_id: str,
         review_result: str,
+        efficiency_result: str = "UNKNOWN",
         reviewer: str = "human",
         comments: str = "",
     ) -> str:
@@ -206,10 +213,10 @@ class AccuracyDB:
             await conn.execute(
                 """
                 INSERT INTO accuracy_reviews
-                    (review_id, task_id, reviewer, review_result, comments, timestamp)
-                VALUES (?, ?, ?, ?, ?, ?)
+                    (review_id, task_id, reviewer, review_result, efficiency_result, comments, timestamp)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (review_id, task_id, reviewer, review_result, comments, ts),
+                (review_id, task_id, reviewer, review_result, efficiency_result, comments, ts),
             )
             await conn.commit()
         logger.debug(f"[AccuracyDB] Review added: {review_id} → {review_result} for task {task_id}")
@@ -292,6 +299,7 @@ class AccuracyDB:
                 "total_pending": await self._count_pending(),
                 "per_agent": {},
                 "weekly_trend": [],
+                "efficiency_breakdown": {},
             }
 
         correct = sum(1 for r in reviews if r["review_result"] == "CORRECT")
@@ -321,6 +329,12 @@ class AccuracyDB:
             for w, s in sorted(weekly.items())
         ]
 
+        # Efficiency breakdown
+        efficiency_breakdown: Dict[str, int] = {}
+        for r in reviews:
+            eff = r.get("efficiency_result", "UNKNOWN")
+            efficiency_breakdown[eff] = efficiency_breakdown.get(eff, 0) + 1
+
         return {
             "overall_accuracy": round(correct / total, 4),
             "weighted_accuracy": round(weighted_sum / total, 4),
@@ -328,6 +342,7 @@ class AccuracyDB:
             "total_pending": await self._count_pending(),
             "per_agent": per_agent,
             "weekly_trend": weekly_trend,
+            "efficiency_breakdown": efficiency_breakdown,
         }
 
     async def _count_pending(self) -> int:

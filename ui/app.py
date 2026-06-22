@@ -1509,12 +1509,14 @@ with tab9:
                             st.text_area("Agent Output", task['agent_output'], height=150, disabled=True, key=f"out_{task['task_id']}")
                             
                             with st.form(key=f"form_{task['task_id']}"):
-                                st.radio("Label", ["CORRECT", "PARTIALLY_CORRECT", "INCORRECT", "UNKNOWN"], key=f"label_{task['task_id']}")
-                                st.text_area("Comments", key=f"comment_{task['task_id']}")
+                                st.radio("Accuracy", ["CORRECT", "PARTIALLY_CORRECT", "INCORRECT", "UNKNOWN"], key=f"label_{task['task_id']}")
+                                st.radio("Efficiency", ["OPTIMAL", "SUBOPTIMAL", "INEFFICIENT", "UNKNOWN"], key=f"eff_{task['task_id']}")
+                                st.text_area("Review Comments", key=f"comment_{task['task_id']}")
                                 if st.form_submit_button("Submit Review"):
                                     run_async(db.add_review(
                                         task_id=task['task_id'],
                                         review_result=st.session_state[f"label_{task['task_id']}"],
+                                        efficiency_result=st.session_state[f"eff_{task['task_id']}"],
                                         comments=st.session_state[f"comment_{task['task_id']}"]
                                     ))
                                     st.success("Review submitted!")
@@ -1577,6 +1579,14 @@ with tab9:
                         breakdown = {k: v for k, v in metrics["status_breakdown"].items() if v > 0}
                         st.bar_chart(breakdown)
                         
+                        st.markdown("##### Human Efficiency Ratings")
+                        eff_stats = stats.get("efficiency_breakdown", {})
+                        eff_breakdown = {k: v for k, v in eff_stats.items() if v > 0 and k != "UNKNOWN"}
+                        if eff_breakdown:
+                            st.bar_chart(eff_breakdown)
+                        else:
+                            st.info("No human efficiency ratings recorded yet.")
+                            
                         st.markdown("##### Task Duration Trend")
                         if metrics["trend"]:
                             import pandas as pd
