@@ -253,8 +253,11 @@ class AgentService:
             logger.info(f"📨 Sending {len(conversation_history)} messages to agent (with full context)")
             logger.debug(f"Agent input structure: {[{k: type(v).__name__} for k, v in agent_input.items()]}")
             logger.info("=== CALLING agent.astream() NOW ===")
+            
+            from monitorability.callbacks import MonitorabilityToolTracker
+            tool_tracker = MonitorabilityToolTracker()
 
-            async for chunk in self.agent.astream(agent_input):
+            async for chunk in self.agent.astream(agent_input, config={"callbacks": [tool_tracker]}):
                 logger.info(f"=== INSIDE ASYNC FOR LOOP - Got first chunk! ===")
                 chunk_count += 1
                 logger.debug(f"Received chunk #{chunk_count}: {type(chunk)}")
@@ -338,11 +341,9 @@ class AgentService:
 
             # --- MONITORABILITY FLIGHT RECORDER ---
             from monitorability.monitorability_config import monitorability_enabled
-            if monitorability_enabled():
+            if monitorability_enabled() and full_response:
                 try:
-                    tool_details = [{"name": log["metadata"].get("tool"), "args": log["metadata"].get("args", {})} 
-                                    for log in self.get_stream_logs(session_id) 
-                                    if log.get("event") == "Tool Intent" and "metadata" in log]
+                    tool_details = tool_tracker.tool_calls
                     
                     errors = self.get_errors(session_id)
                     severity = "failed" if errors else "normal"

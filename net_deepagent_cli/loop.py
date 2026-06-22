@@ -185,8 +185,12 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
             input_state = {"messages": messages}
             input_state.update(kwargs)
             
+            from monitorability.callbacks import MonitorabilityToolTracker
+            tool_tracker = MonitorabilityToolTracker()
+            
             async for chunk in agent.astream(
                 input_state,
+                config={"callbacks": [tool_tracker]},
                 stream_mode="values" # This gives the full state at each step
             ):
                 if "messages" in chunk:
@@ -281,11 +285,7 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
                     None,
                 )
                 if final_ai and final_ai.content:
-                    tool_details = []
-                    for m in messages:
-                        if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
-                            for tc in m.tool_calls:
-                                tool_details.append({"name": tc.get("name"), "args": tc.get("args", {})})
+                    tool_details = tool_tracker.tool_calls
                     
                     from monitorability.accuracy_recorder import get_recorder
                     import datetime
