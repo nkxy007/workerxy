@@ -1470,27 +1470,37 @@ with tab9:
     from monitorability.monitorability_config import monitorability_enabled
     st.markdown("### 📊 Monitorability")
     if not monitorability_enabled():
-        st.info("Monitorability is currently disabled. Enable it from the sidebar to start recording task outcomes.")
+        st.warning("⏸️ Monitorability recording is currently paused. Enable it from the sidebar to record new task outcomes.")
+    
+    @st.cache_resource
+    def init_monitorability_dbs():
+        from monitorability.accuracy_recorder import get_recorder, get_db
+        from monitorability.efficiency_recorder import get_efficiency_recorder, get_efficiency_db
+        
+        # Actively force the creation of the _db_singleton objects
+        run_async(get_recorder())
+        run_async(get_efficiency_recorder())
+        
+        return get_db(), get_efficiency_db()
+
+    db, eff_db = init_monitorability_dbs()
+    if not db:
+        st.info("No recorded data found yet. Please complete a task with Monitorability enabled.")
     else:
-        from monitorability.accuracy_recorder import get_db
-        db = get_db()
-        if not db:
-            st.warning("Database not initialized yet. Please complete a task first.")
-        else:
-            sub1, sub2, sub3, sub4 = st.tabs(["🔍 Review Queue", "📈 Accuracy Dashboard", "🔧 Confidence Calibration", "⏱️ Efficiency Dashboard"])
-            with sub1:
-                st.markdown("#### Review Queue")
-                pending = run_async(db.get_pending_reviews())
-                if not pending:
-                    st.success("No pending tasks to review.")
-                else:
-                    for task in pending:
-                        with st.expander(f"Task: {task['task_id']} | Severity: {task['severity'].upper()} | Confidence: {task.get('confidence')} | Agent: {task.get('agent_id')}"):
-                            tools_raw = task.get('tool_outputs')
-                            st.write("**Tools:**")
-                            if isinstance(tools_raw, list) and tools_raw and isinstance(tools_raw[0], dict):
-                                for t in tools_raw:
-                                    st.write(f"- `{t.get('name')}`: {t.get('args')}")
+        sub1, sub2, sub3, sub4 = st.tabs(["🔍 Review Queue", "📈 Accuracy Dashboard", "🔧 Confidence Calibration", "⏱️ Efficiency Dashboard"])
+        with sub1:
+            st.markdown("#### Review Queue")
+            pending = run_async(db.get_pending_reviews())
+            if not pending:
+                st.success("No pending tasks to review.")
+            else:
+                for task in pending:
+                    with st.expander(f"Task: {task['task_id']} | Severity: {task['severity'].upper()} | Confidence: {task.get('confidence')} | Agent: {task.get('agent_id')}"):
+                        tools_raw = task.get('tool_outputs')
+                        st.write("**Tools:**")
+                        if isinstance(tools_raw, list) and tools_raw and isinstance(tools_raw[0], dict):
+                            for t in tools_raw:
+                                st.write(f"- `{t.get('name')}`: {t.get('args')}")
                             else:
                                 st.write(str(tools_raw))
                             st.text_area("Agent Output", task['agent_output'], height=150, disabled=True, key=f"out_{task['task_id']}")
