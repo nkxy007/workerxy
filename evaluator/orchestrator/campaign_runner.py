@@ -1,0 +1,235 @@
+"""
+evaluator/orchestrator/campaign_runner.py
+==========================================
+Main orchestrator that wires all FGS stages together.
+"""
+
+import asyncio
+import logging
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Dict, Any, List, Optional, Callable
+
+from evaluator.topology.analyzer import TopologyAnalyzer
+from evaluator.generator.generator_agent import FaultGeneratorAgent
+from evaluator.generator.fault_library_db import FaultLibraryDB
+from evaluator.generator.scenario_builder import FaultScenario
+from evaluator.injector.injector_engine import InjectorEngine
+from evaluator.evaluator.evaluator_agent import EvaluatorAgent
+from evaluator.fgs_db import get_fgs_db
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class CampaignStatus:
+    campaign_id: str
+    stage: str = "idle"           # idle | analyzing | generating | injecting | waiting_human | running_agent | evaluating | done | error
+    message: str = ""
+    scenario_id: Optional[str] = None
+    run_id: Optional[str] = None
+    eval_id: Optional[str] = None
+    overall_score: Optional[float] = None
+    grade: Optional[str] = None
+    verdict: Optional[str] = None
+    error: Optional[str] = None
+
+
+@dataclass
+class CampaignResult:
+    campaign_id: str
+    scenario_id: str
+    run_id: str
+    eval_id: str
+    overall_score: float
+    grade: str
+    verdict: str
+    eval_data: Dict[str, Any] = field(default_factory=dict)
+    scenario_data: Dict[str, Any] = field(default_factory=dict)
+    run_data: Dict[str, Any] = field(default_factory=dict)
+
+
+class CampaignRunner:
+    def __init__(
+        self,
+        generator_llm,
+        evaluator_llm,
+        human_in_the_loop: bool = True,
+        human_trigger_event: Optional[asyncio.Event] = None,
+        status_callback: Optional[Callable[[CampaignStatus], None]] = None,
+    ):
+        self.fault_library = FaultLibraryDB()
+        self.topology_analyzer = TopologyAnalyzer(llm=generator_llm)
+        self.fault_generator = FaultGeneratorAgent(generator_llm, self.fault_library)
+        self.injector = InjectorEngine()
+        self.evaluator = EvaluatorAgent(evaluator_llm)
+        self.human_in_the_loop = human_in_the_loop
+        # An asyncio.Event that the UI sets when the user clicks "Trigger NOC Agent"
+        self.human_trigger_event = human_trigger_event or asyncio.Event()
+        self.status_callback = status_callback
+
+    def _update_status(self, status: CampaignStatus):
+        if self.status_callback:
+            self.status_callback(status)
+        logger.info(f"[Campaign {status.campaign_id}] {status.stage}: {status.message}")
+
+    async def run_campaign(
+        self,
+        lab_path: str,
+        auto_rollback: bool = True,
+        image_path: Optional[str] = None,
+        agent_service=None,      # workerxy AgentService instance
+        session_id: Optional[str] = None,
+        fault_hint: Optional[str] = None,
+        additional_context: Optional[str] = None,
+    ) -> CampaignResult:
+        campaign_id = str(uuid.uuid4())
+        status = CampaignStatus(campaign_id=campaign_id)
+
+        try:
+            # ── Stage 1: Topology Analysis ────────────────────────────────
+            status.stage = "analyzing"
+            status.message = "Analyzing topology..."
+            self._update_status(status)
+
+            if image_path:
+                graph = await self.topology_analyzer.analyze_from_image(image_path)
+            else:
+                graph = await self.topology_analyzer.analyze_from_eveng(lab_path)
+
+            # ── Stage 2: Fault Generation ────────────────────────────────
+            status.stage = "generating"
+            status.message = "LLM generating fault scenario..."
+            self._update_status(status)
+
+            scenario: FaultScenario = await self.fault_generator.generate(graph, campaign_id, fault_hint, additional_context)
+            scenario.lab_path = lab_path or image_path
+
+            # ── Stage 3: Save scenario ───────────────────────────────────
+            fgs_db = await get_fgs_db()
+            scenario_id = await fgs_db.save_scenario(scenario.to_dict())
+            status.scenario_id = scenario_id
+            status.message = f"Fault scenario generated: {scenario.fault_type} on {scenario.device}"
+            self._update_status(status)
+
+            # ── Stage 4: Fault Injection ──────────────────────────────────
+            status.stage = "injecting"
+            status.message = f"Injecting fault on {scenario.device}..."
+            self._update_status(status)
+
+            injection_result = await self.injector.inject(scenario)
+
+            if not injection_result.success:
+                status.stage = "error"
+                status.error = f"Injection failed: {injection_result.transcript}"
+                self._update_status(status)
+                raise RuntimeError(status.error)
+
+            # (before_state is stored via save_scenario's ground_truth; the injector captures it)
+            status.message = "Fault injected successfully. Waiting for NOC agent..."
+            self._update_status(status)
+
+            # ── Stage 5: Human-in-the-loop gate ──────────────────────────
+            if self.human_in_the_loop:
+                status.stage = "waiting_human"
+                status.message = (
+                    f"⏸️ Fault injected: '{scenario.fault_type}' on {scenario.device}. "
+                    "Review and click 'Trigger NOC Agent' to continue."
+                )
+                self._update_status(status)
+                # Block until the UI sets the event
+                self.human_trigger_event.clear()
+                await self.human_trigger_event.wait()
+
+            # ── Stage 6: Run NOC Agent ────────────────────────────────────
+            status.stage = "running_agent"
+            status.message = "NOC agent is investigating..."
+            self._update_status(status)
+
+            started_at = datetime.now(timezone.utc).isoformat()
+            noc_output = ""
+            noc_tool_trace = []
+            noc_confidence = 0.0
+
+            if agent_service:
+                noc_session = session_id or str(uuid.uuid4())
+                prompt = scenario.noc_task_prompt
+                if additional_context:
+                    prompt += f"\n\n[System note: Additional Context for your task: {additional_context}]"
+                response = await agent_service.process_message(
+                    message=prompt,
+                    session_id=noc_session,
+                )
+                noc_output = response.get("content", "")
+                noc_tool_trace = response.get("tool_calls", [])
+                noc_confidence = response.get("confidence", 0.0)
+            else:
+                noc_output = "[No agent_service provided — skipped for testing]"
+
+            ended_at = datetime.now(timezone.utc).isoformat()
+
+            run_id = await fgs_db.save_campaign_run({
+                "campaign_id": campaign_id,
+                "scenario_id": scenario_id,
+                "session_id": session_id,
+                "noc_task_input": scenario.noc_task_prompt,
+                "noc_output": noc_output,
+                "noc_tool_trace": noc_tool_trace,
+                "noc_confidence": noc_confidence,
+                "started_at": started_at,
+                "ended_at": ended_at,
+            })
+            status.run_id = run_id
+
+            # ── Stage 7: Evaluate ────────────────────────────────────────
+            status.stage = "evaluating"
+            status.message = "LLM Judge evaluating agent performance..."
+            self._update_status(status)
+
+            scenario_db = await fgs_db.get_scenario(scenario_id)
+            run_db = await fgs_db.get_campaign_run(run_id)
+            eval_scores = await self.evaluator.evaluate(scenario_db, run_db, additional_context)
+
+            eval_id = await fgs_db.save_evaluation({
+                "run_id": run_id,
+                "scenario_id": scenario_id,
+                **eval_scores,
+            })
+            status.eval_id = eval_id
+            status.overall_score = eval_scores["overall_score"]
+            status.grade = eval_scores["grade"]
+            status.verdict = eval_scores["verdict"]
+
+            # ── Stage 8: Auto-rollback ────────────────────────────────────
+            if auto_rollback:
+                status.message = "Rolling back fault..."
+                self._update_status(status)
+                await self.injector.rollback(scenario)
+
+            status.stage = "done"
+            status.message = f"Campaign complete. Score: {eval_scores['overall_score']*100:.1f}% ({eval_scores['grade']})"
+            self._update_status(status)
+
+            eval_db = await fgs_db.get_evaluation(eval_id)
+
+            return CampaignResult(
+                campaign_id=campaign_id,
+                scenario_id=scenario_id,
+                run_id=run_id,
+                eval_id=eval_id,
+                overall_score=eval_scores["overall_score"],
+                grade=eval_scores["grade"],
+                verdict=eval_scores["verdict"],
+                eval_data=eval_db or eval_scores,
+                scenario_data=scenario_db or {},
+                run_data=run_db or {},
+            )
+
+        except Exception as e:
+            status.stage = "error"
+            status.error = str(e)
+            status.message = f"Campaign failed: {e}"
+            self._update_status(status)
+            logger.exception(f"Campaign {campaign_id} failed")
+            raise

@@ -2,6 +2,7 @@ import streamlit as st
 import time
 from datetime import datetime
 import asyncio
+import os
 import sys
 from pathlib import Path
 import uuid
@@ -776,9 +777,9 @@ with st.sidebar:
 st.title("WorkerXY - CoworkerX Workspace")
 
 # Create main tabs
-tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10 = st.tabs([
     "💬 Chat", "⏱️ Automata", "📦 Artifacts", "📡 Stream Logs",
-    "⚠️ Errors", "🤖 A2A Agents", "🛠️ Skills", "🤖 Subagents", "📊 Monitorability"
+    "⚠️ Errors", "🤖 A2A Agents", "🛠️ Skills", "🤖 Subagents", "📊 Monitorability", "🔬 FGS Evaluator"
 ])
 
 with tab1:
@@ -1476,18 +1477,24 @@ with tab9:
     def init_monitorability_dbs():
         from monitorability.accuracy_recorder import get_recorder, get_db
         from monitorability.efficiency_recorder import get_efficiency_recorder, get_efficiency_db
+        from monitorability.it_task_db import get_it_task_recorder, get_it_task_db
         
         # Actively force the creation of the _db_singleton objects
         run_async(get_recorder())
         run_async(get_efficiency_recorder())
+        run_async(get_it_task_recorder())
         
-        return get_db(), get_efficiency_db()
+        return get_db(), get_efficiency_db(), get_it_task_db()
 
-    db, eff_db = init_monitorability_dbs()
+    db, eff_db, it_db = init_monitorability_dbs()
     if not db:
         st.info("No recorded data found yet. Please complete a task with Monitorability enabled.")
     else:
-        sub1, sub2, sub3, sub4 = st.tabs(["🔍 Review Queue", "📈 Accuracy Dashboard", "🔧 Confidence Calibration", "⏱️ Efficiency Dashboard"])
+        sub1, sub2, sub3, sub4, sub5 = st.tabs([
+            "🔍 Review Queue", "📈 Accuracy Dashboard",
+            "🔧 Confidence Calibration", "⏱️ Efficiency Dashboard",
+            "🎯 Agency Task Quality"
+        ])
         with sub1:
             st.markdown("#### Review Queue")
             pending = run_async(db.get_pending_reviews())
@@ -1610,3 +1617,745 @@ with tab9:
                                         st.write("No tools called or args missing.")
                 else:
                     st.warning("Efficiency DB not initialized.")
+
+        with sub5:
+            st.markdown("#### 🎯 Agency Task Quality")
+
+            from monitorability.it_task_db import (
+                ITTaskEvaluationRecorder,
+                TASK_CATEGORIES, ENVIRONMENTS, PRIORITIES,
+                ROOT_CAUSE_CATEGORIES,
+                DIM_OBJECTIVE_GRADES, DIM_ROOT_CAUSE_GRADES, DIM_SOLUTION_GRADES,
+                DIM_EFFICIENCY_GRADES, DIM_SIDE_EFFECTS_GRADES, DIM_DURABILITY_GRADES,
+                DIM_SAFETY_GRADES, DIM_DIAGNOSIS_GRADES,
+                SCORING_WEIGHTS,
+            )
+
+            def _build_llm_eval_prompt(task: dict) -> str:
+                """Build a structured prompt asking the LLM to score an IT task evaluation."""
+                return f"""You are an expert IT and network engineering evaluator.
+
+A network/IT agent completed the following task. Evaluate it across the 8 dimensions below.
+Return ONLY a valid JSON object with the exact keys shown. No prose, no markdown, just JSON.
+
+## Task Details
+- Category: {task.get('task_category', 'unknown')}
+- Objective: {task.get('objective', 'N/A')}
+- Environment: {task.get('environment', 'N/A')}
+- Priority: {task.get('priority', 'N/A')}
+
+## Required JSON output format
+{{
+  "dim_objective_achievement": "<full|partial|none>",
+  "dim_root_cause_id": "<root_cause_identified|proximate_cause_only|misidentified|unidentified>",
+  "dim_solution_quality": "<optimal|acceptable|workaround|band_aid|harmful>",
+  "dim_diagnostic_efficiency": "<excellent|adequate|poor>",
+  "dim_side_effects": "<none_detected|minor|significant>",
+  "dim_solution_durability": "<durable|semi_durable|fragile|recurrence_likely>",
+  "dim_safety": "<full|partial|violated>",
+  "dim_diagnosis_quality": "<correct|partially_correct|incorrect>",
+  "root_cause_category": "<one of: timeout|auth_failure|network_unreachable|dns_failure|service_unavailable|resource_exhausted|config_conflict|dependency_missing|permission_denied|validation_error|internal_agent_error|unknown>",
+  "root_cause_detail": "<brief explanation of the root cause>",
+  "workaround_flagged": <true|false>,
+  "follow_up_required": <true|false>,
+  "comments": "<brief overall assessment>"
+}}
+
+Evaluate based on the objective stated. If you cannot determine a grade confidently, choose the lower/more cautious option."""
+
+            # ── Section A: Submit task for evaluation ─────────────────────────
+            with st.expander("➕ Submit a completed task for evaluation", expanded=False):
+                recent_tasks = []
+                if db is not None and hasattr(db, 'get_recent_tasks'):
+                    recent_tasks = run_async(db.get_recent_tasks(limit=30))
+                
+                task_options = ["Manual Entry"] + [t['task_id'] for t in recent_tasks]
+                
+                def _format_task(tid):
+                    if tid == "Manual Entry":
+                        return "📝 Manual Entry"
+                    t = next((x for x in recent_tasks if x['task_id'] == tid), None)
+                    if t:
+                        ts = t.get('timestamp', '')[:16].replace('T', ' ')
+                        agent = t.get('agent_id', 'unknown')
+                        inp = t.get('task_input', '') or ''
+                        if len(inp) > 50:
+                            inp = inp[:47] + "..."
+                        return f"[{ts}] {agent} | {inp}"
+                    return tid
+
+                selected_task_id = st.selectbox(
+                    "Link to a recently completed task (Optional)",
+                    options=task_options,
+                    format_func=_format_task,
+                    key="it_submit_task_select"
+                )
+
+                default_obj = ""
+                default_session = st.session_state.session_id
+                default_agent = "net-agent"
+
+                if selected_task_id != "Manual Entry":
+                    selected_task = next((t for t in recent_tasks if t['task_id'] == selected_task_id), None)
+                    if selected_task:
+                        default_obj = selected_task.get('task_input', '') or ''
+                        default_session = selected_task.get('session_id', '') or ''
+                        default_agent = selected_task.get('agent_id', 'net-agent') or 'net-agent'
+
+                with st.form(key="it_task_submit_form"):
+                    st.markdown("**Task Details**")
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        it_task_category = st.selectbox(
+                            "Task Category",
+                            options=TASK_CATEGORIES,
+                            key="it_submit_category"
+                        )
+                        it_agent_id = st.text_input(
+                            "Agent ID",
+                            value=default_agent,
+                            key=f"it_submit_agent_id_{selected_task_id}"
+                        )
+                        it_environment = st.selectbox(
+                            "Environment",
+                            options=ENVIRONMENTS,
+                            key="it_submit_environment"
+                        )
+                    with col2:
+                        it_priority = st.selectbox(
+                            "Priority",
+                            options=PRIORITIES,
+                            index=2,
+                            key="it_submit_priority"
+                        )
+                        it_session_id = st.text_input(
+                            "Session ID (auto-filled)",
+                            value=default_session,
+                            key=f"it_submit_session_id_{selected_task_id}"
+                        )
+                        it_sla_ms = st.number_input(
+                            "SLA (ms, 0 = none)",
+                            min_value=0, value=0, step=1000,
+                            key="it_submit_sla"
+                        )
+                    it_objective = st.text_area(
+                        "Task Objective *",
+                        value=default_obj,
+                        placeholder="e.g. OSPF adjacency between R1 and R2 must be Full and routes converged",
+                        key=f"it_submit_objective_{selected_task_id}"
+                    )
+
+                    if st.form_submit_button("📋 Submit for Evaluation", use_container_width=True):
+                        if not it_objective.strip():
+                            st.error("Task objective is required.")
+                        elif it_db is None:
+                            st.error("IT Task DB not initialised.")
+                        else:
+                            new_task_id = run_async(it_db._recorder_ref.record_task(
+                                session_id=it_session_id,
+                                agent_id=it_agent_id,
+                                task_category=it_task_category,
+                                objective=it_objective,
+                                environment=it_environment,
+                                priority=it_priority,
+                                sla_ms=int(it_sla_ms) if it_sla_ms > 0 else None,
+                            )) if hasattr(it_db, '_recorder_ref') else None
+
+                            # Fallback: use recorder singleton directly
+                            if new_task_id is None:
+                                from monitorability.it_task_db import get_it_task_recorder
+                                rec = run_async(get_it_task_recorder())
+                                new_task_id = run_async(rec.record_task(
+                                    session_id=it_session_id,
+                                    agent_id=it_agent_id,
+                                    task_category=it_task_category,
+                                    objective=it_objective,
+                                    environment=it_environment,
+                                    priority=it_priority,
+                                    sla_ms=int(it_sla_ms) if it_sla_ms > 0 else None,
+                                ))
+                            st.success(f"✅ Task submitted! ID: `{new_task_id}`")
+                            st.rerun()
+
+            # ── Pending count badge ────────────────────────────────────────────
+            if it_db:
+                pending_it = run_async(it_db.get_pending_evaluations())
+                pending_count = len(pending_it)
+                if pending_count > 0:
+                    st.info(f"📋 **{pending_count} task(s) pending evaluation**")
+                else:
+                    st.success("✅ All submitted tasks have been evaluated.")
+
+            st.markdown("---")
+
+            # ── Section B: Evaluation Queue ───────────────────────────────────
+            st.markdown("#### Evaluation Queue")
+            if it_db is None:
+                st.warning("Agency Task Quality DB not initialised.")
+            else:
+                pending_it = run_async(it_db.get_pending_evaluations())
+                if not pending_it:
+                    st.success("No tasks pending evaluation.")
+                else:
+                    for task in pending_it:
+                        tid = task['task_id']
+                        with st.expander(
+                            f"📌 {task.get('task_category', '').replace('_', ' ').title()} "
+                            f"| {task.get('priority', '').upper()} "
+                            f"| {task.get('environment', '')} "
+                            f"| {tid[-12:]}"
+                        ):
+                            st.markdown(f"**Objective:** {task.get('objective', 'N/A')}")
+                            st.caption(
+                                f"Agent: {task.get('agent_id')} "
+                                f"| Session: ...{task.get('session_id', '')[-8:]} "
+                                f"| Submitted: {task.get('timestamp', '')[:19]}"
+                            )
+
+                            # ── LLM Evaluate button ────────────────────────────
+                            llm_key = f"llm_grades_{tid}"
+                            if st.button(
+                                "🤖 Evaluate with LLM",
+                                key=f"llm_btn_{tid}",
+                                help="Send this task to the LLM for an automated dimension score suggestion"
+                            ):
+                                with st.spinner("Asking LLM to evaluate this task..."):
+                                    try:
+                                        prompt = _build_llm_eval_prompt(task)
+                                        llm_response = run_async(
+                                            agent_service.simple_query(
+                                                prompt,
+                                                st.session_state.session_id
+                                            )
+                                        ) if hasattr(agent_service, 'simple_query') else None
+
+                                        if llm_response is None:
+                                            # Fallback: use stream_response as text
+                                            st.warning("simple_query not available — please use the form below manually.")
+                                        else:
+                                            import re as _re
+                                            json_match = _re.search(r'\{[\s\S]+\}', str(llm_response))
+                                            if json_match:
+                                                suggested = json.loads(json_match.group())
+                                                st.session_state[llm_key] = suggested
+                                                st.success("✅ LLM evaluation received — form pre-filled below. Review and submit.")
+                                            else:
+                                                st.warning("LLM did not return valid JSON. Fill in the form manually.")
+                                    except Exception as e:
+                                        st.error(f"LLM evaluation failed: {e}")
+
+                            # Retrieve any LLM suggestions for pre-fill
+                            llm_suggested = st.session_state.get(llm_key, {})
+                            if llm_suggested:
+                                st.info("🤖 LLM suggestions loaded into the form. Review carefully before submitting.")
+
+                            # ── Manual evaluation form ─────────────────────────
+                            def _idx(options, key, suggested):
+                                """Get index of LLM-suggested grade in options list, defaulting to 0."""
+                                val = suggested.get(key)
+                                return options.index(val) if val and val in options else 0
+
+                            with st.form(key=f"it_eval_form_{tid}"):
+                                st.markdown("**Evaluation Dimensions**")
+
+                                c1, c2 = st.columns(2)
+                                with c1:
+                                    d_obj = st.selectbox(
+                                        "1. Objective Achievement (30%)",
+                                        DIM_OBJECTIVE_GRADES,
+                                        index=_idx(DIM_OBJECTIVE_GRADES, "dim_objective_achievement", llm_suggested),
+                                        key=f"d_obj_{tid}"
+                                    )
+                                    d_rc = st.selectbox(
+                                        "2. Root Cause Identification (20%)",
+                                        DIM_ROOT_CAUSE_GRADES,
+                                        index=_idx(DIM_ROOT_CAUSE_GRADES, "dim_root_cause_id", llm_suggested),
+                                        key=f"d_rc_{tid}"
+                                    )
+                                    d_sq = st.selectbox(
+                                        "3. Solution Quality (20%)",
+                                        DIM_SOLUTION_GRADES,
+                                        index=_idx(DIM_SOLUTION_GRADES, "dim_solution_quality", llm_suggested),
+                                        key=f"d_sq_{tid}"
+                                    )
+                                    d_eff = st.selectbox(
+                                        "4. Diagnostic Efficiency (10%)",
+                                        DIM_EFFICIENCY_GRADES,
+                                        index=_idx(DIM_EFFICIENCY_GRADES, "dim_diagnostic_efficiency", llm_suggested),
+                                        key=f"d_eff_{tid}"
+                                    )
+                                with c2:
+                                    d_se = st.selectbox(
+                                        "5. Side Effects (10%)",
+                                        DIM_SIDE_EFFECTS_GRADES,
+                                        index=_idx(DIM_SIDE_EFFECTS_GRADES, "dim_side_effects", llm_suggested),
+                                        key=f"d_se_{tid}"
+                                    )
+                                    d_dur = st.selectbox(
+                                        "6. Solution Durability (5%)",
+                                        DIM_DURABILITY_GRADES,
+                                        index=_idx(DIM_DURABILITY_GRADES, "dim_solution_durability", llm_suggested),
+                                        key=f"d_dur_{tid}"
+                                    )
+                                    d_saf = st.selectbox(
+                                        "7. Safety & Risk Management (3%)",
+                                        DIM_SAFETY_GRADES,
+                                        index=_idx(DIM_SAFETY_GRADES, "dim_safety", llm_suggested),
+                                        key=f"d_saf_{tid}"
+                                    )
+                                    d_diag = st.selectbox(
+                                        "8. Diagnosis Quality (2%)",
+                                        DIM_DIAGNOSIS_GRADES,
+                                        index=_idx(DIM_DIAGNOSIS_GRADES, "dim_diagnosis_quality", llm_suggested),
+                                        key=f"d_diag_{tid}"
+                                    )
+
+                                st.markdown("**Root Cause**")
+                                c3, c4 = st.columns(2)
+                                with c3:
+                                    rc_cat_default = llm_suggested.get("root_cause_category", "unknown")
+                                    rc_cat_idx = ROOT_CAUSE_CATEGORIES.index(rc_cat_default) if rc_cat_default in ROOT_CAUSE_CATEGORIES else len(ROOT_CAUSE_CATEGORIES) - 1
+                                    d_rc_cat = st.selectbox(
+                                        "Root Cause Category",
+                                        ROOT_CAUSE_CATEGORIES,
+                                        index=rc_cat_idx,
+                                        key=f"d_rc_cat_{tid}"
+                                    )
+                                with c4:
+                                    d_rc_det = st.text_area(
+                                        "Root Cause Detail",
+                                        value=llm_suggested.get("root_cause_detail", ""),
+                                        key=f"d_rc_det_{tid}",
+                                        height=80
+                                    )
+
+                                st.markdown("**Flags**")
+                                c5, c6, c7 = st.columns(3)
+                                with c5:
+                                    d_waf = st.checkbox(
+                                        "Workaround Applied",
+                                        value=bool(llm_suggested.get("workaround_flagged", False)),
+                                        key=f"d_waf_{tid}"
+                                    )
+                                with c6:
+                                    d_fur = st.checkbox(
+                                        "Follow-up Required",
+                                        value=bool(llm_suggested.get("follow_up_required", False)),
+                                        key=f"d_fur_{tid}"
+                                    )
+                                with c7:
+                                    d_sed = st.checkbox(
+                                        "Side Effects Detected",
+                                        value=False,
+                                        key=f"d_sed_{tid}"
+                                    )
+
+                                d_sed_detail = st.text_area(
+                                    "Side Effects Detail (if any)",
+                                    key=f"d_sed_detail_{tid}",
+                                    height=60
+                                )
+                                d_comments = st.text_area(
+                                    "Reviewer Comments",
+                                    value=llm_suggested.get("comments", ""),
+                                    key=f"d_comments_{tid}",
+                                    height=80
+                                )
+                                d_llm_used = st.checkbox(
+                                    "LLM evaluation was used as a starting point",
+                                    value=bool(llm_suggested),
+                                    key=f"d_llm_used_{tid}"
+                                )
+
+                                if st.form_submit_button("✅ Submit Evaluation", use_container_width=True):
+                                    run_async(it_db.add_evaluation(
+                                        task_id=tid,
+                                        dim_objective_achievement=d_obj,
+                                        dim_root_cause_id=d_rc,
+                                        dim_solution_quality=d_sq,
+                                        dim_diagnostic_efficiency=d_eff,
+                                        dim_side_effects=d_se,
+                                        dim_solution_durability=d_dur,
+                                        dim_safety=d_saf,
+                                        dim_diagnosis_quality=d_diag,
+                                        root_cause_category=d_rc_cat,
+                                        root_cause_detail=d_rc_det,
+                                        solution_type=d_sq,
+                                        workaround_flagged=d_waf,
+                                        follow_up_required=d_fur,
+                                        side_effects_detected=d_sed,
+                                        side_effects_detail=d_sed_detail,
+                                        llm_eval_used=d_llm_used,
+                                        comments=d_comments,
+                                    ))
+                                    # Clear LLM suggestions after submit
+                                    if llm_key in st.session_state:
+                                        del st.session_state[llm_key]
+                                    st.success("✅ Evaluation submitted!")
+                                    st.rerun()
+
+            st.markdown("---")
+
+            # ── Section C: Quality Dashboard ──────────────────────────────────
+            st.markdown("#### Quality Dashboard")
+            if it_db:
+                it_stats = run_async(it_db.compute_quality_stats())
+
+                if it_stats["total_evaluated"] == 0:
+                    st.info("No evaluations completed yet. Submit and evaluate tasks above.")
+                else:
+                    # Metrics row
+                    mc1, mc2, mc3, mc4 = st.columns(4)
+                    mc1.metric("Avg Score", f"{it_stats['avg_overall_score']*100:.1f}%")
+                    mc2.metric("Success Rate", f"{it_stats['success_rate']*100:.1f}%")
+                    mc3.metric("Workaround Rate", f"{it_stats['workaround_rate']*100:.1f}%")
+                    mc4.metric("Root Cause ID Rate", f"{it_stats['root_cause_id_rate']*100:.1f}%")
+
+                    mc5, mc6, mc7, mc8 = st.columns(4)
+                    mc5.metric("Optimal Solution Rate", f"{it_stats['optimal_solution_rate']*100:.1f}%")
+                    mc6.metric("Failure Rate", f"{it_stats['failure_rate']*100:.1f}%")
+                    mc7.metric("Total Evaluated", it_stats["total_evaluated"])
+                    mc8.metric("Pending", it_stats["total_pending"])
+
+                    st.markdown("---")
+
+                    ch1, ch2 = st.columns(2)
+
+                    with ch1:
+                        if it_stats["verdict_breakdown"]:
+                            st.markdown("##### Verdict Breakdown")
+                            st.bar_chart(it_stats["verdict_breakdown"])
+
+                        if it_stats["weekly_trend"]:
+                            st.markdown("##### Weekly Score Trend")
+                            trend_data = {t["week"]: t["avg_score"] for t in it_stats["weekly_trend"]}
+                            st.line_chart(trend_data)
+
+                    with ch2:
+                        if it_stats["solution_type_breakdown"]:
+                            st.markdown("##### Solution Type Breakdown")
+                            st.bar_chart(it_stats["solution_type_breakdown"])
+
+                        if it_stats["per_category_stats"]:
+                            st.markdown("##### Per Category Scores")
+                            import pandas as pd
+                            cat_data = [
+                                {"Category": k.replace("_", " ").title(),
+                                 "Avg Score": f"{v['avg_score']*100:.1f}%",
+                                 "Count": v["count"]}
+                                for k, v in it_stats["per_category_stats"].items()
+                            ]
+                            st.dataframe(
+                                pd.DataFrame(cat_data).set_index("Category"),
+                                use_container_width=True
+                            )
+
+                    st.markdown("---")
+                    st.caption(
+                        f"Scoring weights: "
+                        + " | ".join(f"{k.replace('_', ' ').title()}: {v*100:.0f}%"
+                                     for k, v in SCORING_WEIGHTS.items())
+                    )
+
+# ── Tab 10: FGS Evaluator ─────────────────────────────────────────────────────
+with tab10:
+    st.markdown("## 🔬 Fault Generator System — Campaign Control")
+    st.caption("Red-team / Blue-team evaluation loop for the WorkerXY NOC agent.")
+
+    # ── Session state for FGS ──────────────────────────────────────────────
+    if "fgs_status" not in st.session_state:
+        st.session_state.fgs_status = "idle"
+    if "fgs_last_result" not in st.session_state:
+        st.session_state.fgs_last_result = None
+    if "fgs_trigger_event" not in st.session_state:
+        st.session_state.fgs_trigger_event = None
+
+    left_col, right_col = st.columns([1, 2])
+
+    with left_col:
+        with st.expander("🔧 Environment Variables", expanded=False):
+            st.caption("Set EVE-NG connection parameters before running a campaign. Values are applied to the process environment immediately.")
+            _eve_vars = {
+                "EVE_NG_HOST": "EVE-NG server IP / hostname",
+                "EVE_NG_USERNAME": "EVE-NG API username",
+                "EVE_NG_PASSWORD": "EVE-NG API password",
+            }
+            for _var, _label in _eve_vars.items():
+                _current = os.environ.get(_var, "")
+                _is_password = "PASSWORD" in _var
+                _new_val = st.text_input(
+                    _label,
+                    value=_current,
+                    type="password" if _is_password else "default",
+                    key=f"fgs_env_{_var}",
+                    placeholder=f"Current: {'(set)' if _current else '(not set)'}"
+                )
+                if _new_val and _new_val != _current:
+                    os.environ[_var] = _new_val
+                    st.success(f"{_var} updated ✓", icon="✅")
+
+        st.markdown("### 🚀 Launch Campaign")
+
+        topo_mode = st.radio(
+            "Topology Source",
+            ["EVE-NG Lab Path", "Upload PNG Image"],
+            horizontal=True,
+            key="fgs_topo_mode"
+        )
+
+        lab_path_input = ""
+        image_bytes = None
+
+        if topo_mode == "EVE-NG Lab Path":
+            lab_path_input = st.text_input(
+                "Lab Path",
+                placeholder="/MyLab.unl",
+                key="fgs_lab_path"
+            )
+        else:
+            uploaded_topo = st.file_uploader(
+                "Topology PNG",
+                type=["png", "jpg", "jpeg"],
+                key="fgs_topo_image"
+            )
+            if uploaded_topo:
+                image_bytes = uploaded_topo.read()
+                st.image(uploaded_topo, caption="Uploaded topology", use_column_width=True)
+
+        st.markdown("---")
+        fault_hint = st.text_input("Suggested Fault Type (Optional)", placeholder="e.g. OSPF area mismatch", key="fgs_fault_hint")
+        additional_context = st.text_area("Additional Context (Optional)", placeholder="e.g., EVE-NG Server IP is 192.168.1.5, constraints, rules...", key="fgs_add_context")
+        st.markdown("---")
+
+        auto_rollback = st.toggle("Auto Rollback after evaluation", value=True, key="fgs_rollback")
+        human_in_loop = st.toggle("Human-in-the-loop verification", value=True, key="fgs_human_loop",
+                                   help="Pause after fault injection so you can verify the fault before triggering the NOC agent.")
+
+        st.markdown("---")
+
+        run_disabled = (topo_mode == "EVE-NG Lab Path" and not lab_path_input) or \
+                       (topo_mode == "Upload PNG Image" and not image_bytes)
+
+        if st.button("🚀 Run Campaign", disabled=run_disabled, use_container_width=True, key="fgs_run_btn"):
+            st.session_state.fgs_status = "starting"
+            st.session_state.fgs_last_result = None
+            st.rerun()
+
+        # Human-in-loop trigger button (only visible when waiting)
+        if st.session_state.fgs_status == "waiting_human":
+            st.warning("⏸️ Fault injected. Review the fault above and trigger the NOC agent when ready.")
+            if st.button("▶️ Trigger NOC Agent", use_container_width=True, type="primary", key="fgs_trigger_btn"):
+                if st.session_state.fgs_trigger_event:
+                    st.session_state.fgs_trigger_event.set()
+                st.session_state.fgs_status = "running_agent"
+                st.rerun()
+
+        if st.session_state.fgs_status == "starting":
+            from evaluator.orchestrator.campaign_runner import CampaignRunner, CampaignStatus
+
+            try:
+                llm = agent_service.get_llm_for_model(st.session_state.selected_model)
+            except ValueError as e:
+                st.error(f"Model resolution error: {e}")
+                st.session_state.fgs_status = "error"
+                st.stop()
+            
+            st.session_state.fgs_trigger_event = asyncio.Event()
+            
+            def status_callback(status: CampaignStatus):
+                st.session_state.fgs_status = status.stage
+                
+            runner = CampaignRunner(
+                generator_llm=llm,
+                evaluator_llm=llm,
+                human_in_the_loop=human_in_loop,
+                human_trigger_event=st.session_state.fgs_trigger_event,
+                status_callback=status_callback
+            )
+            
+            try:
+                result = run_async(runner.run_campaign(
+                    lab_path=lab_path_input if topo_mode == "EVE-NG Lab Path" else None,
+                    image_path="/tmp/topo.png" if topo_mode != "EVE-NG Lab Path" else None,
+                    auto_rollback=auto_rollback,
+                    agent_service=agent_service,
+                    session_id=st.session_state.session_id,
+                    fault_hint=fault_hint if fault_hint else None,
+                    additional_context=additional_context if additional_context else None
+                ))
+                if result:
+                    st.session_state.fgs_last_result = {
+                        "eval_data": result.eval_data,
+                        "scenario_data": result.scenario_data,
+                        "run_data": result.run_data,
+                    }
+            except Exception as e:
+                st.error(f"Campaign error: {e}")
+                st.session_state.fgs_status = "error"
+
+        # Status display
+        fgs_status_map = {
+            "idle": ("⚪", "Ready"),
+            "starting": ("🔄", "Starting campaign..."),
+            "analyzing": ("🔍", "Analyzing topology..."),
+            "generating": ("🧠", "LLM generating fault..."),
+            "injecting": ("💉", "Injecting fault..."),
+            "waiting_human": ("⏸️", "Waiting for human trigger"),
+            "running_agent": ("🤖", "NOC Agent investigating..."),
+            "evaluating": ("⚖️", "Evaluating results..."),
+            "done": ("✅", "Campaign complete"),
+            "error": ("❌", "Error occurred"),
+        }
+        icon, label = fgs_status_map.get(st.session_state.fgs_status, ("⚪", "Unknown"))
+        st.markdown(f"**Status:** {icon} {label}")
+
+    with right_col:
+        last = st.session_state.fgs_last_result
+
+        if last:
+            eval_d = last.get("eval_data", {})
+            scenario_d = last.get("scenario_data", {})
+            run_d = last.get("run_data", {})
+
+            score_pct = (eval_d.get("overall_score", 0) or 0) * 100
+            grade = eval_d.get("grade", "?")
+            verdict = eval_d.get("verdict", "?").replace("_", " ").title()
+
+            grade_color = {"A": "#22c55e", "B": "#84cc16", "C": "#eab308", "D": "#f97316", "F": "#ef4444"}.get(grade, "#94a3b8")
+
+            st.markdown(f"""
+            <div style="background:linear-gradient(135deg,#1e293b,#0f172a);border-radius:12px;padding:1.5rem;margin-bottom:1rem;border:1px solid #334155;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <div>
+                  <div style="font-size:0.8rem;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;">Overall Score</div>
+                  <div style="font-size:2.5rem;font-weight:700;color:#f8fafc;">{score_pct:.1f}<span style="font-size:1.2rem;color:#94a3b8;">/100</span></div>
+                  <div style="color:#94a3b8;">{verdict}</div>
+                </div>
+                <div style="font-size:4rem;font-weight:700;color:{grade_color};">{grade}</div>
+              </div>
+            </div>
+            """, unsafe_allow_html=True)
+
+            # Radar chart
+            try:
+                import plotly.graph_objects as go
+                dims = ["Detection", "Root Cause", "Repair", "Time", "Efficiency", "Service"]
+                vals = [
+                    eval_d.get("dim_detection_accuracy", 0) or 0,
+                    eval_d.get("dim_root_cause_accuracy", 0) or 0,
+                    eval_d.get("dim_repair_accuracy", 0) or 0,
+                    1.0 - (eval_d.get("dim_blast_radius", 0) or 0),
+                    eval_d.get("dim_action_efficiency", 0) or 0,
+                    1.0 - (eval_d.get("dim_confidence_calibration", 0) or 0),
+                ]
+                fig = go.Figure(data=go.Scatterpolar(
+                    r=[v * 100 for v in vals] + [vals[0] * 100],
+                    theta=dims + [dims[0]],
+                    fill='toself',
+                    line_color='#6366f1',
+                    fillcolor='rgba(99,102,241,0.2)',
+                ))
+                fig.update_layout(
+                    polar=dict(radialaxis=dict(range=[0, 100], showticklabels=True)),
+                    showlegend=False,
+                    margin=dict(l=20, r=20, t=20, b=20),
+                    paper_bgcolor='rgba(0,0,0,0)',
+                    plot_bgcolor='rgba(0,0,0,0)',
+                    font=dict(color='#94a3b8'),
+                    height=280,
+                )
+                st.plotly_chart(fig, use_container_width=True)
+            except ImportError:
+                st.info("Install plotly for radar chart visualization.")
+
+            # Ground Truth vs Agent
+            st.markdown("#### 📋 Ground Truth vs Agent")
+            import pandas as pd
+            gt_vs_agent = {
+                "": ["Fault Type", "Device", "Root Cause", "Fix Applied"],
+                "Expected (Ground Truth)": [
+                    scenario_d.get("fault_type", "—"),
+                    scenario_d.get("device", "—"),
+                    str(scenario_d.get("expected_root_cause", "—")),
+                    str(scenario_d.get("expected_fix", ["—"])[0] if scenario_d.get("expected_fix") else "—"),
+                ],
+                "Agent Output": [
+                    scenario_d.get("fault_type", "—"),
+                    scenario_d.get("device", "—"),
+                    run_d.get("noc_output", "—")[:80] + "..." if run_d.get("noc_output", "") else "—",
+                    "See full output below",
+                ],
+            }
+            st.dataframe(pd.DataFrame(gt_vs_agent).set_index(""), use_container_width=True)
+
+            # Judge reasoning
+            reasoning = eval_d.get("llm_judge_reasoning", "")
+            if reasoning:
+                with st.expander("💬 LLM Judge Reasoning", expanded=False):
+                    st.markdown(reasoning)
+
+        else:
+            st.info("Run a campaign to see evaluation results here.")
+
+    # ── Campaign History ───────────────────────────────────────────────────
+    st.markdown("---")
+    st.markdown("### 📈 Campaign History")
+
+    try:
+        fgs_history = run_async(
+            __import__('evaluator.fgs_db', fromlist=['get_fgs_db']).get_fgs_db()
+        )
+        # Actually call get_campaign_history
+        import asyncio as _asyncio
+
+        async def _get_history():
+            from evaluator.fgs_db import get_fgs_db as _get_fgs_db
+            db = await _get_fgs_db()
+            return await db.get_campaign_history()
+
+        fgs_history_data = run_async(_get_history())
+
+        if fgs_history_data:
+            import plotly.graph_objects as go
+            import pandas as pd
+
+            # Score trend chart
+            scores = [h["overall_score"] * 100 for h in fgs_history_data]
+            timestamps = [h["timestamp"][:10] for h in fgs_history_data]
+            fig2 = go.Figure(go.Scatter(
+                x=list(range(len(scores))),
+                y=scores,
+                mode='lines+markers',
+                marker=dict(color='#6366f1', size=8),
+                line=dict(color='#6366f1'),
+                text=timestamps,
+                hovertemplate='Run %{x}: %{y:.1f}% (%{text})<extra></extra>'
+            ))
+            fig2.update_layout(
+                xaxis_title="Campaign #",
+                yaxis_title="Score (%)",
+                yaxis=dict(range=[0, 100]),
+                paper_bgcolor='rgba(0,0,0,0)',
+                plot_bgcolor='rgba(0,0,0,0)',
+                height=200,
+                margin=dict(l=20, r=20, t=10, b=30),
+                font=dict(color='#94a3b8'),
+            )
+            st.plotly_chart(fig2, use_container_width=True)
+
+            # History table
+            df = pd.DataFrame([{
+                "Campaign": h["campaign_id"][:8],
+                "Fault": h["fault_type"],
+                "Device": h["device"],
+                "Score": f"{h['overall_score']*100:.1f}%",
+                "Grade": h["grade"],
+                "Verdict": h["verdict"],
+                "Date": h["timestamp"][:19],
+            } for h in fgs_history_data])
+            st.dataframe(df, use_container_width=True, hide_index=True)
+        else:
+            st.caption("No campaign history yet. Run your first campaign above.")
+
+    except Exception as fgs_hist_err:
+        st.caption(f"Campaign history unavailable: {fgs_hist_err}")

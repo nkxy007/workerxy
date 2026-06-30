@@ -632,6 +632,28 @@ class AgentService:
         """
         return list(AVAILABLE_MODELS.keys())
 
+    def get_llm_for_model(self, model_key: str):
+        """
+        Resolve a UI model key (e.g. 'gpt-5.1-medium') to its pre-configured
+        LangChain LLM object from AVAILABLE_MODELS.
+
+        Args:
+            model_key: The UI key for the model.
+
+        Returns:
+            The configured LLM object.
+
+        Raises:
+            ValueError: If the model key is not recognized.
+        """
+        llm = AVAILABLE_MODELS.get(model_key)
+        if llm is None:
+            raise ValueError(
+                f"Unknown model key: '{model_key}'. "
+                f"Valid keys: {list(AVAILABLE_MODELS.keys())}"
+            )
+        return llm
+
     def get_default_models(self) -> Dict[str, str]:
         """
         Get default model configuration.
