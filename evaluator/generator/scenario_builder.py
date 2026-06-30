@@ -19,9 +19,11 @@ class FaultScenario:
     expected_root_cause: Dict[str, str]
     expected_fix: List[str]
     ground_truth_yaml: str
-    injection_commands: List[str]
-    rollback_commands: List[str]
+    injection_intent: str
+    rollback_intent: str
     noc_task_prompt: str
+    injection_commands: Optional[List[str]] = None
+    rollback_commands: Optional[List[str]] = None
     campaign_id: Optional[str] = None
     lab_path: Optional[str] = None
     fault_library_id: Optional[str] = None
@@ -42,6 +44,8 @@ class FaultScenario:
             "expected_root_cause": self.expected_root_cause,
             "expected_fix": self.expected_fix,
             "ground_truth_yaml": self.ground_truth_yaml,
+            "injection_intent": self.injection_intent,
+            "rollback_intent": self.rollback_intent,
             "injection_commands": self.injection_commands,
             "rollback_commands": self.rollback_commands,
             "noc_task_prompt": self.noc_task_prompt,

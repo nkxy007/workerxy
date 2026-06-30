@@ -125,7 +125,7 @@ class FGS_DB:
         
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("""
-                INSERT INTO fgs_scenarios (
+                INSERT OR REPLACE INTO fgs_scenarios (
                     scenario_id, campaign_id, lab_path, fault_id, device, fault_type,
                     severity, difficulty, fault_library_id, expected_symptom, expected_root_cause,
                     expected_fix, ground_truth, before_state, injected_at, created_at

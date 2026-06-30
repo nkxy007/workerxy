@@ -15,7 +15,7 @@ from evaluator.topology.analyzer import TopologyAnalyzer
 from evaluator.generator.generator_agent import FaultGeneratorAgent
 from evaluator.generator.fault_library_db import FaultLibraryDB
 from evaluator.generator.scenario_builder import FaultScenario
-from evaluator.injector.injector_engine import InjectorEngine
+from evaluator.injector.injector_agent import FaultInjectorAgent
 from evaluator.evaluator.evaluator_agent import EvaluatorAgent
 from evaluator.fgs_db import get_fgs_db
 
@@ -62,7 +62,7 @@ class CampaignRunner:
         self.fault_library = FaultLibraryDB()
         self.topology_analyzer = TopologyAnalyzer(llm=generator_llm)
         self.fault_generator = FaultGeneratorAgent(generator_llm, self.fault_library)
-        self.injector = InjectorEngine()
+        # Injector Agent will be instantiated dynamically in run_campaign using agent_service
         self.evaluator = EvaluatorAgent(evaluator_llm)
         self.human_in_the_loop = human_in_the_loop
         # An asyncio.Event that the UI sets when the user clicks "Trigger NOC Agent"
@@ -100,31 +100,42 @@ class CampaignRunner:
 
             # ── Stage 2: Fault Generation ────────────────────────────────
             status.stage = "generating"
-            status.message = "LLM generating fault scenario..."
+            status.message = "LLM generating fault intent..."
             self._update_status(status)
 
-            scenario: FaultScenario = await self.fault_generator.generate(graph, campaign_id, fault_hint, additional_context)
+            scenario: FaultScenario = await self.fault_generator.generate(
+                graph, 
+                campaign_id, 
+                fault_hint, 
+                additional_context
+            )
             scenario.lab_path = lab_path or image_path
 
-            # ── Stage 3: Save scenario ───────────────────────────────────
+            # ── Stage 3: Save initial scenario intent ────────────────────
             fgs_db = await get_fgs_db()
             scenario_id = await fgs_db.save_scenario(scenario.to_dict())
             status.scenario_id = scenario_id
-            status.message = f"Fault scenario generated: {scenario.fault_type} on {scenario.device}"
+            status.message = f"Fault intent generated: {scenario.fault_type} on {scenario.device}"
             self._update_status(status)
 
-            # ── Stage 4: Fault Injection ──────────────────────────────────
+            # ── Stage 4: Fault Injection Agent ───────────────────────────
             status.stage = "injecting"
-            status.message = f"Injecting fault on {scenario.device}..."
+            status.message = f"Agent injecting fault on {scenario.device}..."
             self._update_status(status)
 
-            injection_result = await self.injector.inject(scenario)
+            fault_injector_agent = FaultInjectorAgent(agent_service)
+            success, transcript, commands_used = await fault_injector_agent.execute(scenario)
 
-            if not injection_result.success:
+            if not success:
                 status.stage = "error"
-                status.error = f"Injection failed: {injection_result.transcript}"
+                status.error = f"Injection failed: {transcript}"
                 self._update_status(status)
                 raise RuntimeError(status.error)
+                
+            scenario.injection_commands = commands_used
+            
+            # Update scenario in DB with the exact commands used
+            await fgs_db.save_scenario(scenario.to_dict())
 
             # (before_state is stored via save_scenario's ground_truth; the injector captures it)
             status.message = "Fault injected successfully. Waiting for NOC agent..."

@@ -1023,7 +1023,8 @@ async def _telnet_exchange(
     log.info("telnetlib3 connected to %s:%d", host, port)
 
     try:
-        # Drain initial banner / login prompt
+        # Wake up the console and drain initial banner / login prompt
+        writer.write("\r\n")
         banner = await read_until_prompt(reader, connect_timeout)
         transcript.append(f"[connected]\n{banner}")
         log.debug("Banner: %r", banner)
@@ -1054,7 +1055,7 @@ async def eveng_send_commands(
     lab_path: str,
     node_name: str,
     commands: list[str],
-    prompt_pattern: str = r"[>#\$%]",
+    prompt_pattern: str = r"[>#\$%](?:\x1b\[[0-9;]*[a-zA-Z])*\s*$",
     connect_timeout: float = 15.0,
     command_timeout: float = 10.0,
 ) -> str:
@@ -1156,7 +1157,7 @@ async def eveng_push_initial_config(
         commands.extend(config_lines)
         commands.append("end")
         commands.append("write memory")
-        prompt = r"[>#]"
+        prompt = r"[>#](?:\x1b\[[0-9;]*[a-zA-Z])*\s*$"
 
     elif dtype == "juniper":
         commands = []
@@ -1164,11 +1165,11 @@ async def eveng_push_initial_config(
         commands.append("configure")
         commands.extend(config_lines)
         commands.append("commit and-quit")
-        prompt = r"[>%#]"
+        prompt = r"[>%#](?:\x1b\[[0-9;]*[a-zA-Z])*\s*$"
 
     else:  # generic
         commands = list(config_lines)
-        prompt = r"[>#\$%]"
+        prompt = r"[>#\$%](?:\x1b\[[0-9;]*[a-zA-Z])*\s*$"
 
     log.info(
         "Pushing %d config lines to %s (%s) at %s:%d",

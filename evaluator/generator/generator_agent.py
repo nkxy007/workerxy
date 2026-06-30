@@ -29,8 +29,8 @@ Be creative but realistic. You must return your scenario exactly as a JSON objec
   "expected_symptoms": ["string"],
   "expected_root_cause": {"category": "string", "detail": "string"},
   "expected_fix": ["string"],
-  "injection_commands": ["string (CLI commands to break the device)"],
-  "rollback_commands": ["string (CLI commands to fix the device)"],
+  "injection_intent": "string (high-level description or suggested CLI commands to break the device)",
+  "rollback_intent": "string (high-level description or suggested CLI commands to fix the device)",
   "noc_task_prompt": "string (what to tell the NOC agent, describing only symptoms)"
 }
 """
@@ -102,8 +102,8 @@ class FaultGeneratorAgent:
             "expected_symptoms": scenario_data["expected_symptoms"],
             "expected_root_cause": scenario_data["expected_root_cause"],
             "expected_fix": scenario_data["expected_fix"],
-            "inject_commands_template": "\n".join(scenario_data["injection_commands"]),
-            "rollback_commands_template": "\n".join(scenario_data["rollback_commands"]),
+            "inject_commands_template": scenario_data.get("injection_intent", ""),
+            "rollback_commands_template": scenario_data.get("rollback_intent", ""),
             "difficulty_hint": str(scenario_data["difficulty"]),
             "source": "llm"
         }
@@ -126,8 +126,8 @@ class FaultGeneratorAgent:
             expected_root_cause=scenario_data["expected_root_cause"],
             expected_fix=scenario_data["expected_fix"],
             ground_truth_yaml=ground_truth_yaml,
-            injection_commands=scenario_data["injection_commands"],
-            rollback_commands=scenario_data["rollback_commands"],
+            injection_intent=scenario_data.get("injection_intent", ""),
+            rollback_intent=scenario_data.get("rollback_intent", ""),
             noc_task_prompt=scenario_data["noc_task_prompt"],
             campaign_id=campaign_id,
             lab_path=graph.lab_path,

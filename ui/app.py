@@ -2069,6 +2069,10 @@ with tab10:
         st.session_state.fgs_last_result = None
     if "fgs_trigger_event" not in st.session_state:
         st.session_state.fgs_trigger_event = None
+    if "fgs_runner_thread" not in st.session_state:
+        st.session_state.fgs_runner_thread = None
+    if "fgs_error" not in st.session_state:
+        st.session_state.fgs_error = None
 
     left_col, right_col = st.columns([1, 2])
 
@@ -2152,6 +2156,7 @@ with tab10:
 
         if st.session_state.fgs_status == "starting":
             from evaluator.orchestrator.campaign_runner import CampaignRunner, CampaignStatus
+            import threading
 
             try:
                 llm = agent_service.get_llm_for_model(st.session_state.selected_model)
@@ -2161,6 +2166,7 @@ with tab10:
                 st.stop()
             
             st.session_state.fgs_trigger_event = asyncio.Event()
+            st.session_state.fgs_error = None
             
             def status_callback(status: CampaignStatus):
                 st.session_state.fgs_status = status.stage
@@ -2172,28 +2178,36 @@ with tab10:
                 human_trigger_event=st.session_state.fgs_trigger_event,
                 status_callback=status_callback
             )
-            
-            try:
-                result = run_async(runner.run_campaign(
-                    lab_path=lab_path_input if topo_mode == "EVE-NG Lab Path" else None,
-                    image_path="/tmp/topo.png" if topo_mode != "EVE-NG Lab Path" else None,
-                    auto_rollback=auto_rollback,
-                    agent_service=agent_service,
-                    session_id=st.session_state.session_id,
-                    fault_hint=fault_hint if fault_hint else None,
-                    additional_context=additional_context if additional_context else None
-                ))
-                if result:
-                    st.session_state.fgs_last_result = {
-                        "eval_data": result.eval_data,
-                        "scenario_data": result.scenario_data,
-                        "run_data": result.run_data,
-                    }
-            except Exception as e:
-                st.error(f"Campaign error: {e}")
-                st.session_state.fgs_status = "error"
 
-        # Status display
+            def _run_campaign_thread():
+                try:
+                    result = run_async(runner.run_campaign(
+                        lab_path=lab_path_input if topo_mode == "EVE-NG Lab Path" else None,
+                        image_path="/tmp/topo.png" if topo_mode != "EVE-NG Lab Path" else None,
+                        auto_rollback=auto_rollback,
+                        agent_service=agent_service,
+                        session_id=st.session_state.session_id,
+                        fault_hint=fault_hint if fault_hint else None,
+                        additional_context=additional_context if additional_context else None
+                    ))
+                    if result:
+                        st.session_state.fgs_last_result = {
+                            "eval_data": result.eval_data,
+                            "scenario_data": result.scenario_data,
+                            "run_data": result.run_data,
+                        }
+                    st.session_state.fgs_status = "done"
+                except Exception as e:
+                    st.session_state.fgs_error = str(e)
+                    st.session_state.fgs_status = "error"
+                finally:
+                    st.session_state.fgs_runner_thread = None
+
+            t = threading.Thread(target=_run_campaign_thread, daemon=True)
+            st.session_state.fgs_runner_thread = t
+            t.start()
+            st.rerun()
+
         fgs_status_map = {
             "idle": ("⚪", "Ready"),
             "starting": ("🔄", "Starting campaign..."),
@@ -2206,6 +2220,21 @@ with tab10:
             "done": ("✅", "Campaign complete"),
             "error": ("❌", "Error occurred"),
         }
+
+        # Auto-poll while campaign is running in background
+        _active_stages = {"analyzing", "generating", "injecting", "waiting_human", "running_agent", "evaluating"}
+        if st.session_state.fgs_status in _active_stages:
+            if st.session_state.fgs_status not in {"waiting_human"}:
+                with st.spinner(fgs_status_map.get(st.session_state.fgs_status, ("🔄", "Running..."))[1]):
+                    time.sleep(2)
+            else:
+                time.sleep(1)
+            st.rerun()
+
+        if st.session_state.fgs_status == "error" and st.session_state.fgs_error:
+            st.error(f"Campaign error: {st.session_state.fgs_error}")
+
+        # Status display
         icon, label = fgs_status_map.get(st.session_state.fgs_status, ("⚪", "Unknown"))
         st.markdown(f"**Status:** {icon} {label}")
 
