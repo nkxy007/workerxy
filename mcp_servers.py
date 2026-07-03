@@ -233,7 +233,7 @@ async def net_get_devices_management_ip(site_name: str, device_type: str, intent
     return result
 
 @mcp.tool()
-async def net_find_network_interfaces(device_management_ip: str, intention: str) -> str:
+async def legacy_net_find_network_interfaces(device_management_ip: str, intention: str) -> str:
     """connect to the device management IP and Find network interfaces
     args:
         device_management_ip (str): management IP of the device
@@ -275,7 +275,7 @@ async def net_find_network_interfaces(device_management_ip: str, intention: str)
 #    return f"Pinged {target_ip} {count} times failed."
 
 @mcp.tool()
-async def net_get_network_device_arp_table(device_management_ip: str, intention: str) -> List[str]:
+async def legacy_net_get_network_device_arp_table(device_management_ip: str, intention: str) -> List[str]:
     """Get ARP table from a Cisco device
     args:
         device_management_ip (str): management IP of the device
@@ -298,7 +298,7 @@ async def net_get_network_device_arp_table(device_management_ip: str, intention:
         return result
 
 @mcp.tool()
-async def net_get_switch_mac_address_table(device_management_ip: str, intention: str) -> List[str]:
+async def legacy_net_get_switch_mac_address_table(device_management_ip: str, intention: str) -> List[str]:
     """Get MAC address table from a cisco device
     args:
         device_management_ip (str): management IP of the device
@@ -321,7 +321,7 @@ async def net_get_switch_mac_address_table(device_management_ip: str, intention:
         return result
 
 @mcp.tool()
-async def net_get_l2_forwarding_information(device_management_ip: str, intention: str) -> str:
+async def legacy_net_get_l2_forwarding_information(device_management_ip: str, intention: str) -> str:
     """Get trunking status and spanning tree information from the Cisco switch
     args:
         device_management_ip (str): management IP of the switch
@@ -347,7 +347,7 @@ async def net_get_l2_forwarding_information(device_management_ip: str, intention
     
 
 @mcp.tool()
-async def net_get_nat_table(router_management_ip: str, intention: str) -> List[str]:
+async def legacy_net_get_nat_table(router_management_ip: str, intention: str) -> List[str]:
     """Get NAT table from a Cisco router
     args:
         router_management_ip (str): management IP of the router
@@ -370,7 +370,7 @@ async def net_get_nat_table(router_management_ip: str, intention: str) -> List[s
         return result
 
 @mcp.tool()
-async def net_get_routing_table(router_management_ip: str, intention: str) -> str:
+async def legacy_net_get_routing_table(router_management_ip: str, intention: str) -> str:
     """Get routing table from a Cisco router
     args:
         router_management_ip (str): management IP of the router
@@ -394,7 +394,7 @@ async def net_get_routing_table(router_management_ip: str, intention: str) -> st
 
 @mcp.tool()
 async def net_capture_network_traffic(device_management_ip: str, interface: str, duration_seconds: int, intention: str) -> str:
-    """Capture network traffic on a given interface for a specified duration
+    """Capture cisco network traffic on a given interface using cisco Embedded Packet Capture for a specified duration
     args:
         device_management_ip (str): management IP of the device
         interface (str): interface to capture traffic on
