@@ -27,8 +27,18 @@ from urllib.parse import urlparse
 from pathlib import Path
 import xml.etree.ElementTree as ET
 import csv
-from datetime import datetime
+from datetime import datetime, timezone
 from tools_helpers.retriever_archiver import ArchiverRetriever
+from tools_helpers.episodic_memory_store import (
+    EpisodicMemoryStore,
+    EpisodeTrigger,
+    EpisodeEntity,
+    EpisodeStep,
+    EpisodeOutcome,
+    TriggerSource,
+    ActionType,
+    OutcomeStatus,
+)
 from utils.credentials_helper import get_helper
 from utils.atlassian.jira_helper import JiraClient, _load_client
 import argparse
@@ -88,6 +98,14 @@ try:
 except Exception as e:
     logger.warning(f"Failed to initialize Jira Client: {e}. Jira tools will not be available.")
     jira_client = None
+
+# Initialize Episodic Memory Store
+try:
+    episodic_store = EpisodicMemoryStore()
+    logger.info("Episodic Memory Store initialized successfully")
+except Exception as e:
+    logger.error(f"Failed to initialize Episodic Memory Store: {e}")
+    episodic_store = None
 
 
 def log_tool_call_to_csv(tool_name: str, intention: str, **kwargs):
@@ -2396,6 +2414,442 @@ async def rest_api_inspect_env(base_url: str, intention: str) -> str:
         result = json.dumps({"error": str(e)})
         logger.debug(f"Tool rest_api_inspect_env output: {result}")
         return result
+
+
+# =============================================================================
+# EPISODIC MEMORY TOOLS
+# Schema reference: archtecture/episodic_memory.md
+#
+# Write contract:
+#   Executor node  : memory_episode_open → memory_episode_add_step(s) → memory_episode_close
+#   Compressor node: memory_episode_add_lessons  (also triggers ChromaDB embedding)
+#
+# Read path:
+#   memory_episode_get / memory_episodes_search / memory_episodes_semantic_search
+# =============================================================================
+
+@mcp.tool()
+async def memory_episode_open(
+    trigger_source: str,
+    trigger_description: str,
+    agent_id: str,
+    intention: str,
+    trigger_raw_input: Optional[str] = None,
+    entities: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """
+    [Executor node] Open a new episodic memory episode at the start of a task.
+
+    Call this at the very beginning of any investigation or task. Returns an
+    episode_id string (e.g. 'ep_<uuid4>') that you must pass to every subsequent
+    memory_episode_* tool during this task.
+
+    args:
+        trigger_source (str): What initiated this episode.
+            One of: human | alert | scheduled | self | another_agent
+        trigger_description (str): Human-readable summary of what triggered the episode.
+        agent_id (str): Identifier for the agent instance writing this episode.
+        intention (str): LLM intention / reason for calling this tool.
+        trigger_raw_input (str, optional): Verbatim input that started the episode
+            (e.g. the user's message or alert payload).
+        entities (list of dicts, optional): Network entities involved.
+            Each dict may contain: name (required), ip, site, role, vendor, platform.
+            Example: [{"name": "core-sw-01", "ip": "10.0.0.1", "site": "SYD-DC1"}]
+    returns:
+        str: episode_id to use in subsequent calls, or error message.
+    """
+    logger.debug(f"Executing tool: memory_episode_open — agent={agent_id}, source={trigger_source}")
+    logger.info(f"Intention: {intention}")
+    log_tool_call_to_csv(
+        memory_episode_open.__name__, intention,
+        trigger_source=trigger_source, agent_id=agent_id,
+    )
+    if episodic_store is None:
+        return "Error: Episodic Memory Store is not available."
+    try:
+        trigger = EpisodeTrigger(
+            source=TriggerSource(trigger_source),
+            description=trigger_description,
+            raw_input=trigger_raw_input,
+        )
+        entity_objs: List[EpisodeEntity] = []
+        for e in (entities or []):
+            entity_objs.append(EpisodeEntity(**e))
+
+        episode_id = episodic_store.open_episode(
+            trigger=trigger,
+            entities=entity_objs,
+            agent_id=agent_id,
+        )
+        entity_labels = ", ".join(
+            e.get("name", "?") + (f" ({e.get('site')})" if e.get("site") else "")
+            for e in (entities or [])
+        ) or "(none)"
+        logger.info(
+            f"[EPISODIC MEMORY SAVED] Episode opened {episode_id} "
+            f"| source={trigger_source} | agent={agent_id} "
+            f"| entities=[{entity_labels}]"
+        )
+        return episode_id
+    except Exception as exc:
+        logger.error(f"memory_episode_open error: {exc}\n{traceback.format_exc()}")
+        return f"Error opening episode: {exc}"
+
+
+@mcp.tool()
+async def memory_episode_add_step(
+    episode_id: str,
+    action: str,
+    tool_used: str,
+    input_sent: str,
+    output_received: str,
+    observation: str,
+    intention: str,
+    timestamp: Optional[str] = None,
+) -> str:
+    """
+    [Executor node] Append one action step to an in-progress episode.
+
+    Call this after each tool invocation during the episode so the agent's
+    actions are recorded in order.
+
+    args:
+        episode_id (str): Episode ID returned by memory_episode_open.
+        action (str): Type of action taken.
+            One of: ran_command | api_call | human_escalation | ticket_update
+                    | config_change | lookup | decision
+        tool_used (str): Tool or channel used (e.g. ssh_exec, discord_notify, jira_api).
+        input_sent (str): What the agent sent / executed.
+        output_received (str): Raw response received (store a meaningful snippet).
+        observation (str): Agent's interpretation — what it concluded from this step.
+        intention (str): LLM intention / reason for calling this tool.
+        timestamp (str, optional): ISO 8601 timestamp. Defaults to now (UTC).
+    returns:
+        str: Confirmation with new step count, or error message.
+    """
+    logger.debug(f"Executing tool: memory_episode_add_step — episode={episode_id}, action={action}")
+    logger.info(f"Intention: {intention}")
+    log_tool_call_to_csv(
+        memory_episode_add_step.__name__, intention,
+        episode_id=episode_id, action=action,
+    )
+    if episodic_store is None:
+        return "Error: Episodic Memory Store is not available."
+    try:
+        raw = episodic_store.get_episode(episode_id)
+        seq = len(raw.get("steps", [])) + 1
+        step = EpisodeStep(
+            seq=seq,
+            ts=timestamp or datetime.now(timezone.utc).isoformat(),
+            action=ActionType(action),
+            tool=tool_used,
+            input=input_sent,
+            output=output_received,
+            observation=observation,
+        )
+        count = episodic_store.add_step(episode_id, step)
+        result = f"Step {seq} added to episode {episode_id}. Total steps: {count}."
+        logger.info(
+            f"[EPISODIC MEMORY SAVED] Step {seq} recorded {episode_id} "
+            f"| action={action} | tool={tool_used}"
+        )
+        return result
+    except Exception as exc:
+        logger.error(f"memory_episode_add_step error: {exc}\n{traceback.format_exc()}")
+        return f"Error adding step: {exc}"
+
+
+@mcp.tool()
+async def memory_episode_close(
+    episode_id: str,
+    outcome_status: str,
+    outcome_summary: str,
+    intention: str,
+    root_cause: Optional[str] = None,
+    resolution: Optional[str] = None,
+    ticket_ref: Optional[str] = None,
+    human_in_loop: bool = False,
+    confidence: float = 0.5,
+    tags: Optional[List[str]] = None,
+) -> str:
+    """
+    [Executor node] Finalise and close an episode once the task is complete.
+
+    Sets ended_at, duration_s, outcome, confidence, tags, and human_in_loop.
+    After closing, call memory_episode_add_lessons to write compressor takeaways.
+
+    args:
+        episode_id (str): Episode ID to close.
+        outcome_status (str): Final status.
+            One of: resolved | escalated | failed | deferred | in_progress
+        outcome_summary (str): Human-readable paragraph summarising what happened.
+        intention (str): LLM intention / reason for calling this tool.
+        root_cause (str, optional): Why the issue occurred.
+        resolution (str, optional): What was done to fix or close the episode.
+        ticket_ref (str, optional): ITSM ticket reference (INC/CHG/TASK prefix).
+        human_in_loop (bool): Whether a human was consulted during this episode.
+        confidence (float): Agent's self-assessed confidence 0.0–1.0 (default 0.5).
+        tags (list of str, optional): Free-text labels for fuzzy / semantic retrieval.
+    returns:
+        str: JSON summary of the closed episode, or error message.
+    """
+    logger.debug(f"Executing tool: memory_episode_close — episode={episode_id}, status={outcome_status}")
+    logger.info(f"Intention: {intention}")
+    log_tool_call_to_csv(
+        memory_episode_close.__name__, intention,
+        episode_id=episode_id, outcome_status=outcome_status,
+    )
+    if episodic_store is None:
+        return "Error: Episodic Memory Store is not available."
+    try:
+        outcome = EpisodeOutcome(
+            status=OutcomeStatus(outcome_status),
+            summary=outcome_summary,
+            root_cause=root_cause,
+            resolution=resolution,
+            ticket_ref=ticket_ref,
+        )
+        closed = episodic_store.close_episode(
+            episode_id=episode_id,
+            outcome=outcome,
+            human_in_loop=human_in_loop,
+            confidence=confidence,
+            tags=tags or [],
+        )
+        summary = {
+            "_id": closed["_id"],
+            "started_at": closed["started_at"],
+            "ended_at": closed["ended_at"],
+            "duration_s": closed["duration_s"],
+            "outcome_status": closed["outcome"]["status"],
+            "steps_count": len(closed.get("steps", [])),
+            "tags": closed.get("tags", []),
+        }
+        result = json.dumps(summary, indent=2)
+        tag_str = ", ".join(tags or []) or "(none)"
+        logger.info(
+            f"[EPISODIC MEMORY SAVED] Episode closed {episode_id} "
+            f"| status={outcome_status} | duration={closed['duration_s']}s "
+            f"| tags=[{tag_str}]"
+        )
+        return result
+    except Exception as exc:
+        logger.error(f"memory_episode_close error: {exc}\n{traceback.format_exc()}")
+        return f"Error closing episode: {exc}"
+
+
+@mcp.tool()
+async def memory_episode_add_lessons(
+    episode_id: str,
+    lessons: List[str],
+    intention: str,
+) -> str:
+    """
+    [Compressor node] Write distilled lessons to a closed episode and embed them
+    into the ChromaDB semantic index for cross-episode recall.
+
+    Lessons are plain-English statements the agent should remember about this
+    entity or situation. They are the primary input to semantic memory retrieval.
+    Call this after memory_episode_close.
+
+    args:
+        episode_id (str): Episode ID to annotate.
+        lessons (list of str): Each entry is a single self-contained takeaway.
+            Example: ["core-sw-01 BGP peer 10.1.1.2 is ISP-facing — check maintenance calendar"]
+        intention (str): LLM intention / reason for calling this tool.
+    returns:
+        str: Confirmation with lesson count, or error message.
+    """
+    logger.debug(f"Executing tool: memory_episode_add_lessons — episode={episode_id}, lessons={len(lessons)}")
+    logger.info(f"Intention: {intention}")
+    log_tool_call_to_csv(
+        memory_episode_add_lessons.__name__, intention,
+        episode_id=episode_id, lesson_count=len(lessons),
+    )
+    if episodic_store is None:
+        return "Error: Episodic Memory Store is not available."
+    try:
+        episodic_store.add_lessons(episode_id, lessons)
+        preview = f'"{lessons[0][:80]}..."' if lessons else "(none)"
+        result = f"{len(lessons)} lesson(s) saved and indexed for episode {episode_id}."
+        logger.info(
+            f"[EPISODIC MEMORY SAVED] {len(lessons)} lesson(s) written {episode_id} "
+            f"| preview: {preview}"
+        )
+        return result
+    except Exception as exc:
+        logger.error(f"memory_episode_add_lessons error: {exc}\n{traceback.format_exc()}")
+        return f"Error adding lessons: {exc}"
+
+
+@mcp.tool()
+async def memory_episode_get(
+    episode_id: str,
+    intention: str,
+) -> str:
+    """
+    Fetch the full detail of a single episode by its ID, including all steps.
+
+    Use this when you need to review the complete action log of a past episode
+    (e.g. to avoid repeating the same investigation steps).
+
+    args:
+        episode_id (str): Episode ID to retrieve (e.g. 'ep_<uuid4>').
+        intention (str): LLM intention / reason for calling this tool.
+    returns:
+        str: Full episode JSON, or error message.
+    """
+    logger.debug(f"Executing tool: memory_episode_get — episode={episode_id}")
+    logger.info(f"Intention: {intention}")
+    log_tool_call_to_csv(memory_episode_get.__name__, intention, episode_id=episode_id)
+    if episodic_store is None:
+        return "Error: Episodic Memory Store is not available."
+    try:
+        episode = episodic_store.get_episode(episode_id)
+        result = json.dumps(episode, indent=2)
+        outcome_status = (episode.get("outcome") or {}).get("status", "open")
+        steps_count = len(episode.get("steps", []))
+        logger.info(
+            f"[EPISODIC MEMORY FOUND] Episode retrieved {episode_id} "
+            f"| outcome={outcome_status} | steps={steps_count}"
+        )
+        return result
+    except FileNotFoundError:
+        return f"Episode not found: {episode_id}"
+    except Exception as exc:
+        logger.error(f"memory_episode_get error: {exc}\n{traceback.format_exc()}")
+        return f"Error retrieving episode: {exc}"
+
+
+@mcp.tool()
+async def memory_episodes_search(
+    intention: str,
+    device_name: Optional[str] = None,
+    device_ip: Optional[str] = None,
+    site: Optional[str] = None,
+    outcome_status: Optional[str] = None,
+    tag: Optional[str] = None,
+    agent_id: Optional[str] = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> str:
+    """
+    Search and filter past episodes from the episodic memory store.
+
+    Returns lightweight summaries (trigger, entities, outcome, tags — no full steps)
+    sorted newest-first. At least one filter should be provided for meaningful results,
+    but all filters are optional.
+
+    args:
+        intention (str): LLM intention / reason for calling this tool.
+        device_name (str, optional): Filter episodes touching this device hostname
+            (case-insensitive partial match, e.g. 'core-sw-01').
+        device_ip (str, optional): Filter by device management IP (exact match).
+        site (str, optional): Filter by site identifier (case-insensitive partial match).
+        outcome_status (str, optional): Filter by outcome status.
+            One of: resolved | escalated | failed | deferred | in_progress
+        tag (str, optional): Filter by a specific tag (case-insensitive exact match).
+        agent_id (str, optional): Filter episodes written by a specific agent instance.
+        limit (int): Maximum number of results to return (default 20).
+        offset (int): Pagination offset (default 0).
+    returns:
+        str: JSON array of episode summaries, or error message.
+    """
+    logger.debug(
+        f"Executing tool: memory_episodes_search — device_name={device_name}, "
+        f"site={site}, status={outcome_status}, tag={tag}"
+    )
+    logger.info(f"Intention: {intention}")
+    log_tool_call_to_csv(
+        memory_episodes_search.__name__, intention,
+        device_name=device_name, site=site, outcome_status=outcome_status,
+    )
+    if episodic_store is None:
+        return "Error: Episodic Memory Store is not available."
+    try:
+        results = episodic_store.search_episodes(
+            device_name=device_name,
+            device_ip=device_ip,
+            site=site,
+            outcome_status=outcome_status,
+            tag=tag,
+            agent_id=agent_id,
+            limit=limit,
+            offset=offset,
+        )
+        result = json.dumps(results, indent=2)
+        active_filters = ", ".join(
+            f"{k}={v}" for k, v in {
+                "device": device_name, "ip": device_ip, "site": site,
+                "status": outcome_status, "tag": tag,
+            }.items() if v
+        ) or "(none)"
+        if results:
+            logger.info(
+                f"[EPISODIC MEMORY FOUND] {len(results)} episode(s) matched "
+                f"| filters: {active_filters}"
+            )
+        else:
+            logger.info(
+                f"[EPISODIC MEMORY MISS] No episodes matched "
+                f"| filters: {active_filters}"
+            )
+        return result
+    except Exception as exc:
+        logger.error(f"memory_episodes_search error: {exc}\n{traceback.format_exc()}")
+        return f"Error searching episodes: {exc}"
+
+
+@mcp.tool()
+async def memory_episodes_semantic_search(
+    query: str,
+    intention: str,
+    top_k: int = 5,
+) -> str:
+    """
+    Natural-language semantic search over the distilled lessons and tags of all
+    past episodes using ChromaDB vector similarity.
+
+    Use this to answer questions like "what happened with BGP on SYD-DC1 last month?"
+    or "have we seen this type of failure before?" — before starting a new investigation.
+
+    Requires that OPENAI_API_KEY is set in the environment and that at least one
+    episode has had memory_episode_add_lessons called on it.
+
+    args:
+        query (str): Natural-language question or description of what you are looking for.
+        intention (str): LLM intention / reason for calling this tool.
+        top_k (int): Number of top matching lesson snippets to return (default 5).
+    returns:
+        str: JSON array of hits, each with episode_id, snippet, score, type, tags,
+             entities — or error message.
+    """
+    logger.debug(f"Executing tool: memory_episodes_semantic_search — query='{query}'")
+    logger.info(f"Intention: {intention}")
+    log_tool_call_to_csv(
+        memory_episodes_semantic_search.__name__, intention, query=query, top_k=top_k,
+    )
+    if episodic_store is None:
+        return "Error: Episodic Memory Store is not available."
+    try:
+        hits = episodic_store.semantic_search(query, top_k=top_k)
+        result = json.dumps(hits, indent=2)
+        if hits:
+            top = hits[0]
+            logger.info(
+                f"[EPISODIC MEMORY FOUND] {len(hits)} semantic hit(s) for: '{query}' "
+                f"| top score={top['score']} (episode={top['episode_id']})"
+            )
+        else:
+            logger.info(
+                f"[EPISODIC MEMORY MISS] No semantic hits for: '{query}'"
+            )
+        return result
+    except RuntimeError as exc:
+        return f"Semantic search unavailable: {exc}"
+    except Exception as exc:
+        logger.error(f"memory_episodes_semantic_search error: {exc}\n{traceback.format_exc()}")
+        return f"Error during semantic search: {exc}"
 
 
 if __name__ == "__main__":

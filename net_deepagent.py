@@ -303,6 +303,9 @@ def filter_tools_by_category(tools: List[BaseTool], category: str) -> List[BaseT
         elif category == 'jira':
             if name.startswith('jira_'):
                 filtered.append(tool)
+        elif category == 'memory':
+            if name.startswith('memory_episode'):
+                filtered.append(tool)
                 
     return filtered
 
@@ -568,12 +571,19 @@ async def create_network_agent(
     from subagents.service_desk_agent import service_desk_agent
     from subagents.ticket_scout_agent import ticket_scout_agent
     from subagents.automata_agent import automata_agent
+    from subagents.fgs_agent import fgs_agent
+    from subagents.episodic_memory_agent import episodic_memory_agent
 
     # Inject tools and middleware into subagents
     net_lab_agent["tools"] = lab_tools + [search_internet, user_clarification_and_action_tool]
     service_desk_agent["tools"] = servicenow_tools + [user_clarification_and_action_tool]
     ticket_scout_agent["tools"] = jira_tools + [user_clarification_and_action_tool]
     automata_agent["tools"] = automata_tool_list
+
+    # Episodic memory tools — all 7 go exclusively to episodic_memory_agent
+    memory_tools = filter_tools_by_category(tools, 'memory')
+    episodic_memory_agent["tools"] = memory_tools
+    logger.info(f"episodic_memory_agent built with {len(memory_tools)} memory tools")
 
     subagents = [
         LAN_subagent,
@@ -587,6 +597,8 @@ async def create_network_agent(
         service_desk_agent,
         ticket_scout_agent,
         automata_agent,
+        fgs_agent,
+        episodic_memory_agent,
     ]
 
     # --- Dynamic third-party plugin subagents ---
