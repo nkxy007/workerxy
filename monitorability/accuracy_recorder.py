@@ -276,6 +276,23 @@ class AccuracyDB:
             rows = await cursor.fetchall()
         return [dict(row) for row in rows]
 
+    async def get_recent_tasks(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """Return the most recently completed tasks from the database.
+        Useful for browsing past tasks to submit for IT task evaluation.
+        """
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            cursor = await conn.execute(
+                """
+                SELECT * FROM tasks
+                ORDER BY timestamp DESC
+                LIMIT ?
+                """,
+                (limit,)
+            )
+            rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
     async def compute_accuracy_stats(self) -> Dict[str, Any]:
         """Compute accuracy metrics across all reviews.
 

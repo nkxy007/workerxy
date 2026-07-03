@@ -344,30 +344,71 @@ class DeviceSSHSession:
     # ------------------------------------------------------------------
 
     def connect(self) -> None:
-        """Establish SSH connection and open a persistent interactive shell."""
+        """Establish SSH connection and open a persistent interactive shell.
+
+        Retries up to 3 times with exponential backoff (2 s → 4 s) to handle
+        transient SSH-banner errors caused by device connection-rate limits.
+        Stale SSH/shell state is cleaned up on every failed attempt so that the
+        reconnect guard (``if self._shell and not self._shell.closed``) cannot be
+        fooled by a half-initialised session.
+        """
         if self._shell and not self._shell.closed:
             return  # already connected
 
-        self._ssh = paramiko.SSHClient()
-        self._ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        self._ssh.connect(
-            self.management_ip,
-            username=self.username,
-            password=self.password,
-            timeout=self.connect_timeout,
-            look_for_keys=False,
-            allow_agent=False,
-        )
+        max_retries = 3
+        retry_delay = 2  # seconds; doubles after each attempt
+        last_exc: Exception = RuntimeError("connect() never attempted")
 
-        self._shell = self._ssh.invoke_shell(width=220, height=50)
-        self._drain(timeout=5)  # clear MOTD / banner
+        for attempt in range(1, max_retries + 1):
+            try:
+                self._ssh = paramiko.SSHClient()
+                self._ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+                self._ssh.connect(
+                    self.management_ip,
+                    username=self.username,
+                    password=self.password,
+                    timeout=self.connect_timeout,
+                    look_for_keys=False,
+                    allow_agent=False,
+                )
 
-        # Disable pagination so we never hit --More-- prompts
-        pagination_cmd = self._profile.get("pagination_cmd")
-        if pagination_cmd:
-            self._send_and_wait(pagination_cmd)
+                self._shell = self._ssh.invoke_shell(width=220, height=50)
+                self._drain(timeout=5)  # clear MOTD / banner
 
-        logger.debug(f"Connected to {self.management_ip}")
+                # Disable pagination so we never hit --More-- prompts
+                pagination_cmd = self._profile.get("pagination_cmd")
+                if pagination_cmd:
+                    self._send_and_wait(pagination_cmd)
+
+                logger.debug(f"Connected to {self.management_ip} (attempt {attempt})")
+                return  # success — exit retry loop
+
+            except Exception as exc:
+                last_exc = exc
+                # Clean up any partial connection state so the reconnect guard
+                # and the next attempt both start from a known-clean slate.
+                try:
+                    if self._ssh:
+                        self._ssh.close()
+                except Exception:
+                    pass
+                self._ssh = None
+                self._shell = None
+
+                if attempt < max_retries:
+                    logger.warning(
+                        f"SSH connect attempt {attempt}/{max_retries} failed for "
+                        f"{self.management_ip}: {exc}. Retrying in {retry_delay}s…"
+                    )
+                    time.sleep(retry_delay)
+                    retry_delay *= 2
+                else:
+                    logger.error(
+                        f"SSH connect failed after {max_retries} attempts for "
+                        f"{self.management_ip}: {exc}"
+                    )
+
+        raise last_exc
 
     def disconnect(self) -> None:
         """Close shell channel and SSH connection."""

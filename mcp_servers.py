@@ -504,16 +504,19 @@ async def net_run_commands_on_device(device_management_ip: str, commands: List[s
     log_tool_call_to_csv(net_run_commands_on_device.__name__, intention, device_management_ip=device_management_ip, commands=commands)
     logger.info(f"Running commands on {device_management_ip}: {commands}")
     try:
-        device = DeviceSSHSession(device_management_ip, model=model)
         output = ""
-        if privileged:
-            for command in commands:
-                _output = device.execute_privileged_command(command)
-                output += f"Command: {command}\nOutput: {_output}\n"
-        else:
-            for command in commands:
-                _output = device.execute_command(command)
-                output += f"Command: {command}\nOutput: {_output}\n"
+        # Use context manager so a single SSH session handles all commands;
+        # avoids opening a new connection per command which overwhelms the
+        # device's SSH daemon and triggers 'Error reading SSH protocol banner'.
+        with DeviceSSHSession(device_management_ip, model=model) as device:
+            if privileged:
+                for command in commands:
+                    _output = device.execute_privileged_command(command)
+                    output += f"Command: {command}\nOutput: {_output}\n"
+            else:
+                for command in commands:
+                    _output = device.execute_command(command)
+                    output += f"Command: {command}\nOutput: {_output}\n"
         logger.debug(f"Tool net_run_commands_on_device output: {output}")
         return output
     except Exception as e:
@@ -547,15 +550,18 @@ async def net_run_commands_on_multiple_devices(devices_details: List[DeviceComma
         output += f"\n{'='*40}\nResults for Device: {ip} (Model: {model})\n{'='*40}\n"
         logger.info(f"Running commands on {ip}: {commands}")
         try:
-            device = DeviceSSHSession(ip, model=model)
-            if privileged:
-                for command in commands:
-                    _output = device.execute_privileged_command(command)
-                    output += f"Command: {command}\nOutput: {_output}\n"
-            else:
-                for command in commands:
-                    _output = device.execute_command(command)
-                    output += f"Command: {command}\nOutput: {_output}\n"
+            # Use context manager so a single SSH session handles all commands
+            # for this device; avoids repeated rapid reconnects that trigger
+            # 'Error reading SSH protocol banner' on connection-rate-limited devices.
+            with DeviceSSHSession(ip, model=model) as device:
+                if privileged:
+                    for command in commands:
+                        _output = device.execute_privileged_command(command)
+                        output += f"Command: {command}\nOutput: {_output}\n"
+                else:
+                    for command in commands:
+                        _output = device.execute_command(command)
+                        output += f"Command: {command}\nOutput: {_output}\n"
         except Exception as e:
             logger.error(f"Error running commands on {ip}: {e}\n{traceback.format_exc()}")
             output += f"Error running commands on {ip}: {type(e).__name__}: {e}\n"
