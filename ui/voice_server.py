@@ -160,8 +160,8 @@ class GeminiLiveRelay:
             except Exception as e:
                 err_msg = str(e)
                 if not self._closed:
-                    if "1008" in err_msg and "GoAway" in err_msg:
-                        logger.info(f"[{self.session_id}] Gemini timeout (GoAway). Auto-reconnecting silently...")
+                    if "1008" in err_msg:
+                        logger.info(f"[{self.session_id}] Gemini timeout (1008). Auto-reconnecting silently...")
                         await asyncio.sleep(1)
                         continue  # Auto-reconnect
                     
@@ -305,8 +305,8 @@ class GeminiLiveRelay:
 
         except Exception as e:
             if not self._closed:
-                # Break out to trigger reconnect loop on GoAway
-                if "1008" in str(e) and "GoAway" in str(e):
+                # Break out to trigger reconnect loop on 1008
+                if "1008" in str(e):
                     pass
                 else:
                     logger.error(f"[{self.session_id}] _gemini_to_browser error: {e}", exc_info=True)
