@@ -9,9 +9,17 @@ from net_lab_mcp_server import eveng_send_commands
 logger = logging.getLogger(__name__)
 
 class FaultInjectorAgent:
-    def __init__(self, agent_service):
+    def __init__(self, agent_service, llm=None):
         self.agent_service = agent_service
-        self.llm = self.agent_service.get_llm_for_model(self.agent_service.get_default_models()['main_model'])
+        # Use the explicitly supplied LLM if provided, otherwise fall back to
+        # the agent_service default.  This lets the campaign runner honour the
+        # model chosen by the user in the UI.
+        if llm is not None:
+            self.llm = llm
+        else:
+            self.llm = self.agent_service.get_llm_for_model(
+                self.agent_service.get_default_models()['main_model']
+            )
 
         @tool
         async def send_device_commands(lab_path: str, node_name: str, commands: List[str]) -> str:
@@ -99,3 +107,49 @@ If you absolutely cannot inject the fault after trying, return your failure reas
         except Exception as e:
             logger.error(f"FaultInjectorAgent encountered an error: {e}")
             return False, str(e), []
+
+    async def rollback(self, scenario: FaultScenario) -> Tuple[bool, str]:
+        """
+        Rollback the fault defined in scenario using its rollback_intent and
+        the injection_commands that were recorded during execute().
+        Returns: (success_boolean, transcript)
+        """
+        rollback_hint = scenario.rollback_intent or ""
+        injection_cmds = scenario.injection_commands or []
+        cmd_summary = "\n".join(f"  - {c}" for c in injection_cmds) if injection_cmds else "  (unknown)"
+
+        system_prompt = f"""You are an expert Network Automation Agent performing fault rollback.
+Your task is to UNDO a previously injected network fault on a device.
+Topology Device Target: {scenario.device}
+Lab Path: {scenario.lab_path}
+Rollback Intent: {rollback_hint}
+Original Injection Commands (for context):
+{cmd_summary}
+
+Instructions:
+1. Use the `send_device_commands` tool to connect to the device and issue the necessary undo/no-form commands.
+2. Verify the fault has been removed.
+3. Return a brief summary of what you did.
+"""
+        messages = [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content="Please begin the rollback process.")
+        ]
+
+        logger.info(f"FaultInjectorAgent starting rollback for {scenario.device}")
+
+        try:
+            result = await self.agent.ainvoke({"messages": messages})
+            transcript = ""
+            for m in result["messages"]:
+                if m.type == "tool":
+                    transcript += f"\n[Output from device:]\n{m.content}\n"
+                elif m.type == "ai" and m.content:
+                    transcript += f"\n[Agent Thought:]\n{m.content}\n"
+            if not transcript:
+                transcript = str(result["messages"][-1].content)
+            success = "error" not in transcript.lower() and "invalid input" not in transcript.lower()
+            return success, transcript
+        except Exception as e:
+            logger.error(f"FaultInjectorAgent rollback error: {e}")
+            return False, str(e)

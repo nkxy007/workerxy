@@ -6,6 +6,7 @@ Main orchestrator that wires all FGS stages together.
 
 import asyncio
 import logging
+import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -56,17 +57,21 @@ class CampaignRunner:
         generator_llm,
         evaluator_llm,
         human_in_the_loop: bool = True,
-        human_trigger_event: Optional[asyncio.Event] = None,
+        human_trigger_event: Optional[threading.Event] = None,
         status_callback: Optional[Callable[[CampaignStatus], None]] = None,
     ):
         self.fault_library = FaultLibraryDB()
         self.topology_analyzer = TopologyAnalyzer(llm=generator_llm)
         self.fault_generator = FaultGeneratorAgent(generator_llm, self.fault_library)
-        # Injector Agent will be instantiated dynamically in run_campaign using agent_service
+        # Store the injector LLM so FaultInjectorAgent can use the same model
+        # that was selected in the UI rather than re-resolving the default.
+        self.injector_llm = generator_llm
         self.evaluator = EvaluatorAgent(evaluator_llm)
+        self.fault_injector_agent: Optional["FaultInjectorAgent"] = None
         self.human_in_the_loop = human_in_the_loop
-        # An asyncio.Event that the UI sets when the user clicks "Trigger NOC Agent"
-        self.human_trigger_event = human_trigger_event or asyncio.Event()
+        # Use threading.Event so it can be set from any thread (including the
+        # Streamlit main thread) and awaited inside this runner's own event loop.
+        self.human_trigger_event: threading.Event = human_trigger_event or threading.Event()
         self.status_callback = status_callback
 
     def _update_status(self, status: CampaignStatus):
@@ -123,8 +128,13 @@ class CampaignRunner:
             status.message = f"Agent injecting fault on {scenario.device}..."
             self._update_status(status)
 
-            fault_injector_agent = FaultInjectorAgent(agent_service)
-            success, transcript, commands_used = await fault_injector_agent.execute(scenario)
+            # Build the injector agent with the pre-resolved LLM so it uses the
+            # same model the user selected in the UI (not the service default).
+            self.fault_injector_agent = FaultInjectorAgent(
+                agent_service=agent_service,
+                llm=self.injector_llm,
+            )
+            success, transcript, commands_used = await self.fault_injector_agent.execute(scenario)
 
             if not success:
                 status.stage = "error"
@@ -150,8 +160,11 @@ class CampaignRunner:
                 )
                 self._update_status(status)
                 # Block until the UI sets the event
+                # Poll the threading.Event in a non-blocking async loop so we
+                # don't starve the event loop while waiting for the UI click.
                 self.human_trigger_event.clear()
-                await self.human_trigger_event.wait()
+                while not self.human_trigger_event.is_set():
+                    await asyncio.sleep(0.5)
 
             # ── Stage 6: Run NOC Agent ────────────────────────────────────
             status.stage = "running_agent"
@@ -213,10 +226,10 @@ class CampaignRunner:
             status.verdict = eval_scores["verdict"]
 
             # ── Stage 8: Auto-rollback ────────────────────────────────────
-            if auto_rollback:
+            if auto_rollback and self.fault_injector_agent:
                 status.message = "Rolling back fault..."
                 self._update_status(status)
-                await self.injector.rollback(scenario)
+                await self.fault_injector_agent.rollback(scenario)
 
             status.stage = "done"
             status.message = f"Campaign complete. Score: {eval_scores['overall_score']*100:.1f}% ({eval_scores['grade']})"

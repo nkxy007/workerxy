@@ -2073,6 +2073,8 @@ with tab10:
         st.session_state.fgs_runner_thread = None
     if "fgs_error" not in st.session_state:
         st.session_state.fgs_error = None
+    if "fgs_poll_count" not in st.session_state:
+        st.session_state.fgs_poll_count = 0
 
     left_col, right_col = st.columns([1, 2])
 
@@ -2143,70 +2145,120 @@ with tab10:
         if st.button("🚀 Run Campaign", disabled=run_disabled, use_container_width=True, key="fgs_run_btn"):
             st.session_state.fgs_status = "starting"
             st.session_state.fgs_last_result = None
-            st.rerun()
+            st.session_state.fgs_poll_count = 0
+            # No st.rerun() here — Streamlit already reruns the full page when
+            # a button is clicked.  Adding a second st.rerun() caused the double
+            # render seen in the logs (19:36:39 AND 19:36:40 both firing before
+            # the thread-spawn block could execute).
 
-        # Human-in-loop trigger button (only visible when waiting)
-        if st.session_state.fgs_status == "waiting_human":
-            st.warning("⏸️ Fault injected. Review the fault above and trigger the NOC agent when ready.")
-            if st.button("▶️ Trigger NOC Agent", use_container_width=True, type="primary", key="fgs_trigger_btn"):
-                if st.session_state.fgs_trigger_event:
-                    st.session_state.fgs_trigger_event.set()
-                st.session_state.fgs_status = "running_agent"
-                st.rerun()
+        # NOTE: The human-in-loop trigger button is rendered inside fgs_status_panel()
+        # below, so it appears/disappears reactively without a full page rerun.
 
-        if st.session_state.fgs_status == "starting":
+        if st.session_state.fgs_status == "starting" and st.session_state.fgs_runner_thread is None:
+            logger.info("FGS │ Thread-spawn block entered — status=starting, runner_thread=None")
             from evaluator.orchestrator.campaign_runner import CampaignRunner, CampaignStatus
             import threading
 
+            # ── Resolve LLM ─────────────────────────────────────────────────
+            _selected = st.session_state.get("selected_model", None)
+            logger.info(f"FGS │ Resolving LLM for model: {_selected!r}")
             try:
-                llm = agent_service.get_llm_for_model(st.session_state.selected_model)
+                llm = agent_service.get_llm_for_model(_selected)
+                logger.info(f"FGS │ LLM resolved OK: {type(llm).__name__}")
             except ValueError as e:
+                logger.error(f"FGS │ LLM resolution FAILED: {e}")
                 st.error(f"Model resolution error: {e}")
                 st.session_state.fgs_status = "error"
+                st.session_state.fgs_error = str(e)
                 st.stop()
-            
-            st.session_state.fgs_trigger_event = asyncio.Event()
+
+            # ── Build runner ────────────────────────────────────────────────
+            trigger_event = threading.Event()
+            st.session_state.fgs_trigger_event = trigger_event
             st.session_state.fgs_error = None
-            
+
+            # ── Shared state dict for thread → UI communication ──────────────
+            # Background threads have no Streamlit ScriptRunContext, so
+            # st.session_state WRITES from the thread are silently dropped
+            # (they update the wrong session or no session at all).  The safe
+            # pattern is to store a plain mutable dict in session_state once
+            # (from the main thread) and have the background thread mutate it
+            # in-place.  The fragment reads the dict from session_state normally
+            # and always sees the latest values.
+            _fgs_shared = {
+                "status": "analyzing",
+                "error": None,
+                "last_result": None,
+                "thread_alive": True,
+            }
+            st.session_state.fgs_shared = _fgs_shared
+
             def status_callback(status: CampaignStatus):
-                st.session_state.fgs_status = status.stage
-                
-            runner = CampaignRunner(
-                generator_llm=llm,
-                evaluator_llm=llm,
-                human_in_the_loop=human_in_loop,
-                human_trigger_event=st.session_state.fgs_trigger_event,
-                status_callback=status_callback
-            )
+                logger.info(f"FGS status_callback: stage={status.stage}")
+                _fgs_shared["status"] = status.stage  # in-place mutation, no session_state write
+
+            try:
+                logger.info("FGS │ Constructing CampaignRunner...")
+                runner = CampaignRunner(
+                    generator_llm=llm,
+                    evaluator_llm=llm,
+                    human_in_the_loop=human_in_loop,
+                    human_trigger_event=trigger_event,
+                    status_callback=status_callback
+                )
+                logger.info(f"FGS │ CampaignRunner constructed OK")
+            except Exception as e:
+                logger.error(f"FGS │ CampaignRunner construction FAILED: {e}", exc_info=True)
+                st.error(f"Campaign setup error: {e}")
+                st.session_state.fgs_status = "error"
+                st.session_state.fgs_error = str(e)
+                st.stop()
+
+            # ── Thread body ────────────────────────────────────────────────
+            # Capture any session_state values needed by the thread HERE, in
+            # the main Streamlit thread.  Background threads have no
+            # ScriptRunContext and cannot READ from st.session_state safely.
+            _session_id = st.session_state.get("session_id", None)
+            logger.info(f"FGS │ Captured session_id={_session_id!r} for thread")
 
             def _run_campaign_thread():
+                logger.info("FGS │ Background thread STARTED — calling run_campaign()")
                 try:
                     result = run_async(runner.run_campaign(
                         lab_path=lab_path_input if topo_mode == "EVE-NG Lab Path" else None,
                         image_path="/tmp/topo.png" if topo_mode != "EVE-NG Lab Path" else None,
                         auto_rollback=auto_rollback,
                         agent_service=agent_service,
-                        session_id=st.session_state.session_id,
+                        session_id=_session_id,
                         fault_hint=fault_hint if fault_hint else None,
                         additional_context=additional_context if additional_context else None
                     ))
                     if result:
-                        st.session_state.fgs_last_result = {
+                        _fgs_shared["last_result"] = {
                             "eval_data": result.eval_data,
                             "scenario_data": result.scenario_data,
                             "run_data": result.run_data,
                         }
-                    st.session_state.fgs_status = "done"
+                    logger.info("FGS │ run_campaign() completed — status=done")
+                    _fgs_shared["status"] = "done"
                 except Exception as e:
-                    st.session_state.fgs_error = str(e)
-                    st.session_state.fgs_status = "error"
+                    logger.error(f"FGS │ run_campaign() FAILED: {e}", exc_info=True)
+                    _fgs_shared["error"] = str(e)
+                    _fgs_shared["status"] = "error"
                 finally:
-                    st.session_state.fgs_runner_thread = None
+                    _still_active = {"starting", "analyzing", "generating",
+                                     "injecting", "waiting_human",
+                                     "running_agent", "evaluating"}
+                    if _fgs_shared["status"] in _still_active:
+                        _fgs_shared["error"] = _fgs_shared["error"] or "Thread exited unexpectedly."
+                        _fgs_shared["status"] = "error"
+                    _fgs_shared["thread_alive"] = False
+                    logger.info("FGS │ Background thread EXIT")
 
-            t = threading.Thread(target=_run_campaign_thread, daemon=True)
+            t = threading.Thread(target=_run_campaign_thread, daemon=True, name="fgs-campaign")
             st.session_state.fgs_runner_thread = t
             t.start()
-            st.rerun()
+            logger.info(f"FGS │ Thread spawned and started (thread.name={t.name}, is_alive={t.is_alive()})") 
 
         fgs_status_map = {
             "idle": ("⚪", "Ready"),
@@ -2221,22 +2273,94 @@ with tab10:
             "error": ("❌", "Error occurred"),
         }
 
-        # Auto-poll while campaign is running in background
-        _active_stages = {"analyzing", "generating", "injecting", "waiting_human", "running_agent", "evaluating"}
-        if st.session_state.fgs_status in _active_stages:
-            if st.session_state.fgs_status not in {"waiting_human"}:
-                with st.spinner(fgs_status_map.get(st.session_state.fgs_status, ("🔄", "Running..."))[1]):
-                    time.sleep(2)
-            else:
-                time.sleep(1)
-            st.rerun()
+        # ── Active stages that need live polling ──────────────────────────────
+        _ACTIVE_STAGES = {
+            "starting", "analyzing", "generating", "injecting",
+            "waiting_human", "running_agent", "evaluating"
+        }
+        _POLL_TIMEOUT_CYCLES = 900  # 2s × 900 = ~30 minutes max
 
+        # ── Status panel as a fragment ────────────────────────────────────────
+        # st.fragment(run_every=N) re-runs ONLY this function every N seconds —
+        # it does NOT re-run the full app.py script, which was the root cause of
+        # the infinite loop. When the campaign is idle/done/error the fragment
+        # renders statically (run_every=None) with no further polling overhead.
+        # ── Always-visible error display (outside fragment) ──────────────────
+        # If an error was set by the thread or by the spawn block, display it
+        # here unconditionally so the user always sees it even if the fragment
+        # fails to render.
         if st.session_state.fgs_status == "error" and st.session_state.fgs_error:
-            st.error(f"Campaign error: {st.session_state.fgs_error}")
+            st.error(f"❌ Campaign error: {st.session_state.fgs_error}")
 
-        # Status display
-        icon, label = fgs_status_map.get(st.session_state.fgs_status, ("⚪", "Unknown"))
-        st.markdown(f"**Status:** {icon} {label}")
+        _poll_interval = 2 if st.session_state.fgs_status in _ACTIVE_STAGES else None
+
+        @st.fragment(run_every=_poll_interval)
+        def fgs_status_panel():
+            # Read from the shared dict (mutated in-place by background thread)
+            # rather than st.session_state keys, which cannot be reliably written
+            # by threads without ScriptRunContext.
+            _sh = st.session_state.get("fgs_shared", {})
+            status = _sh.get("status", st.session_state.fgs_status)
+            thread_alive = _sh.get("thread_alive", True)
+            error_msg = _sh.get("error", st.session_state.fgs_error)
+
+            # ── Watchdog: thread died without updating status ──────────────
+            if status in _ACTIVE_STAGES and not thread_alive and status != "starting":
+                if _sh:
+                    _sh["status"] = "error"
+                    _sh["error"] = error_msg or "Campaign thread exited unexpectedly."
+                status = "error"
+                error_msg = _sh.get("error") if _sh else error_msg
+
+            # ── Timeout guard ─────────────────────────────────────────────
+            # We only tick the timeout when actively running. When waiting
+            # for human input, the timer is paused.
+            if status in _ACTIVE_STAGES and status != "waiting_human":
+                st.session_state.fgs_poll_count += 1
+                if st.session_state.fgs_poll_count > _POLL_TIMEOUT_CYCLES:
+                    if _sh:
+                        _sh["status"] = "error"
+                        _sh["error"] = "Campaign timed out after ~30 minutes."
+                    st.session_state.fgs_poll_count = 0
+                    status = "error"
+
+            # ── Human-in-loop gate ────────────────────────────────────────
+            if status == "waiting_human":
+                st.warning(
+                    "⏸️ Fault injected. Review the fault above and trigger "
+                    "the NOC agent when ready."
+                )
+                if st.button(
+                    "▶️ Trigger NOC Agent",
+                    use_container_width=True,
+                    type="primary",
+                    key="fgs_trigger_btn",
+                ):
+                    if st.session_state.fgs_trigger_event:
+                        st.session_state.fgs_trigger_event.set()
+                    if _sh:
+                        _sh["status"] = "running_agent"
+
+            # ── Spinner for in-progress stages ────────────────────────────
+            if status in _ACTIVE_STAGES and status != "waiting_human":
+                label = fgs_status_map.get(status, ("🔄", "Running..."))[1]
+                with st.spinner(label):
+                    pass
+
+            # ── Done: persist results to session_state for right_col display ──
+            if status == "done" and _sh and _sh.get("last_result"):
+                st.session_state.fgs_last_result = _sh["last_result"]
+
+            # ── Error display ─────────────────────────────────────────────
+            if status == "error" and error_msg:
+                st.error(f"Campaign error: {error_msg}")
+
+            # ── Status badge ──────────────────────────────────────────────
+            icon, label = fgs_status_map.get(status, ("⚪", "Unknown"))
+            st.markdown(f"**Status:** {icon} {label}")
+
+
+        fgs_status_panel()
 
     with right_col:
         last = st.session_state.fgs_last_result
