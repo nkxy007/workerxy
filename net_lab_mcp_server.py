@@ -78,6 +78,8 @@ def _encode_path(path: str) -> str:
     E.g.  '/test_lab.unl'  ->  '/test_lab.unl'
           '/My Lab.unl'    ->  '/My%20Lab.unl'
     """
+    if not path.startswith('/'):
+        path = '/' + path
     return quote(path, safe="/:@!$&'()*+,;=")
 
 # ---------------------------------------------------------------------------

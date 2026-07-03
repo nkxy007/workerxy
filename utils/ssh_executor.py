@@ -326,6 +326,7 @@ class DeviceSSHSession:
         self.management_ip = management_ip
         self.username = username or os.environ.get("DEVICES_SSH_USERNAME", "admin")
         self.password = password or os.environ.get("DEVICES_SSH_PASSWORD", "password")
+        self.enable_password = os.environ.get("DEVICES_SSH_ENABLE_PASSWORD", "password")
         self.model = self._resolve_model(model)
         self.connect_timeout = connect_timeout
         self.command_timeout = command_timeout

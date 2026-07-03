@@ -185,9 +185,14 @@ class CampaignRunner:
                     message=prompt,
                     session_id=noc_session,
                 )
-                noc_output = response.get("content", "")
-                noc_tool_trace = response.get("tool_calls", [])
-                noc_confidence = response.get("confidence", 0.0)
+                if isinstance(response, dict):
+                    noc_output = response.get("content", "")
+                    noc_tool_trace = response.get("tool_calls", [])
+                    noc_confidence = response.get("confidence", 0.0)
+                else:
+                    noc_output = str(response)
+                    noc_tool_trace = []
+                    noc_confidence = 0.0
             else:
                 noc_output = "[No agent_service provided — skipped for testing]"
 
