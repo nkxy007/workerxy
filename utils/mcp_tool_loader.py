@@ -229,6 +229,7 @@ def load_user_config(user_config_path: str | Path = _USER_CONFIG) -> list[dict[s
 def merge_server_configs(
     project_config_path: str | Path = _DEFAULT_CONFIG,
     user_config_path: str | Path = _USER_CONFIG,
+    include_disabled: bool = False
 ) -> list[dict[str, Any]]:
     """
     Merge project and user server configs, then filter to enabled entries only.
@@ -243,6 +244,7 @@ def merge_server_configs(
     Args:
         project_config_path: Path to the bundled project config.
         user_config_path:    Path to the user-level override config.
+        include_disabled:    If True, returns all servers including disabled ones.
 
     Returns:
         Merged, enabled-only list of server entry dicts.
@@ -277,9 +279,13 @@ def merge_server_configs(
     if appended:
         logger.info(f"User config added {appended} new server(s)")
 
-    enabled = [s for s in merged.values() if s.get("enabled", True)]
-    total = len(merged)
-    logger.info(f"Merged config: {total} total server(s), {enabled.__len__()} enabled")
+    if include_disabled:
+        enabled = list(merged.values())
+        logger.info(f"Merged config: {len(merged)} total server(s) (including disabled)")
+    else:
+        enabled = [s for s in merged.values() if s.get("enabled", True)]
+        logger.info(f"Merged config: {len(merged)} total server(s), {len(enabled)} enabled")
+        
     return enabled
 
 

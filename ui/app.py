@@ -777,9 +777,9 @@ with st.sidebar:
 st.title("WorkerXY - CoworkerX Workspace")
 
 # Create main tabs
-tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10, tab11 = st.tabs([
     "💬 Chat", "⏱️ Automata", "📦 Artifacts", "📡 Stream Logs",
-    "⚠️ Errors", "🤖 A2A Agents", "🛠️ Skills", "🤖 Subagents", "📊 Monitorability", "🔬 FGS Evaluator"
+    "⚠️ Errors", "🤖 A2A Agents", "🛠️ Skills", "🤖 Subagents", "🔌 MCP Servers", "📊 Monitorability", "🔬 FGS Evaluator"
 ])
 
 with tab1:
@@ -1468,6 +1468,76 @@ if uploaded_files['documents'] or uploaded_files['diagrams']:
                 st.caption(f"• {diagram.get('filename', 'Unknown')}")
 
 with tab9:
+    st.markdown("### 🔌 MCP Servers")
+    st.caption("Manage available MCP tool servers. Changes are saved to your user overrides.")
+    
+    from utils.mcp_tool_loader import merge_server_configs, _DEFAULT_CONFIG, _USER_CONFIG
+    import json
+    
+    servers = merge_server_configs(_DEFAULT_CONFIG, _USER_CONFIG, include_disabled=True)
+    
+    for server in servers:
+        name = server["name"]
+        with st.expander(f"{'✅' if server.get('enabled', True) else '❌'} {name}"):
+            with st.form(key=f"mcp_form_{name}"):
+                new_url = st.text_input("URL", value=server.get("url", ""))
+                new_enabled = st.checkbox("Enabled", value=server.get("enabled", True))
+                new_prefix = st.checkbox("Prefix Tools (server_name__tool)", value=server.get("prefix", True))
+                new_critical = st.checkbox("Critical (Fail fast if unreachable)", value=server.get("critical", False))
+                
+                if st.form_submit_button("Save Changes"):
+                    import copy
+                    from pathlib import Path
+                    
+                    # Ensure dir
+                    user_conf = Path(_USER_CONFIG)
+                    user_conf.parent.mkdir(parents=True, exist_ok=True)
+                    
+                    # Load existing user config
+                    existing_user = {"servers": []}
+                    if user_conf.exists():
+                        try:
+                            with open(user_conf, 'r') as f:
+                                existing_user = json.load(f)
+                        except:
+                            pass
+                    
+                    # Find and update or append
+                    updated = False
+                    for u_srv in existing_user.get("servers", []):
+                        if u_srv.get("name") == name:
+                            u_srv["url"] = new_url
+                            u_srv["enabled"] = new_enabled
+                            u_srv["prefix"] = new_prefix
+                            u_srv["critical"] = new_critical
+                            updated = True
+                            break
+                    
+                    if not updated:
+                        new_entry = copy.deepcopy(server)
+                        new_entry["url"] = new_url
+                        new_entry["enabled"] = new_enabled
+                        new_entry["prefix"] = new_prefix
+                        new_entry["critical"] = new_critical
+                        existing_user.setdefault("servers", []).append(new_entry)
+                        
+                    # Write back
+                    with open(user_conf, 'w') as f:
+                        json.dump(existing_user, f, indent=2)
+                        
+                    st.success(f"Updated {name}! Reloading main agent...")
+                    # Trigger reload
+                    try:
+                        run_async(agent_service.initialize(
+                            main_model=st.session_state.selected_model,
+                            subagent_model=st.session_state.selected_subagent_model
+                        ))
+                    except Exception as e:
+                        st.error(f"Failed to reload agent: {str(e)}")
+                    st.rerun()
+
+
+with tab10:
     from monitorability.monitorability_config import monitorability_enabled
     st.markdown("### 📊 Monitorability")
     if not monitorability_enabled():
@@ -2057,8 +2127,7 @@ Evaluate based on the objective stated. If you cannot determine a grade confiden
                                      for k, v in SCORING_WEIGHTS.items())
                     )
 
-# ── Tab 10: FGS Evaluator ─────────────────────────────────────────────────────
-with tab10:
+with tab11:
     st.markdown("## 🔬 Fault Generator System — Campaign Control")
     st.caption("Red-team / Blue-team evaluation loop for the WorkerXY NOC agent.")
 
