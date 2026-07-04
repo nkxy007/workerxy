@@ -33,7 +33,7 @@ async def run_headless():
     parser.add_argument("--model", default="gpt-5-mini", help="Main model to use")
     parser.add_argument("--subagent-model", default="gpt-5-mini-minimal", help="Subagent model to use")
     parser.add_argument("--design-model", default="gpt-5.1", help="Design model to use")
-    parser.add_argument("--mcp-server", default="http://localhost:8000/mcp", help="MCP server URL")
+    parser.add_argument("--mcp-server-url", default=None, help="Optional runtime-injected MCP server URL")
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"], help="Set the logging level")
     parser.add_argument("--hashicorp", action="store_true", help="Use HashiCorp Vault for credentials")
     parser.add_argument("--monitorability", action="store_true", help="Enable monitorability tracking (accuracy & efficiency recording)")
@@ -78,7 +78,7 @@ async def run_headless():
         
         agent = await create_cli_agent(
             agent_name=args.agent,
-            mcp_server_url=args.mcp_server,
+            mcp_server_urls=args.mcp_server_url,
             main_model_name=args.model,
             subagent_model_name=args.subagent_model,
             design_model_name=args.design_model,

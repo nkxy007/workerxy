@@ -31,10 +31,11 @@ import traceback
 from time import sleep
 from deepagents import create_deep_agent
 from deepagents.backends import FilesystemBackend
-from langchain_mcp_adapters.client import MultiServerMCPClient
+
 import asyncio
 from langchain.agents import create_agent
 from prompts import network_activity_planner_agent_template, LAN_subagent_template
+from utils.mcp_tool_loader import load_mcp_tools, _bare_name
 
 from langchain.agents.middleware import PIIMiddleware
 from custom_middleware.netpii_middlewares import PIIPseudonymizationMiddleware
@@ -260,53 +261,59 @@ def get_network_skills(skills_dir: Optional[str] = None) -> List[str]:
     return network_skills
 
 
+
 def filter_tools_by_category(tools: List[BaseTool], category: str) -> List[BaseTool]:
     """
     Filters a list of tools based on their name matching specific category keywords or prefixes.
-    
+
+    Prefix-aware: tool names may carry an MCP server prefix
+    (e.g. ``network_tools_server__net_ping``).  The bare name (after stripping
+    the prefix) is used for all category comparisons so filtering is consistent
+    whether or not ``prefix_mcp_tools`` is enabled.
+
     Args:
         tools: List of tools to filter
         category: The category to filter for ('cloud', 'lan', 'design', 'datacenter', 'isp')
-        
+
     Returns:
         Filtered list of tools
     """
     filtered = []
     category = category.lower()
-    
+
     for tool in tools:
-        name = tool.name.lower()
-        
+        bare = _bare_name(tool.name.lower())
+
         if category == 'cloud':
-            if any(kw in name for kw in ['aws', 'azure', 'gcp', 'cloud']):
+            if any(kw in bare for kw in ['aws', 'azure', 'gcp', 'cloud']):
                 filtered.append(tool)
         elif category == 'lan':
-            if name.startswith('net_'):
+            if bare.startswith('net_'):
                 filtered.append(tool)
         elif category == 'design':
-            if any(kw in name for kw in ['diagram', 'design']):
+            if any(kw in bare for kw in ['diagram', 'design']):
                 filtered.append(tool)
         elif category == 'datacenter':
-            if name.startswith('datacentre_'):
+            if bare.startswith('datacentre_'):
                 filtered.append(tool)
-            elif any(kw in name for kw in ['ssh', 'shell', '_code']):
+            elif any(kw in bare for kw in ['ssh', 'shell', '_code']):
                 filtered.append(tool)
         elif category == 'isp':
-            if name.startswith('isp_'):
+            if bare.startswith('isp_'):
                 filtered.append(tool)
         elif category == 'lab':
-            if name.startswith('eveng_'):
+            if bare.startswith('eveng_'):
                 filtered.append(tool)
         elif category == 'servicenow':
-            if name.startswith('servicenow_'):
+            if bare.startswith('servicenow_'):
                 filtered.append(tool)
         elif category == 'jira':
-            if name.startswith('jira_'):
+            if bare.startswith('jira_'):
                 filtered.append(tool)
         elif category == 'memory':
-            if name.startswith('memory_episode'):
+            if bare.startswith('memory_episode'):
                 filtered.append(tool)
-                
+
     return filtered
 
 # Dictionary of available models for selection
@@ -377,7 +384,11 @@ def log_after_model(state: AgentState, runtime: Runtime) -> dict[str, Any] | Non
     return None
 
 async def create_network_agent(
-    mcp_server_url: str = "http://localhost:8080/mcp",
+    mcp_server_urls: Optional[List[str] | str] = None,
+    mcp_server_url: Optional[str] = None,
+    mcp_server_names: Optional[List[str]] = None,
+    prefix_mcp_tools: bool = True,
+    mcp_config_path: str = "config/mcp_servers.json",
     main_model_name: str = "gpt-5.1",
     subagent_model_name: str = "gpt-5-mini-minimal",
     design_model_name: str = "gpt-5.1",
@@ -390,67 +401,95 @@ async def create_network_agent(
     """
     Create and configure the network deep agent with subagents.
 
+    MCP servers are defined in ``config/mcp_servers.json``.  You can also inject
+    extra servers at runtime via *mcp_server_urls*.
+
     Args:
-        mcp_server_url: URL for the MCP server
-        main_model_name: Model to use for main agent (default: gpt-5-mini)
+        mcp_server_urls: One or more MCP server URLs to load in addition to those
+            defined in *mcp_config_path*.  Accepts a single string or a list of
+            strings.  Optional — leave as ``None`` to rely solely on the JSON config.
+        mcp_server_url: **Deprecated** — single-URL alias kept for backward
+            compatibility.  Internally converted to ``mcp_server_urls=[mcp_server_url]``.
+            If both *mcp_server_url* and *mcp_server_urls* are supplied, the deprecated
+            value is appended to the list.
+        mcp_server_names: Optional friendly names for the URLs supplied in
+            *mcp_server_urls* (positionally matched).  When omitted, names are
+            auto-derived from the URL host+port.
+        prefix_mcp_tools: When ``True`` (default), each tool is prefixed with its
+            MCP server name (e.g. ``network_tools_server__net_ping``).  Individual
+            servers can override this via ``"prefix": false`` in the JSON config.
+        mcp_config_path: Path to the MCP server JSON config file.
+            Defaults to ``config/mcp_servers.json`` relative to the project root.
+        main_model_name: Model to use for main agent (default: gpt-5.1)
         subagent_model_name: Model to use for subagents (default: gpt-5-mini-minimal)
         design_model_name: Model to use for design subagent (default: gpt-5.1)
         custom_system_prompt: Optional custom system prompt for main agent
         extra_tools: Optional list of additional tools to make available to the agent
+        tool_wrapper: Optional callable to wrap/modify the full tool list
+        custom_middlewares: Optional list of additional middleware
         use_hashicorp: Whether to fetch credentials from HashiCorp Vault
 
     Returns:
         Configured deep agent instance
     """
+    import warnings
+
     logger.info("=== create_network_agent() called ===")
-    logger.debug(f"MCP URL: {mcp_server_url}")
     logger.debug(f"Main model: {main_model_name}")
+    logger.debug(f"prefix_mcp_tools: {prefix_mcp_tools}")
+    logger.debug(f"mcp_config_path: {mcp_config_path}")
     logger.debug(f"HashiCorp Vault enabled: {use_hashicorp}")
 
     # Ensure credentials are fresh and from the correct source
     get_helper(use_hashicorp=use_hashicorp)
 
-    ## MCP client and tools
-    tools = []
-    
-    # 1. Main Network MCP Server (Critical)
-    logger.info("Connecting to core network MCP server...")
-    try:
-        client = MultiServerMCPClient(
-            {
-                "network": {
-                    "url": mcp_server_url,
-                    "transport": "streamable_http",
-                }
-            }
+    # --- Resolve mcp_server_url backward-compat alias ---
+    if mcp_server_url is not None:
+        warnings.warn(
+            "mcp_server_url is deprecated; use mcp_server_urls (list) instead.",
+            DeprecationWarning,
+            stacklevel=2,
         )
-        network_tools = await client.get_tools()
-        tools.extend(network_tools)
-        logger.info(f"Got {len(network_tools)} tools from network MCP")
-    except BaseException as e:
-        if isinstance(e, (KeyboardInterrupt, SystemExit)):
-            raise
-        logger.error(f"CRITICAL: Failed to connect to core network MCP server: {e}", exc_info=True)
-        raise
+        logger.warning("Deprecated parameter mcp_server_url used; prefer mcp_server_urls.")
+        # Merge with any list already provided
+        if mcp_server_urls is None:
+            mcp_server_urls = [mcp_server_url]
+        elif isinstance(mcp_server_urls, str):
+            mcp_server_urls = [mcp_server_urls, mcp_server_url]
+        else:
+            mcp_server_urls = list(mcp_server_urls) + [mcp_server_url]
 
-    # 2. Lab MCP Server (Optional)
-    logger.info("Attempting to connect to lab MCP server...")
-    try:
-        lab_client = MultiServerMCPClient(
-            {
-                "lab": {
-                    "url": "http://localhost:8001/mcp",
-                    "transport": "streamable_http",
-                }
+    # Normalise mcp_server_urls to a list (or None)
+    if isinstance(mcp_server_urls, str):
+        mcp_server_urls = [mcp_server_urls]
+
+    # Build extra_servers entries from runtime-injected URLs
+    extra_server_entries: Optional[List[dict]] = None
+    if mcp_server_urls:
+        extra_server_entries = []
+        for i, url in enumerate(mcp_server_urls):
+            name = (mcp_server_names[i]
+                    if mcp_server_names and i < len(mcp_server_names)
+                    else None)
+            entry: dict = {
+                "url": url,
+                "transport": "streamable_http",
+                "enabled": True,
+                "prefix": True,
+                "critical": True,  # CLI-injected servers are assumed critical
             }
-        )
-        lab_tools_list = await lab_client.get_tools()
-        tools.extend(lab_tools_list)
-        logger.info(f"Successfully added {len(lab_tools_list)} tools from lab MCP")
-    except BaseException as e:
-        if isinstance(e, (KeyboardInterrupt, SystemExit)):
-            raise
-        logger.warning(f"Lab MCP server not available at http://localhost:8081/mcp. Lab functions won't be available. Error: {e}")
+            if name:
+                entry["name"] = name
+            extra_server_entries.append(entry)
+        logger.info(f"Runtime-injected {len(extra_server_entries)} extra MCP server(s) from mcp_server_urls")
+
+    # --- Load all MCP tools (config + runtime-injected) ---
+    logger.info("Loading MCP tools from config and runtime servers...")
+    tools = await load_mcp_tools(
+        config_path=mcp_config_path,
+        prefix_mcp_tools=prefix_mcp_tools,
+        extra_servers=extra_server_entries,
+    )
 
     # Dynamic tool filtering
     design_tools = filter_tools_by_category(tools, 'design')
@@ -461,9 +500,12 @@ async def create_network_agent(
     jira_tools = filter_tools_by_category(tools, 'jira')
     
     # Filter out specialized tools from the main agent
+    # _bare_name() strips any MCP server prefix so the filter works regardless
+    # of whether prefix_mcp_tools is enabled.
     main_agent_tools = [
-        t for t in tools 
-        if not any(t.name.lower().startswith(p) for p in ['net_', 'isp_', 'datacentre_', 'cloud', 'eveng_', 'servicenow_', 'jira_'])
+        t for t in tools
+        if not any(_bare_name(t.name.lower()).startswith(p)
+                   for p in ['net_', 'isp_', 'datacentre_', 'cloud', 'eveng_', 'servicenow_', 'jira_'])
     ]
     
     logger.info(f"Filtered tools: {len(design_tools)} design, {len(cloud_tools)} cloud, {len(lan_tools)} LAN")

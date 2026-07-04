@@ -11,7 +11,7 @@ for d in [root_dir, graphs_dir]:
         sys.path.insert(0, str(d))
 
 from graphs.network_operator.agent import build_graph, run_investigation
-from langchain_mcp_adapters.client import MultiServerMCPClient
+from utils.mcp_tool_loader import load_mcp_tools, MCPServerUnavailableError
 from utils.credentials_helper import get_credential, get_helper
 
 # Initialize credentials
@@ -22,22 +22,13 @@ get_helper()
 async def main():
     # 1. Connect to MCP Server to get tools
     # Ensure mcp_servers.py is running
-    mcp_url = "http://localhost:8000/mcp"
-    print(f"Connecting to MCP server at {mcp_url}...")
-    
+    print("Loading MCP tools from config/mcp_servers.json...")
     try:
-        client = MultiServerMCPClient(
-            {
-                "network": {
-                    "url": mcp_url,
-                    "transport": "streamable_http",
-                }
-            }
-        )
-        tools = await client.get_tools()
-        print(f"Successfully retrieved {len(tools)} tools from MCP.")
-    except Exception as e:
-        print(f"Failed to connect to MCP server: {e}")
+        tools = await load_mcp_tools()
+        print(f"Successfully loaded {len(tools)} tool(s) from MCP.")
+    except MCPServerUnavailableError as e:
+        print(f"Failed to connect to MCP server '{e.server_name}' at {e.url}")
+        print(f"  Cause: {type(e.cause).__name__}: {e.cause}")
         print("Ensure 'python mcp_servers.py' is running in another terminal.")
         return
 

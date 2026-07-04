@@ -43,7 +43,7 @@ class AgentConfig:
             "main_model": "gpt-5-mini",
             "subagent_model": "gpt-5-mini-minimal",
             "design_model": "gpt-5.1",
-            "mcp_server": "http://localhost:8000/mcp",
+            "mcp_server_urls": None,
             "auto_approve": False
         }
 

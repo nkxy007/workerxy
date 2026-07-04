@@ -70,7 +70,7 @@ class AgentService:
                 persistence_handler=self.session_persistence,
                 auto_save=True
             )
-            self.mcp_server_url = "http://localhost:8000/mcp"
+            self.mcp_server_urls = None
             self.default_main_model = "gpt-5-mini"
             self.default_subagent_model = "gpt-5-mini"
             self.default_design_model = "gpt-5.1"
@@ -89,7 +89,7 @@ class AgentService:
 
     async def initialize(
         self,
-        mcp_server_url: Optional[str] = None,
+        mcp_server_urls: Optional[str | list[str]] = None,
         main_model: Optional[str] = None,
         subagent_model: Optional[str] = None,
         design_model: Optional[str] = None,
@@ -98,17 +98,17 @@ class AgentService:
         Initialize the agent with specified configuration.
 
         Args:
-            mcp_server_url: Optional MCP server URL
+            mcp_server_urls: Optional MCP server URL(s)
             main_model: Optional main model name
             subagent_model: Optional subagent model name
             design_model: Optional design model name
         """
         logger.info("Starting agent initialization")
-        logger.debug(f"MCP URL: {mcp_server_url or self.mcp_server_url}")
+        logger.debug(f"MCP URLs: {mcp_server_urls or self.mcp_server_urls}")
         logger.debug(f"Main model: {main_model or self.default_main_model}")
 
-        if mcp_server_url:
-            self.mcp_server_url = mcp_server_url
+        if mcp_server_urls:
+            self.mcp_server_urls = mcp_server_urls
         if main_model:
             self.default_main_model = main_model
         if subagent_model:
@@ -146,7 +146,7 @@ class AgentService:
         try:
             logger.debug("Calling create_network_agent()...")
             self.agent = await create_network_agent(
-                mcp_server_url=self.mcp_server_url,
+                mcp_server_urls=self.mcp_server_urls,
                 main_model_name=self.default_main_model,
                 subagent_model_name=self.default_subagent_model,
                 design_model_name=self.default_design_model,

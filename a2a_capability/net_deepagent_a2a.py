@@ -58,28 +58,16 @@ async def main():
     # BUT, to avoid modifying the original file too much (as per instructions "adapt it... create another folder"), 
     # I will replicate the necessary parts of `create_network_agent` here but WITH the A2A middleware.
     
-    from langchain_mcp_adapters.client import MultiServerMCPClient
+    from utils.mcp_tool_loader import load_mcp_tools
     from prompts import network_activity_planner_agent_template
     from deepagents import create_deep_agent
     
     # ... (Reusing logic from net_deepagent.py) ...
     
-    mcp_server_url = "http://localhost:8000/mcp"
-    
-    # MCP Client
-    try:
-        client = MultiServerMCPClient(
-            {
-                "network": {
-                    "url": mcp_server_url,
-                    "transport": "streamable_http",
-                }
-            }
-        )
-        mcp_tools = await client.get_tools()
-    except Exception as e:
-        logger.warning(f"Could not connect to MCP server, continuing without MCP tools: {e}")
-        mcp_tools = []
+    # Load MCP tools from config/mcp_servers.json (and ~/.net-deepagent/mcp/servers.json).
+    # MCPServerUnavailableError propagates if a critical server is unreachable (option B).
+    mcp_tools = await load_mcp_tools()
+    logger.info(f"Loaded {len(mcp_tools)} MCP tool(s) for A2A agent")
 
     # Get A2A Tools
     a2a_tools = a2a_middleware.tools 

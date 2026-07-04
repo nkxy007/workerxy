@@ -1,0 +1,24 @@
+{
+  "_comment": "MCP Server Registry — edit this file to add, remove, or disable MCP servers.",
+  "_user_config": "User overrides live at ~/.net-deepagent/mcp/servers.json (same schema). User entries with the same 'name' replace project entries; new names are appended. Set 'enabled': false in the user file to disable a project server without touching this file.",
+  "servers": [
+    {
+      "name": "network_tools_server",
+      "url": "http://localhost:8000/mcp",
+      "transport": "streamable_http",
+      "enabled": true,
+      "prefix": true,
+      "critical": true,
+      "description": "Core network tools MCP server (mcp_servers.py / FastMCP('network_tools_server'))"
+    },
+    {
+      "name": "eve-ng",
+      "url": "http://localhost:8001/mcp",
+      "transport": "streamable_http",
+      "enabled": true,
+      "prefix": true,
+      "critical": false,
+      "description": "EVE-NG lab emulation MCP server (net_lab_mcp_server.py / FastMCP('eve-ng'))"
+    }
+  ]
+}

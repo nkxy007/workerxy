@@ -44,7 +44,7 @@ async def run_cli():
     parser.add_argument("--model", default="gpt-5-mini", help=f"Main model to use. {model_hints}")
     parser.add_argument("--subagent-model", default="gpt-5-mini", help=f"Subagent model to use. {model_hints}")
     parser.add_argument("--design-model", default="gpt-5.1", help=f"Design model to use. {model_hints}")
-    parser.add_argument("--mcp-server", default="http://localhost:8000/mcp", help="MCP server URL")
+    parser.add_argument("--mcp-server-url", default=None, help="Optional runtime-injected MCP server URL")
     parser.add_argument("--auto-approve", action="store_true", help="Auto-approve all tool calls")
     parser.add_argument("--automatic-context-detection", action="store_true", help="Proactively detect topic drift")
     parser.add_argument("--association-window", type=int, default=5, help="Lookback window for past session association in days")
@@ -83,12 +83,12 @@ async def run_cli():
     
     try:
         # Step 1: Create the agent
-        ui.print_message(f"Initializing agent with model {args.model} and MCP {args.mcp_server}...", role="system")
+        ui.print_message(f"Initializing agent with model {args.model}...", role="system")
         
         # We'll try to initialize the agent. If it hangs, the user sees the message above.
         agent = await create_cli_agent(
             agent_name=args.agent,
-            mcp_server_url=args.mcp_server,
+            mcp_server_urls=args.mcp_server_url,
             main_model_name=args.model,
             subagent_model_name=args.subagent_model,
             design_model_name=args.design_model,

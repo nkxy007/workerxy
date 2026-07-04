@@ -1,0 +1,50 @@
+{
+  "_comment": "User-level MCP Server Registry — ~/.net-deepagent/mcp/servers.json",
+  "_info": [
+    "This file is merged ON TOP of the project config/mcp_servers.json at startup.",
+    "",
+    "Merge rules:",
+    "  - If a server 'name' matches a project entry, THIS entry wins (full override).",
+    "  - New names are appended after project servers.",
+    "  - Set 'enabled': false to disable a server without touching the repo.",
+    "",
+    "This file is NEVER committed to the repo. It lives only on your machine.",
+    "",
+    "To add your own MCP server:",
+    "  1. Copy one of the example entries below.",
+    "  2. Set 'enabled': true.",
+    "  3. Fill in 'name' (must match FastMCP('...') in your server), 'url', etc.",
+    "",
+    "To disable a project-defined server (e.g. 'network_tools_server'):",
+    "  Add an entry with the same 'name' and 'enabled': false."
+  ],
+  "servers": [
+    {
+      "name": "my-private-netbox",
+      "url": "http://netbox.internal:8888/mcp",
+      "transport": "streamable_http",
+      "enabled": false,
+      "prefix": true,
+      "critical": false,
+      "description": "Private NetBox MCP server — disabled until credentials are configured"
+    },
+    {
+      "name": "my-grafana",
+      "url": "http://grafana.internal:3000/mcp",
+      "transport": "streamable_http",
+      "enabled": false,
+      "prefix": true,
+      "critical": false,
+      "description": "Grafana observability MCP server — disabled, work in progress"
+    },
+    {
+      "name": "my-nautobot",
+      "url": "http://nautobot.internal:8080/mcp",
+      "transport": "streamable_http",
+      "enabled": false,
+      "prefix": true,
+      "critical": false,
+      "description": "Nautobot IPAM/DCIM MCP server — disabled until deployed"
+    }
+  ]
+}

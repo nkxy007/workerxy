@@ -135,7 +135,7 @@ class WrappedAgent:
 
 async def create_cli_agent(
     agent_name: str,
-    mcp_server_url: str,
+    mcp_server_urls: str | list[str] | None,
     main_model_name: str,
     subagent_model_name: str,
     design_model_name: str,
@@ -211,7 +211,7 @@ async def create_cli_agent(
     
     # Create base agent using the existing function from net_deepagent
     base_agent = await create_network_agent(
-        mcp_server_url=mcp_server_url,
+        mcp_server_urls=mcp_server_urls,
         main_model_name=main_model_name,
         subagent_model_name=subagent_model_name,
         design_model_name=design_model_name,
