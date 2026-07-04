@@ -41,4 +41,5 @@ episodic_memory_agent = {
     ),
     "system_prompt": EPISODIC_MEMORY_AGENT_PROMPT,
     "tools": [],  # Injected in net_deepagent.py from the memory_episode_* MCP tools
+    "enabled":True, #TODO control it in future using the cli or UI toggle
 }

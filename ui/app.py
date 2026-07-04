@@ -348,7 +348,7 @@ def save_before_new_task():
     
     col1, col2, col3 = st.columns(3)
     with col1:
-        if st.button("💾 Save & New", use_container_width=True):
+        if st.button("💾 Save & New", width="stretch"):
             # Update metadata with title
             agent_service.session_manager.update_session_metadata(
                 st.session_state.session_id, 
@@ -365,7 +365,7 @@ def save_before_new_task():
             st.rerun()
             
     with col2:
-        if st.button("🗑️ Discard & New", use_container_width=True):
+        if st.button("🗑️ Discard & New", width="stretch"):
             # Delete from disk and memory
             run_async(agent_service.delete_saved_session(st.session_state.session_id))
             st.session_state.session_id = str(uuid.uuid4())
@@ -374,7 +374,7 @@ def save_before_new_task():
             st.rerun()
             
     with col3:
-        if st.button("✖️ Cancel", use_container_width=True):
+        if st.button("✖️ Cancel", width="stretch"):
             st.rerun()
 
 @st.dialog("Skill Editor")
@@ -424,7 +424,7 @@ def add_skill_dialog(existing_name=None, existing_content=""):
     compatibility = st.text_area("Compatibility", value=comp_val)
     skill_content = st.text_area("Markdown Body *", value=markdown_body, height=400, help="Markdown content")
     
-    if st.button("Save Skill", use_container_width=True):
+    if st.button("Save Skill", width="stretch"):
         if not skill_name or not description or not skill_content:
             st.error("Name, Description, and Markdown Body are mandatory fields.")
         else:
@@ -492,7 +492,7 @@ def add_subagent_dialog(existing_data=None):
     include_tools = st.text_input("Include Tools (comma separated)", value=",".join(existing_data.get("include_tools", [])))
     skills = st.text_input("Skills (comma separated)", value=",".join(existing_data.get("skills", [])))
     
-    if st.button("Save Subagent", use_container_width=True):
+    if st.button("Save Subagent", width="stretch"):
         if agent_name:
             subagent_data = {
                 "name": agent_name,
@@ -704,7 +704,7 @@ with st.sidebar:
     st.markdown("<br>", unsafe_allow_html=True)
 
     # New task button
-    if st.button("🆕 New Task", use_container_width=True):
+    if st.button("🆕 New Task", width="stretch"):
         history = agent_service.get_session_history(st.session_state.session_id)
         if history:
             save_before_new_task()
@@ -746,7 +746,7 @@ with st.sidebar:
         if selected_session_id != st.session_state.session_id:
             col1, col2 = st.columns(2)
             with col1:
-                if st.button("🔄 Switch", use_container_width=True):
+                if st.button("🔄 Switch", width="stretch"):
                     if run_async(agent_service.load_saved_session(selected_session_id)):
                         st.session_state.session_id = selected_session_id
                         # Load uploaded files info from metadata
@@ -757,7 +757,7 @@ with st.sidebar:
                     else:
                         st.error("Failed to load session")
             with col2:
-                if st.button("🗑️ Delete", use_container_width=True):
+                if st.button("🗑️ Delete", width="stretch"):
                     if run_async(agent_service.delete_saved_session(selected_session_id)):
                         st.success("Deleted")
                         st.rerun()
@@ -866,7 +866,7 @@ with tab1:
         )
     
     with col2:
-        send_button = st.button("Send 📤", use_container_width=True)
+        send_button = st.button("Send 📤", width="stretch")
         
     # Auto-transcribe if new audio given
     if voice_audio is not None and voice_audio != st.session_state.get('last_audio'):
@@ -992,7 +992,7 @@ with tab2:
             if st.button(
                 "🧠 Parse & Schedule with AI",
                 key="automata_nlp_btn",
-                use_container_width=True,
+                width="stretch",
             ):
                 if nlp_text.strip():
                     with st.spinner("🧠 AI is parsing your request..."):
@@ -1081,7 +1081,7 @@ with tab2:
             if st.button(
                 "➕ Schedule Task",
                 key="automata_struct_btn",
-                use_container_width=True,
+                width="stretch",
             ):
                 if auto_prompt.strip() and auto_interval_s > 0:
                     with st.spinner("⏳ Scheduling..."):
@@ -1166,15 +1166,15 @@ with tab2:
                 btn_c1, btn_c2, btn_c3, btn_c4 = st.columns(4)
                 with btn_c1:
                     if _tenabled:
-                        if st.button("⏹ Stop", key=f"auto_stop_{_tid}", use_container_width=True):
+                        if st.button("⏹ Stop", key=f"auto_stop_{_tid}", width="stretch"):
                             agent_service.automata_stop_task(_tid)
                             st.rerun()
                     else:
-                        if st.button("▶️ Resume", key=f"auto_resume_{_tid}", use_container_width=True):
+                        if st.button("▶️ Resume", key=f"auto_resume_{_tid}", width="stretch"):
                             agent_service.automata_resume_task(_tid)
                             st.rerun()
                 with btn_c2:
-                    if st.button("🗑️ Remove", key=f"auto_remove_{_tid}", use_container_width=True):
+                    if st.button("🗑️ Remove", key=f"auto_remove_{_tid}", width="stretch"):
                         agent_service.automata_remove_task(_tid)
                         st.rerun()
                 with btn_c3:
@@ -1186,7 +1186,7 @@ with tab2:
                         label_visibility="collapsed",
                     )
                 with btn_c4:
-                    if st.button("⟳ Update", key=f"auto_upd_btn_{_tid}", use_container_width=True):
+                    if st.button("⟳ Update", key=f"auto_upd_btn_{_tid}", width="stretch"):
                         agent_service.automata_update_interval(_tid, int(_new_ival))
                         st.rerun()
 
@@ -1289,7 +1289,7 @@ with tab6:
     with col1:
         st.caption("Discover and communicate with specialized remote agents")
     with col2:
-        if st.button("🔄 Refresh", key="refresh_a2a", use_container_width=True):
+        if st.button("🔄 Refresh", key="refresh_a2a", width="stretch"):
             with st.spinner("Refreshing agents..."):
                 run_async(agent_service.refresh_a2a_agents())
             st.rerun()
@@ -1369,7 +1369,7 @@ with tab7:
     with col1:
         st.caption("Manage skills conforming to the AgentSkills.io specification")
     with col2:
-        if st.button("➕ Add New Skill", use_container_width=True):
+        if st.button("➕ Add New Skill", width="stretch"):
             add_skill_dialog()
             
     st.markdown("---")
@@ -1404,10 +1404,10 @@ with tab8:
     with col1:
         st.caption("Manage subagents")
     with col2:
-        if st.button("➕ Add New Subagent", use_container_width=True):
+        if st.button("➕ Add New Subagent", width="stretch"):
             add_subagent_dialog()
     with col3:
-        if st.button("🔄 Reload Main Agent", use_container_width=True):
+        if st.button("🔄 Reload Main Agent", width="stretch"):
             with st.spinner("Reloading main agent..."):
                 try:
                     run_async(agent_service.initialize(
@@ -1745,7 +1745,7 @@ Evaluate based on the objective stated. If you cannot determine a grade confiden
                         key=f"it_submit_objective_{selected_task_id}"
                     )
 
-                    if st.form_submit_button("📋 Submit for Evaluation", use_container_width=True):
+                    if st.form_submit_button("📋 Submit for Evaluation", width="stretch"):
                         if not it_objective.strip():
                             st.error("Task objective is required.")
                         elif it_db is None:
@@ -1967,7 +1967,7 @@ Evaluate based on the objective stated. If you cannot determine a grade confiden
                                     key=f"d_llm_used_{tid}"
                                 )
 
-                                if st.form_submit_button("✅ Submit Evaluation", use_container_width=True):
+                                if st.form_submit_button("✅ Submit Evaluation", width="stretch"):
                                     run_async(it_db.add_evaluation(
                                         task_id=tid,
                                         dim_objective_achievement=d_obj,
@@ -2047,7 +2047,7 @@ Evaluate based on the objective stated. If you cannot determine a grade confiden
                             ]
                             st.dataframe(
                                 pd.DataFrame(cat_data).set_index("Category"),
-                                use_container_width=True
+                                width="stretch"
                             )
 
                     st.markdown("---")
@@ -2142,7 +2142,7 @@ with tab10:
         run_disabled = (topo_mode == "EVE-NG Lab Path" and not lab_path_input) or \
                        (topo_mode == "Upload PNG Image" and not image_bytes)
 
-        if st.button("🚀 Run Campaign", disabled=run_disabled, use_container_width=True, key="fgs_run_btn"):
+        if st.button("🚀 Run Campaign", disabled=run_disabled, width="stretch", key="fgs_run_btn"):
             st.session_state.fgs_status = "starting"
             st.session_state.fgs_last_result = None
             st.session_state.fgs_poll_count = 0
@@ -2332,7 +2332,7 @@ with tab10:
                 )
                 if st.button(
                     "▶️ Trigger NOC Agent",
-                    use_container_width=True,
+                    width="stretch",
                     type="primary",
                     key="fgs_trigger_btn",
                 ):
@@ -2417,7 +2417,7 @@ with tab10:
                     font=dict(color='#94a3b8'),
                     height=280,
                 )
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, width="stretch")
             except ImportError:
                 st.info("Install plotly for radar chart visualization.")
 
@@ -2439,7 +2439,7 @@ with tab10:
                     "See full output below",
                 ],
             }
-            st.dataframe(pd.DataFrame(gt_vs_agent).set_index(""), use_container_width=True)
+            st.dataframe(pd.DataFrame(gt_vs_agent).set_index(""), width="stretch")
 
             # Judge reasoning
             reasoning = eval_d.get("llm_judge_reasoning", "")
@@ -2494,7 +2494,7 @@ with tab10:
                 margin=dict(l=20, r=20, t=10, b=30),
                 font=dict(color='#94a3b8'),
             )
-            st.plotly_chart(fig2, use_container_width=True)
+            st.plotly_chart(fig2, width="stretch")
 
             # History table
             df = pd.DataFrame([{
@@ -2506,7 +2506,7 @@ with tab10:
                 "Verdict": h["verdict"],
                 "Date": h["timestamp"][:19],
             } for h in fgs_history_data])
-            st.dataframe(df, use_container_width=True, hide_index=True)
+            st.dataframe(df, width="stretch", hide_index=True)
         else:
             st.caption("No campaign history yet. Run your first campaign above.")
 
