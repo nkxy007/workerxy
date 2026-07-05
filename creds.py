@@ -14,6 +14,8 @@ TAVILY_SEARCH_KEY = ""
 GEMINI_KEY = ""
 GROK_KEY = ""
 DEEPSEEK_API_KEY = ""
+LLM_PROXY_API_KEY = ""
+LLM_PROXY_BASE_URL = ""
 DISCORDID = ""
 DISCORD_API_THINGY = ""
 DISCORD_API_KEY = ""
@@ -65,6 +67,10 @@ try:
             os.environ["DISCORDID"] = DISCORDID
         if DISCORD_API_KEY:
             os.environ["DISCORD_API_KEY"] = DISCORD_API_KEY
+        if LLM_PROXY_API_KEY:
+            os.environ["LLM_PROXY_API_KEY"] = LLM_PROXY_API_KEY
+        if LLM_PROXY_BASE_URL:
+            os.environ["LLM_PROXY_BASE_URL"] = LLM_PROXY_BASE_URL
 except Exception as e:
     logging.error(f"CRITICAL: Failed to parse credentials file {CREDS_FILE}: {e}")
     sys.exit(1)

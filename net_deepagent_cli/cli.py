@@ -1,6 +1,7 @@
 import asyncio
 import argparse
 import sys
+import os
 from pathlib import Path
 from net_deepagent_cli.config import AgentConfig
 from net_deepagent_cli.ui import TerminalUI
@@ -38,12 +39,18 @@ async def run_cli():
     parser.add_argument("--version", action="version", version=f"workerxy {get_version()}")
     
     from net_deepagent import AVAILABLE_MODELS
-    model_hints = f"Available standard models: {', '.join(AVAILABLE_MODELS.keys())}. (Dynamic prefixes 'airgap-*' and 'ollama-*' are also supported)."
+    model_hints = (
+        f"Available standard models: {', '.join(AVAILABLE_MODELS.keys())}. "
+        "Dynamic prefixes: 'airgap-*', 'ollama-*', 'proxied-<model>'. "
+        "Use --llm-proxy-base-url and optionally --llm-proxy-no-verify for proxied-* models."
+    )
     
     parser.add_argument("--agent", default="net-agent", help="Agent name (used for history and config)")
     parser.add_argument("--model", default="gpt-5-mini", help=f"Main model to use. {model_hints}")
     parser.add_argument("--subagent-model", default="gpt-5-mini", help=f"Subagent model to use. {model_hints}")
     parser.add_argument("--design-model", default="gpt-5.1", help=f"Design model to use. {model_hints}")
+    parser.add_argument("--drift-model", default=os.getenv("DRIFT_LLM", "gpt-5-mini"), help=f"Model to use for context drift detection. {model_hints}")
+    parser.add_argument("--embedding-model", default=os.getenv("EMBEDDING_MODEL", "text-embedding-3-small"), help=f"Model to use for embeddings. {model_hints}")
     parser.add_argument("--mcp-server-url", default=None, help="Optional runtime-injected MCP server URL")
     parser.add_argument("--auto-approve", action="store_true", help="Auto-approve all tool calls")
     parser.add_argument("--automatic-context-detection", action="store_true", help="Proactively detect topic drift")
@@ -52,6 +59,19 @@ async def run_cli():
     parser.add_argument("--monitor", default=None, choices=["DEBUG", "INFO", "NOTICE", "WARNING", "ERROR", "CRITICAL"], help="Set the log level for screen/console output only (default: matches --log-level)")
     parser.add_argument("--hashicorp", action="store_true", help="Use HashiCorp Vault for credentials")
     parser.add_argument("--monitorability", action="store_true", help="Enable monitorability tracking (accuracy & efficiency recording)")
+    parser.add_argument(
+        "--llm-proxy-base-url",
+        default=None,
+        help="Base URL of the LLM proxy/gateway (e.g. https://api.portkey.ai/v1). "
+             "Required when using proxied-* models. Overrides LLM_PROXY_BASE_URL env var.",
+    )
+    parser.add_argument(
+        "--llm-proxy-no-verify",
+        action="store_true",
+        default=False,
+        help="Disable SSL certificate verification for the LLM proxy. "
+             "Use this when the proxy uses self-signed certificates (e.g. Portkey in an air-gapped network).",
+    )
     
     args = parser.parse_args()
 
@@ -95,7 +115,9 @@ async def run_cli():
             auto_approve=args.auto_approve,
             ui=ui,
             extra_tools=[],
-            use_hashicorp=args.hashicorp
+            use_hashicorp=args.hashicorp,
+            llm_proxy_base_url=args.llm_proxy_base_url,
+            llm_proxy_ssl_verify=False if args.llm_proxy_no_verify else None
         )
         
         ui.print_message("Agent initialized successfully.", role="system")

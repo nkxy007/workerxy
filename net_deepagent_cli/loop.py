@@ -40,7 +40,15 @@ async def interactive_loop(agent, args, ui: TerminalUI):
     messages: List[Any] = []
     
     # Initialize Drift Detector if flag is set
-    drift_detector = TopicDriftDetector() if getattr(args, 'automatic_context_detection', False) else None
+    if getattr(args, 'automatic_context_detection', False):
+        drift_detector = TopicDriftDetector(
+            model_name=getattr(args, 'drift_model', None),
+            embedding_model_name=getattr(args, 'embedding_model', None),
+            proxy_base_url=getattr(args, 'llm_proxy_base_url', None),
+            proxy_ssl_verify=not getattr(args, 'llm_proxy_no_verify', False)
+        )
+    else:
+        drift_detector = None
     
     # Initialize Association Engine (Lookback)
     lookback_window = getattr(args, 'association_window', 5)

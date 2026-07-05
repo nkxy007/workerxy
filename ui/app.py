@@ -315,6 +315,20 @@ if 'selected_model' not in st.session_state:
     st.session_state.selected_model = agent_service.get_default_models()['main_model']
 if 'selected_subagent_model' not in st.session_state:
     st.session_state.selected_subagent_model = agent_service.get_default_models().get('subagent_model', agent_service.get_available_models()[0] if agent_service.get_available_models() else None)
+if 'proxy_base_url' not in st.session_state:
+    st.session_state.proxy_base_url = None
+if 'proxy_no_verify' not in st.session_state:
+    st.session_state.proxy_no_verify = False
+if 'proxy_enabled' not in st.session_state:
+    st.session_state.proxy_enabled = False
+if 'proxy_main_model_name' not in st.session_state:
+    st.session_state.proxy_main_model_name = ""
+if 'proxy_subagent_model_name' not in st.session_state:
+    st.session_state.proxy_subagent_model_name = ""
+if 'previous_main_model' not in st.session_state:
+    st.session_state.previous_main_model = agent_service.get_default_models()['main_model']
+if 'previous_subagent_model' not in st.session_state:
+    st.session_state.previous_subagent_model = agent_service.get_default_models().get('subagent_model', agent_service.get_available_models()[0] if agent_service.get_available_models() else None)
 if 'uploaded_docs' not in st.session_state:
     st.session_state.uploaded_docs = []
 if 'uploaded_diagrams' not in st.session_state:
@@ -528,36 +542,121 @@ with st.sidebar:
     # Model selection
     st.subheader("⚙️ Model Selection")
     available_models = agent_service.get_available_models()
-    selected_model = st.selectbox(
+    
+    std_selected_model = st.selectbox(
         "Main Model",
         options=available_models,
-        index=available_models.index(st.session_state.selected_model) if st.session_state.selected_model in available_models else 0,
-        help="Select the AI model to use for main agent"
+        index=available_models.index(st.session_state.previous_main_model) if st.session_state.previous_main_model in available_models else 0,
+        help="Select the AI model to use for main agent",
+        disabled=st.session_state.proxy_enabled
     )
     
-    selected_subagent_model = st.selectbox(
+    std_selected_subagent = st.selectbox(
         "Subagent Model",
         options=available_models,
-        index=available_models.index(st.session_state.selected_subagent_model) if st.session_state.selected_subagent_model in available_models else 0,
-        help="Select the AI model to use for subagents (e.g. browser agent)"
+        index=available_models.index(st.session_state.previous_subagent_model) if st.session_state.previous_subagent_model in available_models else 0,
+        help="Select the AI model to use for subagents (e.g. browser agent)",
+        disabled=st.session_state.proxy_enabled
     )
     
-    # Re-initialize agent if models have changed
+    st.divider()
+    st.caption("🔀 LLM Proxy / Gateway")
+    
+    proxy_enabled = st.toggle("Enable LLM Proxy / Gateway", value=st.session_state.proxy_enabled, key="proxy_enabled_toggle")
+    
+    if proxy_enabled:
+        proxy_main_model_name = st.text_input(
+            "Main Proxy Model Name",
+            value=st.session_state.proxy_main_model_name,
+            placeholder="e.g. gpt-4o",
+            help="Downstream main model name to route via the LLM proxy.",
+        )
+        
+        proxy_subagent_model_name = st.text_input(
+            "Subagent Proxy Model Name",
+            value=st.session_state.proxy_subagent_model_name,
+            placeholder="e.g. claude-3-5-sonnet",
+            help="Downstream subagent model name to route via the LLM proxy.",
+        )
+        
+        proxy_base_url = st.text_input(
+            "Proxy Base URL",
+            value=st.session_state.proxy_base_url or "",
+            placeholder="https://api.portkey.ai/v1",
+            help="Base URL of your LLM proxy/gateway.",
+        )
+        
+        proxy_no_verify = st.checkbox(
+            "Disable SSL Verification",
+            value=st.session_state.proxy_no_verify,
+            help="Disable SSL cert verification. Use for proxies with self-signed certs.",
+        )
+    else:
+        proxy_main_model_name = st.session_state.proxy_main_model_name
+        proxy_subagent_model_name = st.session_state.proxy_subagent_model_name
+        proxy_base_url = st.session_state.proxy_base_url
+        proxy_no_verify = st.session_state.proxy_no_verify
+
     models_changed = False
-    if selected_model != st.session_state.selected_model:
-        st.session_state.selected_model = selected_model
+    
+    if proxy_enabled != st.session_state.proxy_enabled:
+        st.session_state.proxy_enabled = proxy_enabled
         models_changed = True
         
-    if selected_subagent_model != st.session_state.selected_subagent_model:
-        st.session_state.selected_subagent_model = selected_subagent_model
+    if std_selected_model != st.session_state.previous_main_model:
+        st.session_state.previous_main_model = std_selected_model
+        if not proxy_enabled:
+            models_changed = True
+            
+    if std_selected_subagent != st.session_state.previous_subagent_model:
+        st.session_state.previous_subagent_model = std_selected_subagent
+        if not proxy_enabled:
+            models_changed = True
+
+    if proxy_enabled:
+        if proxy_main_model_name != st.session_state.proxy_main_model_name:
+            st.session_state.proxy_main_model_name = proxy_main_model_name
+            models_changed = True
+            
+        if proxy_subagent_model_name != st.session_state.proxy_subagent_model_name:
+            st.session_state.proxy_subagent_model_name = proxy_subagent_model_name
+            models_changed = True
+            
+        if proxy_base_url != (st.session_state.proxy_base_url or ''):
+            st.session_state.proxy_base_url = proxy_base_url
+            models_changed = True
+    
+        if proxy_no_verify != st.session_state.proxy_no_verify:
+            st.session_state.proxy_no_verify = proxy_no_verify
+            models_changed = True
+
+    if proxy_enabled:
+        final_main_model = f"proxied-{proxy_main_model_name.strip()}" if proxy_main_model_name else st.session_state.previous_main_model
+        final_subagent_model = f"proxied-{proxy_subagent_model_name.strip()}" if proxy_subagent_model_name else st.session_state.previous_subagent_model
+    else:
+        final_main_model = st.session_state.previous_main_model
+        final_subagent_model = st.session_state.previous_subagent_model
+
+    if final_main_model != st.session_state.selected_model:
+        st.session_state.selected_model = final_main_model
         models_changed = True
+        
+    if final_subagent_model != st.session_state.selected_subagent_model:
+        st.session_state.selected_subagent_model = final_subagent_model
+        models_changed = True
+
+    if proxy_enabled and (proxy_main_model_name or proxy_subagent_model_name):
+        st.caption(f"Active Main: `{final_main_model}`")
+        st.caption(f"Active Subagent: `{final_subagent_model}`")
         
     if models_changed:
         with st.spinner("Re-initializing agent with new models..."):
             try:
                 run_async(agent_service.initialize(
                     main_model=st.session_state.selected_model,
-                    subagent_model=st.session_state.selected_subagent_model
+                    subagent_model=st.session_state.selected_subagent_model,
+                    llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
+                    llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None
                 ))
                 st.success("Agent models updated!")
             except Exception as e:
@@ -1412,7 +1511,9 @@ with tab8:
                 try:
                     run_async(agent_service.initialize(
                         main_model=st.session_state.selected_model,
-                        subagent_model=st.session_state.selected_subagent_model
+                        subagent_model=st.session_state.selected_subagent_model,
+                        llm_proxy_base_url=st.session_state.get('proxy_base_url') or None,
+                        llm_proxy_ssl_verify=False if st.session_state.get('proxy_no_verify') else None
                     ))
                     st.success("Main agent reloaded successfully!")
                 except Exception as e:
@@ -1530,7 +1631,9 @@ with tab9:
                     try:
                         run_async(agent_service.initialize(
                             main_model=st.session_state.selected_model,
-                            subagent_model=st.session_state.selected_subagent_model
+                            subagent_model=st.session_state.selected_subagent_model,
+                            llm_proxy_base_url=st.session_state.get('proxy_base_url') or None,
+                            llm_proxy_ssl_verify=False if st.session_state.get('proxy_no_verify') else None
                         ))
                     except Exception as e:
                         st.error(f"Failed to reload agent: {str(e)}")

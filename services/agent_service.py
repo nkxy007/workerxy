@@ -93,6 +93,8 @@ class AgentService:
         main_model: Optional[str] = None,
         subagent_model: Optional[str] = None,
         design_model: Optional[str] = None,
+        llm_proxy_base_url: Optional[str] = None,
+        llm_proxy_ssl_verify: Optional[bool] = None,
     ):
         """
         Initialize the agent with specified configuration.
@@ -151,6 +153,8 @@ class AgentService:
                 subagent_model_name=self.default_subagent_model,
                 design_model_name=self.default_design_model,
                 extra_tools=self.a2a_tools,
+                llm_proxy_base_url=llm_proxy_base_url,
+                llm_proxy_ssl_verify=llm_proxy_ssl_verify,
             )
             
             # --- NEW FIX: Update AutomataManager if it's already running ---

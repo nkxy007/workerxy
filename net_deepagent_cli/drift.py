@@ -12,16 +12,33 @@ class TopicDriftDetector:
     Detects if the current user input significantly deviates from the session history
     using both weighted embeddings and AI-based relevance to the last assistant response.
     """
-    def __init__(self, threshold: float = 0.65, decay_factor: float = 0.8):
+    def __init__(self, threshold: float = 0.57, decay_factor: float = 0.8,
+                 model_name: Optional[str] = None, embedding_model_name: Optional[str] = None,
+                 proxy_base_url: Optional[str] = None, proxy_ssl_verify: Optional[bool] = None):
         self.threshold = threshold
         self.decay_factor = decay_factor
         
-        # Load model name from environment variable
-        self.model_name = os.getenv("DRIFT_LLM", "gpt-5-mini")
+        self.model_name = model_name or os.getenv("DRIFT_LLM", "gpt-5-mini")
+        self.embedding_model_name = embedding_model_name or os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
+        
+        llm_kwargs = {}
+        emb_kwargs = {}
+        
+        if self.model_name.startswith("proxied-"):
+            if proxy_base_url is not None:
+                llm_kwargs["base_url"] = proxy_base_url
+            if proxy_ssl_verify is not None:
+                llm_kwargs["ssl_verify"] = proxy_ssl_verify
+                
+        if self.embedding_model_name.startswith("proxied-"):
+            if proxy_base_url is not None:
+                emb_kwargs["base_url"] = proxy_base_url
+            if proxy_ssl_verify is not None:
+                emb_kwargs["ssl_verify"] = proxy_ssl_verify
         
         try:
-            self.embedder = LLMFactory.get_embeddings()
-            self.llm = LLMFactory.get_llm(self.model_name)
+            self.embedder = LLMFactory.get_embeddings(self.embedding_model_name, **emb_kwargs)
+            self.llm = LLMFactory.get_llm(self.model_name, **llm_kwargs)
         except Exception as e:
             logger.warning(f"Failed to initialize drift detector components: {e}")
             self.embedder = None
@@ -56,10 +73,15 @@ class TopicDriftDetector:
             "On a scale of 0.0 to 1.0, how relevant or related is the user's new question to the previous interaction? "
             "Consider if it's a follow-up, clarification, or directly relates to the context just discussed.\n"
             "Return ONLY a numeric score between 0.0 and 1.0."
+            "if the questions are in the same domain you can be biased in assigning your score"
         )
         try:
             response = await self.llm.ainvoke(prompt)
-            content = response.content.strip()
+            if isinstance(response.content, list):
+                content = "".join(item.get("text", "") if isinstance(item, dict) else str(item) for item in response.content).strip()
+            else:
+                content = str(response.content).strip()
+                
             # Extract number from response
             import re
             match = re.search(r"([0-9]*\.?[0-9]+)", content)

@@ -31,6 +31,8 @@ class LLMFactory:
             return "airgap"
         elif model_name_lower.startswith("ollama"):
             return "ollama"
+        elif model_name_lower.startswith("proxied-"):
+            return "llm_proxy"
         # Default to openai for unrecognized prefixes
         return "openai"
 
@@ -101,6 +103,37 @@ class LLMFactory:
                 **kwargs
             )
 
+        elif provider == "llm_proxy":
+            from langchain_openai import ChatOpenAI
+            import httpx
+            from utils.credentials_helper import get_credential
+
+            proxy_api_key  = kwargs.pop("api_key", None) or get_credential("LLM_PROXY_API_KEY")
+            proxy_base_url = kwargs.pop("base_url", None) or get_credential("LLM_PROXY_BASE_URL")
+            
+            ssl_verify = kwargs.pop("ssl_verify", None)
+            if ssl_verify is None:
+                env_val = get_credential("LLM_PROXY_VERIFY_SSL") or "true"
+                ssl_verify = env_val.strip().lower() not in ("false", "0", "no")
+
+            if not proxy_base_url:
+                raise ValueError(
+                    "LLM proxy base URL is required. Set LLM_PROXY_BASE_URL env var "
+                    "or pass --llm-proxy-base-url from CLI / the UI field."
+                )
+
+            # Strip "proxied-" prefix to get clean downstream model name
+            downstream_model = model_name[len("proxied-"):] if model_name.startswith("proxied-") else model_name
+
+            return ChatOpenAI(
+                model=downstream_model,
+                api_key=proxy_api_key,
+                base_url=proxy_base_url,
+                http_client=httpx.Client(verify=ssl_verify),
+                http_async_client=httpx.AsyncClient(verify=ssl_verify),
+                **kwargs
+            )
+
         elif provider == "deepseek":
             from langchain_deepseek import ChatDeepSeek
             return ChatDeepSeek(
@@ -128,6 +161,37 @@ class LLMFactory:
             from langchain_google_genai import GoogleGenerativeAIEmbeddings
             logger.info(f"Initializing GoogleGenerativeAIEmbeddings: model={model_name}")
             return GoogleGenerativeAIEmbeddings(model=model_name, **kwargs)
+        elif provider == "llm_proxy":
+            from langchain_openai import OpenAIEmbeddings
+            import httpx
+            from utils.credentials_helper import get_credential
+
+            proxy_api_key  = kwargs.pop("api_key", None) or get_credential("LLM_PROXY_API_KEY")
+            proxy_base_url = kwargs.pop("base_url", None) or get_credential("LLM_PROXY_BASE_URL")
+            
+            ssl_verify = kwargs.pop("ssl_verify", None)
+            if ssl_verify is None:
+                env_val = get_credential("LLM_PROXY_VERIFY_SSL") or "true"
+                ssl_verify = env_val.strip().lower() not in ("false", "0", "no")
+
+            if not proxy_base_url:
+                raise ValueError(
+                    "LLM proxy base URL is required. Set LLM_PROXY_BASE_URL env var "
+                    "or pass --llm-proxy-base-url from CLI / the UI field."
+                )
+
+            # Strip "proxied-" prefix to get clean downstream model name
+            downstream_model = model_name[len("proxied-"):] if model_name.startswith("proxied-") else model_name
+
+            logger.info(f"Initializing proxied OpenAIEmbeddings: model={downstream_model}")
+            return OpenAIEmbeddings(
+                model=downstream_model,
+                api_key=proxy_api_key,
+                base_url=proxy_base_url,
+                http_client=httpx.Client(verify=ssl_verify),
+                http_async_client=httpx.AsyncClient(verify=ssl_verify),
+                **kwargs
+            )
         
         # Default fallback
         from langchain_openai import OpenAIEmbeddings

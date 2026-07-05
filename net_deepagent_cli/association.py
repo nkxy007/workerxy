@@ -175,6 +175,10 @@ class InteractionAssociationEngine:
             )),
             HumanMessage(content=user_input)
         ]
+        def _extract_text(msg_content: Any) -> str:
+            if isinstance(msg_content, list):
+                return "".join(item.get("text", "") if isinstance(item, dict) else str(item) for item in msg_content).strip()
+            return str(msg_content).strip()
 
         try:
             # Simple 1-step tool loop for speed
@@ -189,9 +193,9 @@ class InteractionAssociationEngine:
                 
                 # Get final verdict after tool results
                 final_resp = await researcher_llm.ainvoke(messages + [response] + tool_msg)
-                content = final_resp.content.strip()
+                content = _extract_text(final_resp.content)
             else:
-                content = response.content.strip()
+                content = _extract_text(response.content)
             
             logger.info(f"Researcher raw output: {content}")
 

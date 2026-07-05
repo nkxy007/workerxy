@@ -91,6 +91,8 @@ claude_sonnet_4_8_high_model = LLMFactory.get_llm(model_name="claude-sonnet-4.8"
 claude_fable_5_medium_model = LLMFactory.get_llm(model_name="claude-fable-5", api_key=get_credential("ANTHROPIC_KEY"), reasoning={"effort": "medium"})
 claude_fable_5_high_model = LLMFactory.get_llm(model_name="claude-fable-5", api_key=get_credential("ANTHROPIC_KEY"), reasoning={"effort": "high"})
 
+# Portkey proxied models 
+
 # Global callback for user clarification (can be overridden by UI)
 _user_clarification_callback: Optional[Callable[[str, str], str]] = None
 
@@ -397,6 +399,8 @@ async def create_network_agent(
     tool_wrapper: Optional[Callable[[List[Any]], List[Any]]] = None,
     custom_middlewares: List[Any] = None,
     use_hashicorp: bool = False,
+    llm_proxy_base_url: Optional[str] = None,
+    llm_proxy_ssl_verify: Optional[bool] = None,
 ):
     """
     Create and configure the network deep agent with subagents.
@@ -561,6 +565,13 @@ async def create_network_agent(
             return LLMFactory.get_llm(model_name=m_name, api_key=get_credential("AIRGAP_API_KEY"))
         elif m_name.startswith("ollama"):
             return LLMFactory.get_llm(model_name=m_name)
+        elif m_name.startswith("proxied-"):
+            extra = {}
+            if llm_proxy_base_url is not None:
+                extra["base_url"] = llm_proxy_base_url
+            if llm_proxy_ssl_verify is not None:
+                extra["ssl_verify"] = llm_proxy_ssl_verify
+            return LLMFactory.get_llm(model_name=m_name, **extra)
         return fallback
 
     main_model = _resolve_model(main_model_name, thinking_model_mini)

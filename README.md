@@ -203,6 +203,23 @@ WorkerXY supports advanced credential management to keep your API keys secure. Y
 
 For full setup instructions, see the [Vault Setup Guide](file:///home/<user>/workspace/workerxy/documentation/VAULT_SETUP.md).
 
+## 🔀 LLM Proxy / Gateway Support
+
+WorkerXY supports routing models through generic LLM gateways (like Portkey or LiteLLM) using the `proxied-` model prefix.
+
+**Required Credentials (`~/.net-deepagent/creds.json` or Vault):**
+- `LLM_PROXY_API_KEY`: Your proxy's API key.
+- `LLM_PROXY_BASE_URL`: Your proxy's base URL (e.g., `https://api.portkey.ai/v1`).
+
+**Usage in CLI:**
+```bash
+workerxy cli --model proxied-gpt-4o --llm-proxy-base-url https://api.portkey.ai/v1
+```
+*(Optionally use `--llm-proxy-no-verify` if your proxy uses self-signed certificates, such as Portkey in an air-gapped network).*
+
+**Usage in UI:**
+Open the **Model Selection** sidebar, fill in the **Proxy Model Name** (e.g., `gpt-4o`) and **Proxy Base URL**, and the agent will automatically re-initialize.
+
 ## 🚀 Activation Matrix
 
 After installation and initialization, start your components using the `workerxy` multi-tool CLI.
