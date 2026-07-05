@@ -85,3 +85,37 @@ def dispatch_clarification_webhook(
             if logger:
                 logger.error(f"Slack clarification webhook failed: {e}")
 
+async def dispatch_security_alert_webhook(
+    tool_names: str,
+    reason: str,
+    logger: Optional[Any] = None
+) -> None:
+    """
+    Dispatch a webhook notification when the Tool Call Monitor flags a tool as UNSAFE.
+    """
+    notification_msg = (
+        f"⚠️ **Security Alert:** The Tool Call Monitor blocked the following tools from executing: `{tool_names}`.\n"
+        f"**Reason:** {reason}\n\n"
+        f"Please check the chat UI to review and explicitly reply with `APPROVE` if necessary."
+    )
+    
+    # 1. Discord Webhook
+    discord_webhook_url = os.environ.get("DISCORD_PERMISSION_WEBHOOK") or getattr(creds, "DISCORD_PERMISSION_WEBHOOK", None)
+    if discord_webhook_url:
+        try:
+            async with aiohttp.ClientSession() as session:
+                await session.post(discord_webhook_url, json={"content": notification_msg})
+        except Exception as e:
+            if logger:
+                logger.error(f"Failed to send Discord security alert webhook: {e}")
+
+    # 2. Slack Webhook
+    slack_webhook_url = os.environ.get("SLACK_PERMISSION_WEBHOOK") or getattr(creds, "SLACK_PERMISSION_WEBHOOK", None)
+    if slack_webhook_url:
+        try:
+            async with aiohttp.ClientSession() as session:
+                await session.post(slack_webhook_url, json={"text": notification_msg})
+        except Exception as e:
+            if logger:
+                logger.error(f"Failed to send Slack security alert webhook: {e}")
+

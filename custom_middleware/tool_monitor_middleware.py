@@ -103,18 +103,46 @@ Provide your reasoning on the next line starting with "Reason:".
                 logger.warning(f"Tool calls flagged as UNSAFE. Reason: {reason}")
                 
                 tool_names = ", ".join([tc.get("name", "unknown") for tc in last_message.tool_calls])
-                last_message.tool_calls = []
                 
                 alert_msg = f"\n\n[SECURITY ALERT]: The Tool Call Monitor blocked the execution of the following tools: {tool_names} because they were flagged as unsafe.\nReason: {reason}\nIf you are sure you want to proceed, please reply with 'APPROVE'."
                 
+                # Dispatch webhook notification asynchronously
+                try:
+                    import asyncio
+                    from net_deepagent_cli.communication.notifications import dispatch_security_alert_webhook
+                    asyncio.create_task(
+                        dispatch_security_alert_webhook(
+                            tool_names=tool_names,
+                            reason=reason,
+                            logger=logger
+                        )
+                    )
+                except Exception as webhook_e:
+                    logger.error(f"Failed to trigger security alert webhook: {webhook_e}")
+                
+                # Handle content correctly
                 if isinstance(last_message.content, str):
-                    last_message.content += alert_msg
+                    new_content = last_message.content + alert_msg
                 elif isinstance(last_message.content, list):
-                    last_message.content.append({"type": "text", "text": alert_msg})
+                    new_content = last_message.content.copy()
+                    new_content.append({"type": "text", "text": alert_msg})
                 else:
-                    last_message.content = alert_msg
+                    new_content = alert_msg
+
+                # Create a completely fresh AIMessage to strictly drop all tool call metadata (fixes OpenAI 400s)
+                new_msg = AIMessage(
+                    content=new_content,
+                    id=last_message.id, # Critical: keeping the same ID tells LangGraph to overwrite the old message
+                )
+                
+                if hasattr(last_message, 'usage_metadata'):
+                    new_msg.usage_metadata = last_message.usage_metadata
+                if hasattr(last_message, 'response_metadata'):
+                    new_msg.response_metadata = last_message.response_metadata
+                if hasattr(last_message, 'name') and last_message.name:
+                    new_msg.name = last_message.name
                     
-                return {"messages": [last_message]}
+                return {"messages": [new_msg]}
                 
             else:
                 logger.info("Tool calls judged as SAFE.")

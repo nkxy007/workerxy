@@ -108,6 +108,10 @@ WorkerXY leverages the **Model Context Protocol (MCP)** to interact with your st
 Run the agent with intelligent context detection and a specific model configuration:
 ```bash
 workerxy cli --model gpt-5.1-medium --subagent-model gpt-5.1-no-thinking --automatic-context-detection --association-window 5
+
+workerxy cli  --model gpt-5.1-medium --subagent-model gpt-5.1-medium --automatic-context-detection --association-window 50 --monitor INFO
+
+workerxy cli --model gpt-5.1-medium --subagent-model proxied-gpt-5.1-medium --automatic-context-detection --association-window 50 --monitor WARNING --llm-proxy-base-url https://10.10.10.1/api/v1 --llm-proxy-no-verify
 ```
 
 ### 🤖 Custom Headless Worker (RabbitMQ + A2A Server)

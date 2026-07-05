@@ -188,6 +188,7 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
             # we'll use astream with the messages
             
             last_message_count = len(messages)
+            last_message_content_length = 0
             
             # Build the full input state including any extra metadata (like chat_channel_id)
             input_state = {"messages": messages}
@@ -203,10 +204,28 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
             ):
                 if "messages" in chunk:
                     all_messages = chunk["messages"]
+                    
+                    # Handle mutations on the very last message (e.g. from ToolMonitorMiddleware)
+                    if len(all_messages) > 0 and len(all_messages) == last_message_count:
+                        last_msg = all_messages[-1]
+                        if isinstance(last_msg, AIMessage) and last_msg.content:
+                            current_len = len(last_msg.content)
+                            if current_len > last_message_content_length:
+                                # The message content grew (was mutated)
+                                if isinstance(last_msg.content, str):
+                                    new_text = last_msg.content[last_message_content_length:]
+                                    ui.print_message(new_text, role="assistant")
+                                elif isinstance(last_msg.content, list):
+                                    new_items = last_msg.content[last_message_content_length:]
+                                    for item in new_items:
+                                        if isinstance(item, dict) and item.get("type") == "text":
+                                            ui.print_message(item.get("text", ""), role="assistant")
+                                last_message_content_length = current_len
+                    
                     # If there are new messages, we process them
                     if len(all_messages) > last_message_count:
                         new_msgs = all_messages[last_message_count:]
-                        for msg in new_msgs:
+                        for idx, msg in enumerate(new_msgs):
                             if isinstance(msg, AIMessage):
                                 # Update token counts from standardized usage_metadata or legacy response_metadata
                                 total = 0
@@ -220,7 +239,17 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
                                     ui.total_tokens += total
 
                                 if msg.content:
-                                    ui.print_message(msg.content, role="assistant")
+                                    # If it's a string or list, print it safely
+                                    if isinstance(msg.content, str):
+                                        ui.print_message(msg.content, role="assistant")
+                                    elif isinstance(msg.content, list):
+                                        for item in msg.content:
+                                            if isinstance(item, dict) and item.get("type") == "text":
+                                                ui.print_message(item.get("text", ""), role="assistant")
+                                                
+                                    # Track content length for mutation detection (only for the very last message in the stream)
+                                    if idx == len(new_msgs) - 1:
+                                        last_message_content_length = len(msg.content)
                                 
                                 if hasattr(msg, "tool_calls") and msg.tool_calls:
                                     for tool_call in msg.tool_calls:
@@ -258,7 +287,8 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
                             elif isinstance(msg, AIMessage) and msg.content:
                                 # Final response is being generated
                                 progress.update(task, description="[bold blue]Finalizing response...[/bold blue]")
-                                ui.print_message(msg.content, role="assistant")
+                                if isinstance(msg.content, str):
+                                    ui.print_message(msg.content, role="assistant")
                                 
                         last_message_count = len(all_messages)
                         # Update the messages history for the loop
