@@ -673,6 +673,47 @@ with st.sidebar:
         st.rerun()
 
     st.markdown("---")
+    st.subheader("🛡️ Tool Call Monitor")
+    
+    from net_deepagent_cli.middleware_manager import MiddlewareManager
+    mw_manager = MiddlewareManager(st.session_state.get("agent_name", "net_deepagent"))
+    mw_config = mw_manager.list_all().get("tool_call_monitor", {})
+    
+    monitor_enabled = st.toggle(
+        "Enable Tool Call Monitor",
+        value=mw_config.get("enabled", False),
+        help="Intercept and check tool calls for safety using a judgement LLM."
+    )
+    
+    current_judge_model = mw_config.get("params", {}).get("judgement_model", "gpt-5-mini")
+    if monitor_enabled:
+        new_judge_model = st.text_input(
+            "Judgement Model Name", 
+            value=current_judge_model,
+            help="The model used to evaluate tool call safety."
+        )
+    else:
+        new_judge_model = current_judge_model
+        
+    if monitor_enabled != mw_config.get("enabled", False) or new_judge_model != current_judge_model:
+        mw_manager.toggle_middleware("tool_call_monitor", monitor_enabled)
+        if monitor_enabled and new_judge_model != current_judge_model:
+            mw_manager.update_middleware_params("tool_call_monitor", {"judgement_model": new_judge_model})
+            
+        with st.spinner("Re-initializing agent with updated middleware..."):
+            try:
+                run_async(agent_service.initialize(
+                    main_model=st.session_state.selected_model,
+                    subagent_model=st.session_state.selected_subagent_model,
+                    llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
+                    llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None
+                ))
+                st.success("Middleware updated!")
+            except Exception as e:
+                st.error(f"Failed to update middleware: {str(e)}")
+        st.rerun()
+
+    st.markdown("---")
 
     st.subheader("🎙️ Voice Settings")
     voice_model = st.selectbox(

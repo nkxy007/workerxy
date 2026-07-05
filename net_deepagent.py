@@ -674,7 +674,7 @@ async def create_network_agent(
     # but we include them here for completeness and future-proofing.
     for _sa in subagents:
         if isinstance(_sa, dict):
-            _sa["middleware"] = [log_before_calling_model, log_after_model, announce_tool_call, fallback_middleware]
+            _sa["middleware"] = [log_before_calling_model, log_after_model, announce_tool_call, fallback_middleware] + (custom_middlewares or [])
             _sa["model"] = subagent_model
 
 

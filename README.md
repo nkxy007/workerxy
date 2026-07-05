@@ -36,6 +36,7 @@ WorkerXY is a high-performance, agentic AI system designed to streamline network
 *   **NetPII Pseudonymization**: Automatically masks IPs, MACs, and URLs for privacy.
 *   **Context Pruning**: Intelligent summarization as you approach token limits (85% threshold).
 *   **Input Protection**: Integrated guardrails to prevent prompt injections.
+*   **Tool Call Monitor**: Intercepts tool calls and evaluates them for safety using a judgement LLM. Blocks unsafe executions and dynamically prompts the user for manual approval directly in the chat.
 
 ### 🎙️ Live Voice Assistant
 *   **Real-time Audio**: Bidirectional voice interface powered by Gemini Live.

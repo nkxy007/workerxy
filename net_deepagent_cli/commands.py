@@ -597,8 +597,33 @@ async def handle_middlewares(ui):
                 await configure_netcred_params(ui, manager)
             elif choice == "advanced_context":
                 await configure_context_params(ui, manager)
+            elif choice == "tool_call_monitor":
+                await configure_tool_monitor_params(ui, manager)
             else:
                 ui.print_message(f"No additional configuration available for {mw_cfg['name']}.", role="dim")
+
+async def configure_tool_monitor_params(ui, manager):
+    """Interactive menu for Tool Call Monitor parameters."""
+    from InquirerPy import inquirer
+    from InquirerPy.base.control import Choice
+    
+    ui.console.print("\n[bold cyan]--- Tool Call Monitor Configuration ---[/bold cyan]")
+    
+    all_mw = manager.list_all()
+    current_params = all_mw.get("tool_call_monitor", {}).get("params", {})
+    current_model = current_params.get("judgement_model", "gpt-5-mini")
+    
+    new_model = await inquirer.text(
+        message="Enter the judgement model name:",
+        default=current_model
+    ).execute_async()
+    
+    if new_model and new_model.strip() != "":
+        current_params["judgement_model"] = new_model.strip()
+        manager.update_middleware_params("tool_call_monitor", current_params)
+        ui.print_message(f"Tool Call Monitor model set to: {current_params['judgement_model']}", role="system")
+    else:
+        ui.print_message("Configuration cancelled.", role="system")
 
 async def configure_netpii_params(ui, manager):
     """Interactive menu for NetPII (Pseudonymizer) parameters."""

@@ -62,6 +62,15 @@ class MiddlewareManager:
                     "apply_to_ai_output": True,
                     "apply_to_tool_results": True
                 }
+            },
+            "tool_call_monitor": {
+                "name": "Tool Call Monitor",
+                "description": "Intercepts tool calls, checks them for safety using a judgement LLM, and asks for user approval if unsafe.",
+                "class_path": "custom_middleware.tool_monitor_middleware.ToolMonitorMiddleware",
+                "enabled": False,
+                "params": {
+                    "judgement_model": "gpt-5-mini"
+                }
             }
         }
         
