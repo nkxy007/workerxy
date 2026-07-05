@@ -217,9 +217,14 @@ class CampaignRunner:
             self._update_status(status)
 
             scenario_db = await fgs_db.get_scenario(scenario_id)
+            logger.info("agent has created a network scenario, for to test the agent")
+            logger.info("scenario_db: " + str(scenario_db))
             run_db = await fgs_db.get_campaign_run(run_id)
+            logger.info("Agent has completed working on this scenario........")
+            logger.info("run_db: " + str(run_db))
             eval_scores = await self.evaluator.evaluate(scenario_db, run_db, additional_context)
-
+            logger.info("The evaluator has completed assessment .....")
+            logger.info("eval_scores: " + str(eval_scores))
             eval_id = await fgs_db.save_evaluation({
                 "run_id": run_id,
                 "scenario_id": scenario_id,
