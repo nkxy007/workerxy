@@ -23,6 +23,7 @@ import json
 import datetime
 import asyncio
 from utils.session_archiver import fire_and_forget_archive
+from utils.skill_control import get_skill_state, set_skill_state
 
 async def handle_command(command: str, ui, messages, agent=None):
     """Handle special slash commands"""
@@ -188,6 +189,18 @@ async def handle_command(command: str, ui, messages, agent=None):
             await handle_skill_update(skill_name, source, dry_run, ui.agent_name, ui, messages)
             return
 
+        elif sub in ["enable", "disable"]:
+            if len(parts) < 3:
+                ui.print_message(f"Usage: /skills {sub} <skill_name>", role="error")
+                return
+            skill_name = parts[2]
+            new_state = (sub == "enable")
+            set_skill_state(skill_name, new_state)
+            state_text = "[bold green]enabled[/bold green]" if new_state else "[bold red]disabled[/bold red]"
+            ui.print_message(f"Skill '{skill_name}' has been {state_text}.", role="system")
+            ui.print_message("Please restart the CLI for the changes to take effect.", role="system")
+            return
+
         # List available skills
         skills_mw = SkillsMiddleware(ui.agent_name)
         skills = skills_mw.scan_skills()
@@ -197,9 +210,11 @@ async def handle_command(command: str, ui, messages, agent=None):
         else:
             ui.console.print("[bold]Available Skills:[/bold]")
             for skill in skills:
-                ui.console.print(f"  • [bold yellow]{skill['name']}[/bold yellow]: {skill['description']}")
+                is_enabled = get_skill_state(skill['name'])
+                state_label = "[bold green][Enabled][/bold green]" if is_enabled else "[bold red][Disabled][/bold red]"
+                ui.console.print(f"  • {state_label} [bold yellow]{skill['name']}[/bold yellow]: {skill['description']}")
                 ui.console.print(f"    [dim]Path: {skill['path']}[/dim]")
-    
+
     elif cmd == "/agents":
         sub = parts[1].lower() if len(parts) > 1 else "list"
 

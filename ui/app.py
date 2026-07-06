@@ -31,6 +31,7 @@ from utils.credentials_helper import get_helper
 get_helper(use_vault=False)
 
 from services.agent_service import AgentService
+from utils.skill_control import get_skill_state, set_skill_state
 import threading
 from tools_helpers.voice_helper import VoiceHelper
 
@@ -44,6 +45,7 @@ img = Image.open(BASE_DIR / "favicon.png")
 
 SKILLS_DIR = Path.home() / '.net-deepagent' / 'net-agent' / 'skills'
 SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+DEFAULT_SKILLS_DIR = Path(__file__).parent.parent / 'skills'
 
 SUBAGENTS_DIR = Path.home() / '.net-deepagent' / 'net-agent' / 'subagents'
 SUBAGENTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1515,27 +1517,55 @@ with tab7:
     st.markdown("---")
     
     if SKILLS_DIR.exists() and SKILLS_DIR.is_dir():
-        skill_dirs = [d for d in SKILLS_DIR.iterdir() if d.is_dir()]
-        
-        if not skill_dirs:
-            st.info("No skills found. Click 'Add New Skill' to create one.")
-        else:
-            for skill_dir in skill_dirs:
-                skill_file = skill_dir / 'SKILL.md'
-                if skill_file.exists():
-                    with st.expander(f"🛠️ {skill_dir.name}"):
-                        try:
-                            content = skill_file.read_text()
-                            st.markdown(content)
-                            if st.button("✏️ Edit Skill", key=f"edit_skill_{skill_dir.name}"):
-                                add_skill_dialog(existing_name=skill_dir.name, existing_content=content)
-                        except Exception as e:
-                            st.error(f"Error reading skill file: {e}")
-                else:
-                    with st.expander(f"🛠️ {skill_dir.name} (Incomplete)"):
-                        st.warning(f"Missing SKILL.md in {skill_dir}")
+        user_skill_dirs = [d for d in SKILLS_DIR.iterdir() if d.is_dir()]
     else:
-        st.info("Skills directory not found. It will be created when you add a skill.")
+        user_skill_dirs = []
+        
+    if DEFAULT_SKILLS_DIR.exists() and DEFAULT_SKILLS_DIR.is_dir():
+        default_skill_dirs = [d for d in DEFAULT_SKILLS_DIR.iterdir() if d.is_dir()]
+    else:
+        default_skill_dirs = []
+
+    # Combine unique skills from both directories (user overrides default if same name)
+    skill_dirs_dict = {d.name: d for d in default_skill_dirs}
+    for d in user_skill_dirs:
+        skill_dirs_dict[d.name] = d
+
+    skill_dirs = list(skill_dirs_dict.values())
+
+    if not skill_dirs:
+        st.info("No skills found. Click 'Add New Skill' to create one.")
+    else:
+        for skill_dir in skill_dirs:
+            skill_file = skill_dir / 'SKILL.md'
+            if skill_file.exists():
+                is_enabled = get_skill_state(skill_dir.name)
+                
+                # Use columns to align the expander and the toggle
+                header_col1, header_col2 = st.columns([4, 1])
+                with header_col1:
+                    expander_label = f"🛠️ {skill_dir.name}" + ("" if is_enabled else " (Disabled)")
+                    expander = st.expander(expander_label)
+                with header_col2:
+                    new_state = st.toggle("Enable", value=is_enabled, key=f"toggle_skill_{skill_dir.name}")
+                    if new_state != is_enabled:
+                        set_skill_state(skill_dir.name, new_state)
+                        # Reload the agent to apply the new skills
+                        if st.session_state.get('agent_service'):
+                            asyncio.run(st.session_state.agent_service.initialize())
+                        st.rerun()
+
+                with expander:
+                    try:
+                        content = skill_file.read_text()
+                        st.markdown(content)
+                        if st.button("✏️ Edit Skill", key=f"edit_skill_{skill_dir.name}"):
+                            add_skill_dialog(existing_name=skill_dir.name, existing_content=content)
+                    except Exception as e:
+                        st.error(f"Error reading skill file: {e}")
+            else:
+                with st.expander(f"🛠️ {skill_dir.name} (Incomplete)"):
+                    st.warning(f"Missing SKILL.md in {skill_dir}")
 
 with tab8:
     st.markdown("### Subagents")
@@ -1878,7 +1908,9 @@ with tab10:
                                 
                         if isinstance(tools_raw, list) and tools_raw and isinstance(tools_raw[0], dict):
                             for t in tools_raw:
-                                st.write(f"- `{t.get('name')}`: {t.get('args')}")
+                                latency = t.get('latency_seconds')
+                                latency_str = f" (Latency: {latency:.2f}s)" if latency is not None else ""
+                                st.write(f"- `{t.get('name')}`{latency_str}: {t.get('args')}")
                         else:
                             st.write("No tools were called or tool data is missing.")
 

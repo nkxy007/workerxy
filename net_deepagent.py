@@ -237,6 +237,7 @@ def get_network_skills(skills_dir: Optional[str] = None) -> List[str]:
     Returns:
         List of absolute paths to network-related skill directories
     """
+    from utils.skill_control import get_skill_state
     if skills_dir is None:
         # Use relative path from this file's location
         skills_dir = str(Path(__file__).parent / "skills")
@@ -253,6 +254,9 @@ def get_network_skills(skills_dir: Optional[str] = None) -> List[str]:
         if skill_dir.is_dir():
             skill_md = skill_dir / "SKILL.md"
             if skill_md.exists():
+                if not get_skill_state(skill_dir.name):
+                    logger.info(f"Skipping disabled skill: {skill_dir.name}")
+                    continue
                 # Include skills with 'network' in name or specific network tools
                 if ('network' in skill_dir.name.lower() or 
                     skill_dir.name in ['ansible-for-networks', 'drawio-network-diagram', 'prisma-sdwan', 'mist-wifi-api']):

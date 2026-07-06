@@ -118,7 +118,9 @@ class TerminalUI:
                 "list": "List available skills",
                 "add": "Create a new skill from a document: /skills add <doc> [skill_name]",
                 "extract": "Alias for add",
-                "update": "Update skill from context or doc: /skills update [skill_name] [source] [--dry-run]"
+                "update": "Update skill from context or doc: /skills update [skill_name] [source] [--dry-run]",
+                "enable": "Enable a specific skill: /skills enable <skill_name>",
+                "disable": "Disable a specific skill: /skills disable <skill_name>"
             }
         },
         "/agents": {

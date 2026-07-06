@@ -1,0 +1,11 @@
+{
+    "prisma-sdwan": true,
+    "mist-wifi-api": true,
+    "ansible-for-networks": true,
+    "drawio-network-diagram": true,
+    "linux-servers-mgmt": true,
+    "eve-ng-emulator": true,
+    "network-troubleshooting": true,
+    "network-design-document": true,
+    "tshark": true
+}
