@@ -1704,10 +1704,10 @@ with tab10:
     if not db:
         st.info("No recorded data found yet. Please complete a task with Monitorability enabled.")
     else:
-        sub1, sub2, sub3, sub4, sub5 = st.tabs([
+        sub1, sub2, sub3, sub4, sub5, sub6 = st.tabs([
             "🔍 Review Queue", "📈 Accuracy Dashboard",
             "🔧 Confidence Calibration", "⏱️ Efficiency Dashboard",
-            "🎯 Agency Task Quality"
+            "🎯 Agency Task Quality", "✅ Reviewed Items"
         ])
         with sub1:
             st.markdown("#### Review Queue")
@@ -1831,6 +1831,56 @@ with tab10:
                                         st.write("No tools called or args missing.")
                 else:
                     st.warning("Efficiency DB not initialized.")
+
+        with sub6:
+            st.markdown("#### ✅ Reviewed Items")
+            all_reviews = run_async(db.get_all_reviews())
+            if not all_reviews:
+                st.info("No reviewed items yet.")
+            else:
+                import pandas as pd
+                import json
+                df = pd.DataFrame(all_reviews)
+                # Keep only relevant columns and rename for display
+                display_df = df[['task_timestamp', 'task_id', 'review_result', 'efficiency_result', 'agent_id', 'comments']]
+                display_df = display_df.rename(columns={
+                    'task_timestamp': 'Timestamp',
+                    'task_id': 'Task ID',
+                    'review_result': 'Accuracy Verdict',
+                    'efficiency_result': 'Efficiency Verdict',
+                    'agent_id': 'Agent',
+                    'comments': 'Comments'
+                })
+                event = st.dataframe(
+                    display_df, 
+                    use_container_width=True,
+                    on_select="rerun",
+                    selection_mode="single-row"
+                )
+                
+                selected_rows = event.selection.rows
+                if selected_rows:
+                    selected_idx = selected_rows[0]
+                    selected_task_id = display_df.iloc[selected_idx]['Task ID']
+                    selected_review = next((r for r in all_reviews if r['task_id'] == selected_task_id), None)
+                    
+                    if selected_review:
+                        st.markdown("---")
+                        st.markdown(f"##### Details for Task: `{selected_task_id}`")
+                        
+                        tools_raw = selected_review.get('tool_outputs')
+                        st.write("**Tools Executed:**")
+                        if isinstance(tools_raw, str):
+                            try:
+                                tools_raw = json.loads(tools_raw)
+                            except:
+                                pass
+                                
+                        if isinstance(tools_raw, list) and tools_raw and isinstance(tools_raw[0], dict):
+                            for t in tools_raw:
+                                st.write(f"- `{t.get('name')}`: {t.get('args')}")
+                        else:
+                            st.write("No tools were called or tool data is missing.")
 
         with sub5:
             st.markdown("#### 🎯 Agency Task Quality")
