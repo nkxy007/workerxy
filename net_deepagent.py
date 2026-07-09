@@ -91,6 +91,30 @@ claude_sonnet_4_8_high_model = LLMFactory.get_llm(model_name="claude-sonnet-4.8"
 claude_fable_5_medium_model = LLMFactory.get_llm(model_name="claude-fable-5", api_key=get_credential("ANTHROPIC_KEY"), reasoning={"effort": "medium"})
 claude_fable_5_high_model = LLMFactory.get_llm(model_name="claude-fable-5", api_key=get_credential("ANTHROPIC_KEY"), reasoning={"effort": "high"})
 
+# New OpenAI Models (Sol, Terra, Luna)
+# Sol models
+gpt_sol_medium_model = LLMFactory.get_llm(model_name="gpt-5.6-sol", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "medium"})
+gpt_sol_high_model = LLMFactory.get_llm(model_name="gpt-5.6-sol", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "high"})
+gpt_sol_xhigh_model = LLMFactory.get_llm(model_name="gpt-5.6-sol", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "xhigh"})
+gpt_sol_max_model = LLMFactory.get_llm(model_name="gpt-5.6-sol", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "max"})
+
+# Terra models
+terra_low_model = LLMFactory.get_llm(model_name="gpt-5.6-terra", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "low"})
+terra_medium_model = LLMFactory.get_llm(model_name="gpt-5.6-terra", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "medium"})
+terra_high_model = LLMFactory.get_llm(model_name="gpt-5.6-terra", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "high"})
+terra_xhigh_model = LLMFactory.get_llm(model_name="gpt-5.6-terra", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "xhigh"})
+
+# Luna models
+luna_low_model = LLMFactory.get_llm(model_name="gpt-5.6-luna", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "low"})
+luna_medium_model = LLMFactory.get_llm(model_name="gpt-5.6-luna", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "medium"})
+luna_high_model = LLMFactory.get_llm(model_name="gpt-5.6-luna", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "high"})
+luna_xhigh_model = LLMFactory.get_llm(model_name="gpt-5.6-luna", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "xhigh"})
+
+# xAI Grok Models
+grok_4_5_low_model = LLMFactory.get_llm(model_name="grok-4.5", api_key=get_credential("XAI_API_KEY"), reasoning={"effort": "low"})
+grok_4_5_medium_model = LLMFactory.get_llm(model_name="grok-4.5", api_key=get_credential("XAI_API_KEY"), reasoning={"effort": "medium"})
+grok_4_5_high_model = LLMFactory.get_llm(model_name="grok-4.5", api_key=get_credential("XAI_API_KEY"), reasoning={"effort": "high"})
+
 # Portkey proxied models 
 
 # Global callback for user clarification (can be overridden by UI)
@@ -359,6 +383,21 @@ AVAILABLE_MODELS = {
     "claude-4.8-sonnet-high": claude_sonnet_4_8_high_model,
     "claude-5-fable-medium": claude_fable_5_medium_model,
     "claude-5-fable-high": claude_fable_5_high_model,
+    "gpt-5.6-sol-medium": gpt_sol_medium_model,
+    "gpt-5.6-sol-high": gpt_sol_high_model,
+    "gpt-5.6-sol-xhigh": gpt_sol_xhigh_model,
+    "gpt-5.6-sol-max": gpt_sol_max_model,
+    "gpt-5.6-terra-low": terra_low_model,
+    "gpt-5.6-terra-medium": terra_medium_model,
+    "gpt-5.6-terra-high": terra_high_model,
+    "gpt-5.6-terra-xhigh": terra_xhigh_model,
+    "gpt-5.6-luna-low": luna_low_model,
+    "gpt-5.6-luna-medium": luna_medium_model,
+    "gpt-5.6-luna-high": luna_high_model,
+    "gpt-5.6-luna-xhigh": luna_xhigh_model,
+    "grok-4.5-low": grok_4_5_low_model,
+    "grok-4.5-medium": grok_4_5_medium_model,
+    "grok-4.5-high": grok_4_5_high_model,
 }
 
 from langchain.agents.middleware import before_model, after_model, AgentState

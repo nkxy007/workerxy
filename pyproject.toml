@@ -49,6 +49,7 @@ dependencies = [
     "fastapi",
     "uvicorn",
     "langchain-google-vertexai",
+    "langchain-xai",
 ]
 
 [project.optional-dependencies]
