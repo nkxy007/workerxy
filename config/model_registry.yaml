@@ -237,3 +237,98 @@ models:
       typical_ttft_ms: 5000
       rating: moderate
     tags: [heavy, long-context-reasoning]
+
+  claude-5-fable-high:
+    display_name: "Claude Fable 5 (High)"
+    provider: anthropic
+    api_model_name: "claude-fable-5"
+    tier: heavy
+    credential_key: ANTHROPIC_KEY
+    reasoning_effort: high
+    capabilities:
+      reasoning: 10
+      coding: 10
+      domain_knowledge: 10
+      context_window: 9
+      tool_use: 9
+      structured_output: 10
+      multi_step: 10
+    context_window_tokens: 200000
+    cost:
+      input_per_1m_tokens: 18.000
+      output_per_1m_tokens: 90.000
+    latency:
+      typical_ttft_ms: 6000
+      rating: slow
+    tags: [heavy, premium, complex-reasoning]
+
+  deepseek-4-high:
+    display_name: "DeepSeek 4 High"
+    provider: deepseek
+    api_model_name: "deepseek-4"
+    tier: heavy
+    credential_key: DEEPSEEK_KEY
+    capabilities:
+      reasoning: 9
+      coding: 10
+      domain_knowledge: 9
+      context_window: 8
+      tool_use: 8
+      structured_output: 8
+      multi_step: 9
+    context_window_tokens: 128000
+    cost:
+      input_per_1m_tokens: 5.000
+      output_per_1m_tokens: 15.000
+    latency:
+      typical_ttft_ms: 4500
+      rating: moderate
+    tags: [heavy, coding, logic]
+
+  gpt-5.6-luna-high:
+    display_name: "GPT-5.6 Luna (High)"
+    provider: openai
+    api_model_name: "gpt-5.6-luna"
+    tier: heavy
+    credential_key: OPENAI_KEY
+    use_responses_api: true
+    reasoning_effort: high
+    capabilities:
+      reasoning: 9
+      coding: 9
+      domain_knowledge: 9
+      context_window: 9
+      tool_use: 9
+      structured_output: 9
+      multi_step: 9
+    context_window_tokens: 256000
+    cost:
+      input_per_1m_tokens: 12.000
+      output_per_1m_tokens: 48.000
+    latency:
+      typical_ttft_ms: 4000
+      rating: moderate
+    tags: [heavy, balanced-reasoning]
+
+  gemini-3.1-pro:
+    display_name: "Gemini 3.1 Pro"
+    provider: google_genai
+    api_model_name: "gemini-3.1-pro"
+    tier: medium
+    credential_key: GEMINI_KEY
+    capabilities:
+      reasoning: 9
+      coding: 8
+      domain_knowledge: 9
+      context_window: 10
+      tool_use: 8
+      structured_output: 8
+      multi_step: 8
+    context_window_tokens: 2000000
+    cost:
+      input_per_1m_tokens: 3.500
+      output_per_1m_tokens: 10.500
+    latency:
+      typical_ttft_ms: 2500
+      rating: acceptable
+    tags: [medium, ultra-long-context, pro]
