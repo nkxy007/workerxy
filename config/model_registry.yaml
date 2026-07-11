@@ -9,7 +9,7 @@ models:
   gpt-5-mini:
     display_name: "GPT-5 Mini"
     provider: openai
-    api_model_name: "gpt-4o-mini"
+    api_model_name: "gpt-5-mini"
     tier: fast
     credential_key: OPENAI_KEY
     use_responses_api: false
@@ -38,7 +38,7 @@ models:
   gpt-5.4-nano:
     display_name: "GPT-5.4 Nano"
     provider: openai
-    api_model_name: "gpt-4o-mini"
+    api_model_name: "gpt-5.4-nano"
     tier: fast
     credential_key: OPENAI_KEY
     use_responses_api: true
@@ -62,7 +62,7 @@ models:
   gemini-3-flash:
     display_name: "Gemini 3 Flash"
     provider: google_genai
-    api_model_name: "gemini-1.5-flash"
+    api_model_name: "gemini-3-flash-preview"
     tier: fast
     credential_key: GEMINI_KEY
     capabilities:
@@ -88,7 +88,7 @@ models:
   gpt-5.1-medium:
     display_name: "GPT-5.1 (Medium Reasoning)"
     provider: openai
-    api_model_name: "o1-mini"
+    api_model_name: "gpt-5.1"
     tier: medium
     credential_key: OPENAI_KEY
     use_responses_api: true
@@ -114,7 +114,7 @@ models:
   gpt-5.4:
     display_name: "GPT-5.4"
     provider: openai
-    api_model_name: "gpt-4o"
+    api_model_name: "gpt-5.4"
     tier: medium
     credential_key: OPENAI_KEY
     use_responses_api: true
@@ -139,7 +139,7 @@ models:
   claude-4.6-sonnet:
     display_name: "Claude Sonnet 4.6"
     provider: anthropic
-    api_model_name: "claude-3-5-sonnet-20240620"
+    api_model_name: "claude-sonnet-4.6"
     tier: medium
     credential_key: ANTHROPIC_KEY
     capabilities:
@@ -163,7 +163,7 @@ models:
   grok-4.5-medium:
     display_name: "Grok 4.5 (Medium)"
     provider: xai
-    api_model_name: "grok-2"
+    api_model_name: "grok-4.5"
     tier: medium
     credential_key: XAI_API_KEY
     reasoning_effort: medium
@@ -190,7 +190,7 @@ models:
   gpt-5.6-sol-high:
     display_name: "GPT-5.6 Sol (High Reasoning)"
     provider: openai
-    api_model_name: "o1-preview"
+    api_model_name: "gpt-5.6-sol"
     tier: heavy
     credential_key: OPENAI_KEY
     use_responses_api: true
@@ -216,7 +216,7 @@ models:
   gpt-5.6-terra-high:
     display_name: "GPT-5.6 Terra (High Reasoning)"
     provider: openai
-    api_model_name: "o1-preview"
+    api_model_name: "gpt-5.6-terra"
     tier: heavy
     credential_key: OPENAI_KEY
     use_responses_api: true
