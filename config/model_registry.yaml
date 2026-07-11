@@ -50,7 +50,7 @@ models:
       tool_use: 8
       structured_output: 9
       multi_step: 4
-    context_window_tokens: 128000
+    context_window_tokens: 64000
     cost:
       input_per_1m_tokens: 0.150
       output_per_1m_tokens: 0.600
@@ -101,7 +101,7 @@ models:
       tool_use: 7
       structured_output: 8
       multi_step: 9
-    context_window_tokens: 128000
+    context_window_tokens: 200000
     cost:
       # Source: OpenAI Pricing ($3.00 / 1M input, $12.00 / 1M output)
       input_per_1m_tokens: 3.000
@@ -126,7 +126,7 @@ models:
       tool_use: 10
       structured_output: 10
       multi_step: 7
-    context_window_tokens: 128000
+    context_window_tokens: 256000
     cost:
       # Source: OpenAI Pricing ($2.50 / 1M input, $10.00 / 1M output)
       input_per_1m_tokens: 2.500
@@ -203,7 +203,7 @@ models:
       tool_use: 7
       structured_output: 7
       multi_step: 10
-    context_window_tokens: 128000
+    context_window_tokens: 256000
     cost:
       # Source: OpenAI Pricing ($15.00 / 1M input, $60.00 / 1M output)
       input_per_1m_tokens: 15.000
@@ -229,7 +229,7 @@ models:
       tool_use: 8
       structured_output: 8
       multi_step: 10
-    context_window_tokens: 256000
+    context_window_tokens: 512000
     cost:
       input_per_1m_tokens: 15.000
       output_per_1m_tokens: 60.000
