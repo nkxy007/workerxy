@@ -446,6 +446,8 @@ async def create_network_agent(
     llm_proxy_ssl_verify: Optional[bool] = None,
     router_enabled: bool = False,
     routing_bias: Optional[str] = None,
+    intelligent_analyzer: bool = False,
+    analyzer_model: Optional[str] = None,
 ):
     """
     Create and configure the network deep agent with subagents.
@@ -623,8 +625,12 @@ async def create_network_agent(
         from utils.model_registry import ModelRegistry
         from utils.model_router import ModelRouter
         _registry = ModelRegistry.get_instance("config/model_registry.yaml")
-        _router = ModelRouter(registry=_registry)
-        logger.info(f"Dynamic Model Router enabled (bias: {routing_bias})")
+        _router = ModelRouter(
+            registry=_registry,
+            intelligent_analyzer=intelligent_analyzer,
+            analyzer_model=analyzer_model
+        )
+        logger.info(f"Dynamic Model Router enabled (bias: {routing_bias}, smart_analyzer: {intelligent_analyzer})")
         
         main_model = _router.get_router_aware_llm("main_agent", {"routing_bias": routing_bias})
         subagent_model = None # Subagents get individual router wrappers in loop below

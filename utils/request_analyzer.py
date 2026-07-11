@@ -73,3 +73,62 @@ class HeuristicAnalyzer:
         if any(kw in msg_lower for kw in ["python", "code", "script", "function", "class"]):
             return "coding"
         return "general"
+
+from langchain_core.messages import SystemMessage, HumanMessage
+from typing import Optional
+from net_deepagent_cli.communication.logger import setup_logger
+logger = setup_logger("workerxy.router")
+
+class LLMAnalyzer:
+    """
+    Uses a cheap fast model to classify request complexity.
+    Output is structured JSON matching CapabilityRequirement.
+    Falls back to HeuristicAnalyzer on failure.
+    """
+    SYSTEM_PROMPT = """You are a request complexity classifier.
+Analyse the given request and return a JSON with these exact fields:
+reasoning_score (int 0-10), coding_score (int 0-10),
+domain_knowledge (int 0-10), multi_step (bool), tool_use_required (bool),
+ambiguity (int 0-10), accuracy_criticality (int 0-10),
+detected_domain (string: network|cloud|coding|general).
+Respond only with valid JSON, no markdown."""
+
+    def __init__(self, registry, analyzer_model: Optional[str] = None):
+        """
+        :param registry: The ModelRegistry instance.
+        :param analyzer_model: Override the model used for analysis. Defaults to the first 'fast' tier model.
+        """
+        if analyzer_model:
+            model_entry = registry.get_model(analyzer_model)
+            if not model_entry:
+                logger.warning(f"[ROUTER] Analyzer model {analyzer_model} not found in registry, falling back to fast tier default.")
+                model_entry = registry.get_models_by_tier("fast")[0]
+        else:
+            model_entry = registry.get_models_by_tier("fast")[0]
+
+        # Use structured output mapping to our Pydantic-like dataclass
+        # Note: LangChain's with_structured_output works with dataclasses in recent versions,
+        # but if it fails we might need pydantic. CapabilityRequirement is a dataclass.
+        self._llm = model_entry.get_llm().with_structured_output(CapabilityRequirement)
+        self._fallback = HeuristicAnalyzer()
+        self._model_name = model_entry.name
+
+    def analyze(self, message: str, context: dict) -> CapabilityRequirement:
+        try:
+            logger.debug(f"[ROUTER] Using {self._model_name} for LLM intelligence analysis...")
+            result = self._llm.invoke([
+                SystemMessage(content=self.SYSTEM_PROMPT),
+                HumanMessage(content=message)
+            ])
+            # Ensure estimated_context_tokens is set
+            word_count = len(message.split())
+            estimated_tokens = int(word_count * 1.3 + context.get("history_tokens", 0))
+            
+            # The structured output might not populate these perfectly if it wasn't instructed
+            result.estimated_context_tokens = estimated_tokens
+            result.analysis_confidence = 0.9
+            result.reasoning_notes = f"LLMAnalyzer ({self._model_name}) classified request"
+            return result
+        except Exception as e:
+            logger.warning(f"[ROUTER] LLMAnalyzer failed: {e}. Falling back to HeuristicAnalyzer.")
+            return self._fallback.analyze(message, context)

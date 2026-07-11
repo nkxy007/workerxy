@@ -72,7 +72,9 @@ async def run_cli():
         help="Disable SSL certificate verification for the LLM proxy. "
              "Use this when the proxy uses self-signed certificates (e.g. Portkey in an air-gapped network).",
     )
-    parser.add_argument("--router-enabled", action="store_true", help="Enable the Dynamic Model Router. Replaces --model and --subagent-model.")
+    parser.add_argument("--router-enabled", action="store_true", help="Enable the Dynamic Model Router (Phase 1). Overrides static model selections.")
+    parser.add_argument("--intelligent-analyzer", action="store_true", help="Enable the LLM-based intelligent request analyzer (Phase 2). Requires --router-enabled.")
+    parser.add_argument("--analyzer-model", type=str, help="Override the default model used for the intelligent analyzer.")
     
     bias_group = parser.add_mutually_exclusive_group()
     bias_group.add_argument("--fast", action="store_true", help="Routing Bias: Prioritize latency/speed over cost and capabilities")
@@ -136,7 +138,9 @@ async def run_cli():
             llm_proxy_base_url=args.llm_proxy_base_url,
             llm_proxy_ssl_verify=False if args.llm_proxy_no_verify else None,
             router_enabled=args.router_enabled,
-            routing_bias=routing_bias
+            routing_bias=routing_bias,
+            intelligent_analyzer=args.intelligent_analyzer,
+            analyzer_model=args.analyzer_model
         )
         
         ui.print_message("Agent initialized successfully.", role="system")

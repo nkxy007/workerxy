@@ -137,9 +137,18 @@ class ModelRouter:
         evaluator=None,
         telemetry=None,
         budget_tier: Optional[str] = None,
+        intelligent_analyzer: bool = False,
+        analyzer_model: Optional[str] = None,
     ):
         self.registry = registry
-        self.analyzer = analyzer or HeuristicAnalyzer()
+        if analyzer:
+            self.analyzer = analyzer
+        elif intelligent_analyzer:
+            from utils.request_analyzer import LLMAnalyzer
+            self.analyzer = LLMAnalyzer(registry=registry, analyzer_model=analyzer_model)
+        else:
+            self.analyzer = HeuristicAnalyzer()
+            
         self.policy = policy or RoutingPolicyEngine()
         self.evaluator = evaluator
         self.telemetry = telemetry or RoutingTelemetry()
