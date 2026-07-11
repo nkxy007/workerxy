@@ -72,8 +72,22 @@ async def run_cli():
         help="Disable SSL certificate verification for the LLM proxy. "
              "Use this when the proxy uses self-signed certificates (e.g. Portkey in an air-gapped network).",
     )
+    parser.add_argument("--router-enabled", action="store_true", help="Enable the Dynamic Model Router. Replaces --model and --subagent-model.")
+    
+    bias_group = parser.add_mutually_exclusive_group()
+    bias_group.add_argument("--fast", action="store_true", help="Routing Bias: Prioritize latency/speed over cost and capabilities")
+    bias_group.add_argument("--cost", action="store_true", help="Routing Bias: Prioritize the absolute cheapest model that meets requirements")
+    bias_group.add_argument("--intelligence", action="store_true", help="Routing Bias: Prioritize the most capable model, disregarding cost")
+    bias_group.add_argument("--reliability", action="store_true", help="Routing Bias: Prioritize models with highest uptime SLA")
     
     args = parser.parse_args()
+    
+    # Determine routing bias
+    routing_bias = None
+    if args.fast: routing_bias = "fast"
+    elif args.cost: routing_bias = "cost"
+    elif args.intelligence: routing_bias = "intelligence"
+    elif args.reliability: routing_bias = "reliability"
 
     # Set log levels immediately
     from net_deepagent_cli.communication.logger import set_log_level, set_screen_log_level
@@ -103,7 +117,10 @@ async def run_cli():
     
     try:
         # Step 1: Create the agent
-        ui.print_message(f"Initializing agent with model {args.model}...", role="system")
+        if args.router_enabled:
+            ui.print_message("Initializing agent with Dynamic Model Router enabled. Static model selections will be ignored.", role="system")
+        else:
+            ui.print_message(f"Initializing agent with model {args.model}...", role="system")
         
         # We'll try to initialize the agent. If it hangs, the user sees the message above.
         agent = await create_cli_agent(
@@ -117,7 +134,9 @@ async def run_cli():
             extra_tools=[],
             use_hashicorp=args.hashicorp,
             llm_proxy_base_url=args.llm_proxy_base_url,
-            llm_proxy_ssl_verify=False if args.llm_proxy_no_verify else None
+            llm_proxy_ssl_verify=False if args.llm_proxy_no_verify else None,
+            router_enabled=args.router_enabled,
+            routing_bias=routing_bias
         )
         
         ui.print_message("Agent initialized successfully.", role="system")

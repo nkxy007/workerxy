@@ -144,7 +144,9 @@ async def create_cli_agent(
     extra_tools: List[Any] = [],
     use_hashicorp: bool = False,
     llm_proxy_base_url: Optional[str] = None,
-    llm_proxy_ssl_verify: Optional[bool] = None
+    llm_proxy_ssl_verify: Optional[bool] = None,
+    router_enabled: bool = False,
+    routing_bias: Optional[str] = None
 ):
     """Create agent with CLI-specific middleware"""
     
@@ -222,7 +224,9 @@ async def create_cli_agent(
         custom_middlewares=[custom_registry],
         use_hashicorp=use_hashicorp,
         llm_proxy_base_url=llm_proxy_base_url,
-        llm_proxy_ssl_verify=llm_proxy_ssl_verify
+        llm_proxy_ssl_verify=llm_proxy_ssl_verify,
+        router_enabled=router_enabled,
+        routing_bias=routing_bias
     )
     
     # Initialize middleware

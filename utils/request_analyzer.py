@@ -1,0 +1,75 @@
+from dataclasses import dataclass
+
+@dataclass
+class CapabilityRequirement:
+    reasoning_score: int         # 0-10
+    coding_score: int            # 0-10
+    domain_knowledge: int        # 0-10
+    estimated_context_tokens: int
+    multi_step: bool             # multi-step planning required?
+    tool_use_required: bool      # will need tool calls?
+    output_format_strict: bool   # requires structured JSON / schema?
+    ambiguity: int               # 0-10, how ambiguous is the request?
+    accuracy_criticality: int    # 0-10, how bad is a wrong answer?
+    detected_domain: str         # e.g. "network", "cloud", "general"
+    analysis_confidence: float   # 0.0-1.0
+    reasoning_notes: str         # human-readable explanation
+
+class HeuristicAnalyzer:
+    """
+    Fast, zero-cost analyzer using keyword matching and message structure.
+    No additional LLM call required.
+    """
+    HEAVY_KEYWORDS = [
+        "analyse", "analyze", "debug", "troubleshoot", "why is",
+        "root cause", "compare", "design", "architect", "plan",
+        "multi-step", "workflow", "sequence", "ospf", "bgp",
+        "incident", "outage", "complex"
+    ]
+    CODE_KEYWORDS = [
+        "code", "script", "python", "ansible", "terraform",
+        "write a", "implement", "function", "class", "config"
+    ]
+    TOOL_KEYWORDS = [
+        "check", "ping", "run", "execute", "show", "fetch",
+        "get", "retrieve", "connect", "ssh", "query", "status"
+    ]
+
+    def analyze(self, message: str, context: dict) -> CapabilityRequirement:
+        msg_lower = message.lower()
+        word_count = len(message.split())
+
+        reasoning = sum(2 for kw in self.HEAVY_KEYWORDS if kw in msg_lower)
+        reasoning = min(10, max(1, reasoning))
+
+        coding = sum(2 for kw in self.CODE_KEYWORDS if kw in msg_lower)
+        coding = min(10, max(0, coding))
+
+        tool_required = any(kw in msg_lower for kw in self.TOOL_KEYWORDS)
+
+        # Longer messages imply more context needed
+        estimated_tokens = int(word_count * 1.3 + context.get("history_tokens", 0))
+
+        return CapabilityRequirement(
+            reasoning_score=reasoning,
+            coding_score=coding,
+            domain_knowledge=6 if reasoning > 5 else 3,
+            estimated_context_tokens=estimated_tokens,
+            multi_step=reasoning > 6,
+            tool_use_required=tool_required,
+            output_format_strict=False,
+            ambiguity=3,
+            accuracy_criticality=5,
+            detected_domain=self._detect_domain(msg_lower),
+            analysis_confidence=0.7,
+            reasoning_notes=f"Heuristic: reasoning={reasoning}, coding={coding}, tool={tool_required}"
+        )
+
+    def _detect_domain(self, msg_lower: str) -> str:
+        if any(kw in msg_lower for kw in ["bgp", "ospf", "vlan", "switch", "router", "lan", "wan"]):
+            return "network"
+        if any(kw in msg_lower for kw in ["aws", "azure", "gcp", "cloud", "s3", "ec2"]):
+            return "cloud"
+        if any(kw in msg_lower for kw in ["python", "code", "script", "function", "class"]):
+            return "coding"
+        return "general"

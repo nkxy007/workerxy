@@ -444,6 +444,8 @@ async def create_network_agent(
     use_hashicorp: bool = False,
     llm_proxy_base_url: Optional[str] = None,
     llm_proxy_ssl_verify: Optional[bool] = None,
+    router_enabled: bool = False,
+    routing_bias: Optional[str] = None,
 ):
     """
     Create and configure the network deep agent with subagents.
@@ -617,8 +619,20 @@ async def create_network_agent(
             return LLMFactory.get_llm(model_name=m_name, **extra)
         return fallback
 
-    main_model = _resolve_model(main_model_name, thinking_model_mini)
-    subagent_model = _resolve_model(subagent_model_name, action_minimal_thinking_model)
+    if router_enabled:
+        from utils.model_registry import ModelRegistry
+        from utils.model_router import ModelRouter
+        _registry = ModelRegistry.get_instance("config/model_registry.yaml")
+        _router = ModelRouter(registry=_registry)
+        logger.info(f"Dynamic Model Router enabled (bias: {routing_bias})")
+        
+        main_model = _router.get_router_aware_llm("main_agent", {"routing_bias": routing_bias})
+        subagent_model = None # Subagents get individual router wrappers in loop below
+    else:
+        main_model = _resolve_model(main_model_name, thinking_model_mini)
+        subagent_model = _resolve_model(subagent_model_name, action_minimal_thinking_model)
+        _router = None
+        
     design_model = _resolve_model(design_model_name, multi_purpose_model)
 
     ## Create Subagents
@@ -718,7 +732,17 @@ async def create_network_agent(
     for _sa in subagents:
         if isinstance(_sa, dict):
             _sa["middleware"] = [log_before_calling_model, log_after_model, announce_tool_call, fallback_middleware] + (custom_middlewares or [])
-            _sa["model"] = subagent_model
+            if router_enabled and _router:
+                sa_name = _sa.get("name", "subagent")
+                _sa["model"] = _router.get_router_aware_llm(
+                    agent_name=sa_name, 
+                    agent_context={
+                        "routing_bias": routing_bias,
+                        "tools": [t.name for t in _sa.get("tools", [])]
+                    }
+                )
+            else:
+                _sa["model"] = subagent_model
 
 
     ## create deep agent
