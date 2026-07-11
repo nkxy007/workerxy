@@ -4,8 +4,9 @@ import uuid
 from datetime import datetime, timezone
 from utils.routing_policy import RoutingDecision
 from langchain_core.outputs import ChatResult
+from net_deepagent_cli.communication.logger import setup_logger
 
-logger = logging.getLogger("workerxy.router")
+logger = setup_logger("workerxy.router")
 
 class RoutingTelemetry:
     """
