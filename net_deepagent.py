@@ -448,6 +448,8 @@ async def create_network_agent(
     routing_bias: Optional[str] = None,
     intelligent_analyzer: bool = False,
     analyzer_model: Optional[str] = None,
+    intelligent_evaluator: bool = False,
+    evaluator_model: Optional[str] = None,
 ):
     """
     Create and configure the network deep agent with subagents.
@@ -628,7 +630,10 @@ async def create_network_agent(
         _router = ModelRouter(
             registry=_registry,
             intelligent_analyzer=intelligent_analyzer,
-            analyzer_model=analyzer_model
+            analyzer_model=analyzer_model,
+            intelligent_evaluator=intelligent_evaluator,
+            evaluator_model=evaluator_model,
+            budget_tier=routing_bias if routing_bias in ["fast", "cost"] else None
         )
         logger.info(f"Dynamic Model Router enabled (bias: {routing_bias}, smart_analyzer: {intelligent_analyzer})")
         

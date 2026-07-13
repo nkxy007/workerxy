@@ -75,6 +75,8 @@ async def run_cli():
     parser.add_argument("--router-enabled", action="store_true", help="Enable the Dynamic Model Router (Phase 1). Overrides static model selections.")
     parser.add_argument("--intelligent-analyzer", action="store_true", help="Enable the LLM-based intelligent request analyzer (Phase 2). Requires --router-enabled.")
     parser.add_argument("--analyzer-model", type=str, help="Override the default model used for the intelligent analyzer.")
+    parser.add_argument("--intelligent-evaluator", action="store_true", help="Enable the LLM-based intelligent confidence evaluator (Phase 3). Requires --router-enabled.")
+    parser.add_argument("--evaluator-model", type=str, help="Override the default model used for the intelligent evaluator.")
     
     bias_group = parser.add_mutually_exclusive_group()
     bias_group.add_argument("--fast", action="store_true", help="Routing Bias: Prioritize latency/speed over cost and capabilities")
@@ -140,7 +142,9 @@ async def run_cli():
             router_enabled=args.router_enabled,
             routing_bias=routing_bias,
             intelligent_analyzer=args.intelligent_analyzer,
-            analyzer_model=args.analyzer_model
+            analyzer_model=args.analyzer_model,
+            intelligent_evaluator=args.intelligent_evaluator,
+            evaluator_model=args.evaluator_model
         )
         
         ui.print_message("Agent initialized successfully.", role="system")

@@ -89,6 +89,25 @@ class RouterAwareLLM(BaseChatModel):
 
         selected_llm = self._get_concrete_llm(decision)
         result = selected_llm._generate(messages, stop=stop, **kwargs)
+        
+        if self.router.evaluator and result.generations:
+            content = result.generations[0].message.content
+            if isinstance(content, str):
+                eval_result = self.router.evaluator.evaluate(request_text, content, decision.tier)
+                if eval_result.escalation_required:
+                    escalated_result = self.router.escalate_and_retry(
+                        messages=messages,
+                        current_decision=decision,
+                        eval_result=eval_result,
+                        router_aware_llm=self,
+                        stop=stop,
+                        kwargs=kwargs
+                    )
+                    if escalated_result:
+                        result = escalated_result
+                        self.router.telemetry.log(decision=decision, result=result, escalated=True)
+                        return result
+
         self.router.telemetry.log(decision=decision, result=result)
         return result
 
@@ -114,6 +133,25 @@ class RouterAwareLLM(BaseChatModel):
 
         selected_llm = self._get_concrete_llm(decision)
         result = await selected_llm._agenerate(messages, stop=stop, **kwargs)
+        
+        if self.router.evaluator and result.generations:
+            content = result.generations[0].message.content
+            if isinstance(content, str):
+                eval_result = self.router.evaluator.evaluate(request_text, content, decision.tier)
+                if eval_result.escalation_required:
+                    escalated_result = await self.router.aescalate_and_retry(
+                        messages=messages,
+                        current_decision=decision,
+                        eval_result=eval_result,
+                        router_aware_llm=self,
+                        stop=stop,
+                        kwargs=kwargs
+                    )
+                    if escalated_result:
+                        result = escalated_result
+                        self.router.telemetry.log(decision=decision, result=result, escalated=True)
+                        return result
+
         self.router.telemetry.log(decision=decision, result=result)
         return result
 
@@ -139,6 +177,8 @@ class ModelRouter:
         budget_tier: Optional[str] = None,
         intelligent_analyzer: bool = False,
         analyzer_model: Optional[str] = None,
+        intelligent_evaluator: bool = False,
+        evaluator_model: Optional[str] = None,
     ):
         self.registry = registry
         if analyzer:
@@ -150,7 +190,16 @@ class ModelRouter:
             self.analyzer = HeuristicAnalyzer()
             
         self.policy = policy or RoutingPolicyEngine()
-        self.evaluator = evaluator
+        
+        if evaluator:
+            self.evaluator = evaluator
+        elif intelligent_evaluator:
+            from utils.confidence_evaluator import LLMEvaluator
+            self.evaluator = LLMEvaluator(registry=registry, evaluator_model=evaluator_model)
+        else:
+            from utils.confidence_evaluator import HeuristicEvaluator
+            self.evaluator = HeuristicEvaluator()
+            
         self.telemetry = telemetry or RoutingTelemetry()
         self.budget_tier = budget_tier
 
@@ -175,16 +224,96 @@ class ModelRouter:
         )
         return decision
 
+    def _prepare_escalation(
+        self, 
+        current_decision: RoutingDecision, 
+        eval_result, 
+        router_aware_llm
+    ):
+        current_tier = current_decision.tier
+        tier_progression = {"fast": "medium", "medium": "heavy", "heavy": "heavy"}
+        
+        next_tier = tier_progression.get(current_tier, "heavy")
+        if current_tier == "heavy":
+            logger.info(f"[ROUTER] Evaluator flagged low confidence ({eval_result.quality_score:.2f}) but already at max tier. Returning best attempt.")
+            return None, None
+
+        logger.warning(f"[ROUTER] 🚨 Escalation triggered! Quality score {eval_result.quality_score:.2f} < 0.60. Upgrading {current_tier} -> {next_tier}. Reason: {eval_result.reason}")
+        print(f"\n[ROUTER] 🚨 Escalation triggered! Upgrading {current_tier} -> {next_tier}. Reason: {eval_result.reason}")
+
+        from utils.request_analyzer import CapabilityRequirement
+        new_decision = self.policy.select(
+            requirements=CapabilityRequirement(
+                reasoning_score=10, 
+                coding_score=10, 
+                domain_knowledge=10, 
+                estimated_context_tokens=1000,
+                multi_step=True,
+                tool_use_required=True,
+                output_format_strict=False,
+                ambiguity=5,
+                accuracy_criticality=5,
+                detected_domain="general",
+                analysis_confidence=1.0,
+                reasoning_notes="Force heavy tier"
+            ),
+            registry=self.registry,
+            agent_context=router_aware_llm.agent_context,
+            budget_override=next_tier
+        )
+        
+        new_decision.tier = next_tier
+        new_decision.reason = f"Escalated from {current_tier} due to low confidence ({eval_result.quality_score:.2f})"
+        
+        selected_llm = router_aware_llm._get_concrete_llm(new_decision)
+        return new_decision, selected_llm
+
     def escalate_and_retry(
         self,
         messages,
         current_decision: RoutingDecision,
         eval_result,
-        kwargs: dict,
-        max_escalations: int = 2,
+        router_aware_llm,
+        stop: Optional[List[str]] = None,
+        kwargs: dict = None,
     ):
-        # Implementation in Phase 3
-        return None
+        if kwargs is None: kwargs = {}
+        new_decision, selected_llm = self._prepare_escalation(current_decision, eval_result, router_aware_llm)
+        if not selected_llm:
+            return None
+            
+        print(f"[ROUTER] ✅ Escalated model: {new_decision.model_name} (tier: {new_decision.tier})\n")
+        logger.info(f"[ROUTER] Escalated model: {new_decision.model_name} (tier: {new_decision.tier})")
+        
+        result = selected_llm._generate(messages, stop=stop, **kwargs)
+        # Update original decision object so telemetry can log it
+        current_decision.model_name = new_decision.model_name
+        current_decision.tier = new_decision.tier
+        current_decision.reason = new_decision.reason
+        return result
+
+    async def aescalate_and_retry(
+        self,
+        messages,
+        current_decision: RoutingDecision,
+        eval_result,
+        router_aware_llm,
+        stop: Optional[List[str]] = None,
+        kwargs: dict = None,
+    ):
+        if kwargs is None: kwargs = {}
+        new_decision, selected_llm = self._prepare_escalation(current_decision, eval_result, router_aware_llm)
+        if not selected_llm:
+            return None
+            
+        print(f"[ROUTER] ✅ Escalated model: {new_decision.model_name} (tier: {new_decision.tier})\n")
+        logger.info(f"[ROUTER] Escalated model: {new_decision.model_name} (tier: {new_decision.tier})")
+        
+        result = await selected_llm._agenerate(messages, stop=stop, **kwargs)
+        current_decision.model_name = new_decision.model_name
+        current_decision.tier = new_decision.tier
+        current_decision.reason = new_decision.reason
+        return result
 
     def get_router_aware_llm(self, agent_name: str, agent_context: dict = None) -> RouterAwareLLM:
         if agent_context is None:

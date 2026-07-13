@@ -148,7 +148,9 @@ async def create_cli_agent(
     router_enabled: bool = False,
     routing_bias: Optional[str] = None,
     intelligent_analyzer: bool = False,
-    analyzer_model: Optional[str] = None
+    analyzer_model: Optional[str] = None,
+    intelligent_evaluator: bool = False,
+    evaluator_model: Optional[str] = None
 ):
     """Create agent with CLI-specific middleware"""
     
@@ -230,7 +232,9 @@ async def create_cli_agent(
         router_enabled=router_enabled,
         routing_bias=routing_bias,
         intelligent_analyzer=intelligent_analyzer,
-        analyzer_model=analyzer_model
+        analyzer_model=analyzer_model,
+        intelligent_evaluator=intelligent_evaluator,
+        evaluator_model=evaluator_model
     )
     
     # Initialize middleware

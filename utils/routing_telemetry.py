@@ -12,7 +12,7 @@ class RoutingTelemetry:
     """
     Handles logging of all routing decisions and execution outcomes.
     """
-    def log(self, decision: RoutingDecision, result: ChatResult):
+    def log(self, decision: RoutingDecision, result: ChatResult, escalated: bool = False):
         request_id = str(uuid.uuid4())
         
         # Detailed logging for traceability as requested
@@ -24,6 +24,7 @@ class RoutingTelemetry:
             "selected_tier": decision.tier,
             "selection_reason": decision.reason,
             "estimated_cost_usd": decision.estimated_cost_usd,
+            "escalated": escalated,
         }
         
         if result and result.generations and len(result.generations) > 0:
