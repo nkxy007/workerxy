@@ -88,11 +88,33 @@ class RouterAwareLLM(BaseChatModel):
         logger.info(f"[ROUTER] Selected model: {decision.model_name} (tier: {decision.tier}) - Reason: {decision.reason}")
 
         selected_llm = self._get_concrete_llm(decision)
-        result = selected_llm._generate(messages, stop=stop, **kwargs)
+        
+        # IMPORTANT: bind_tools() returns a RunnableBinding, not a raw ChatModel.
+        # Calling ._generate() on a RunnableBinding does NOT properly serialize tools
+        # into the API request. We must use .invoke() which routes through the binding
+        # correctly and ensures tool specs are included in the API call.
+        from langchain_core.outputs import ChatGeneration
+        response = selected_llm.invoke(messages, stop=stop, **kwargs)
+        result = ChatResult(generations=[ChatGeneration(message=response)])
         
         if self.router.evaluator and result.generations:
-            content = result.generations[0].message.content
-            if isinstance(content, str):
+            msg = result.generations[0].message
+            # Only evaluate final text responses — skip intermediate tool-call steps
+            has_tool_calls = bool(getattr(msg, 'tool_calls', None))
+            # Flatten list content (e.g. Gemini multi-part) to a string
+            raw_content = msg.content
+            if isinstance(raw_content, list):
+                content = " ".join(part.get("text", "") if isinstance(part, dict) else str(part) for part in raw_content)
+            elif isinstance(raw_content, str):
+                content = raw_content
+            else:
+                content = ""
+
+            if has_tool_calls:
+                logger.debug(f"[EVALUATOR] Skipping evaluation — response is a tool-call step (not a final answer)")
+            elif not content.strip():
+                logger.debug(f"[EVALUATOR] Skipping evaluation — response has no text content")
+            else:
                 eval_result = self.router.evaluator.evaluate(request_text, content, decision.tier)
                 if eval_result.escalation_required:
                     escalated_result = self.router.escalate_and_retry(
@@ -132,11 +154,27 @@ class RouterAwareLLM(BaseChatModel):
         logger.info(f"[ROUTER] Selected model: {decision.model_name} (tier: {decision.tier}) - Reason: {decision.reason}")
 
         selected_llm = self._get_concrete_llm(decision)
-        result = await selected_llm._agenerate(messages, stop=stop, **kwargs)
+        
+        from langchain_core.outputs import ChatGeneration
+        response = await selected_llm.ainvoke(messages, stop=stop, **kwargs)
+        result = ChatResult(generations=[ChatGeneration(message=response)])
         
         if self.router.evaluator and result.generations:
-            content = result.generations[0].message.content
-            if isinstance(content, str):
+            msg = result.generations[0].message
+            has_tool_calls = bool(getattr(msg, 'tool_calls', None))
+            raw_content = msg.content
+            if isinstance(raw_content, list):
+                content = " ".join(part.get("text", "") if isinstance(part, dict) else str(part) for part in raw_content)
+            elif isinstance(raw_content, str):
+                content = raw_content
+            else:
+                content = ""
+
+            if has_tool_calls:
+                logger.debug(f"[EVALUATOR] Skipping evaluation — response is a tool-call step (not a final answer)")
+            elif not content.strip():
+                logger.debug(f"[EVALUATOR] Skipping evaluation — response has no text content")
+            else:
                 eval_result = self.router.evaluator.evaluate(request_text, content, decision.tier)
                 if eval_result.escalation_required:
                     escalated_result = await self.router.aescalate_and_retry(
@@ -285,8 +323,9 @@ class ModelRouter:
         print(f"[ROUTER] ✅ Escalated model: {new_decision.model_name} (tier: {new_decision.tier})\n")
         logger.info(f"[ROUTER] Escalated model: {new_decision.model_name} (tier: {new_decision.tier})")
         
-        result = selected_llm._generate(messages, stop=stop, **kwargs)
-        # Update original decision object so telemetry can log it
+        from langchain_core.outputs import ChatGeneration
+        response = selected_llm.invoke(messages, stop=stop, **kwargs)
+        result = ChatResult(generations=[ChatGeneration(message=response)])
         current_decision.model_name = new_decision.model_name
         current_decision.tier = new_decision.tier
         current_decision.reason = new_decision.reason
@@ -309,7 +348,9 @@ class ModelRouter:
         print(f"[ROUTER] ✅ Escalated model: {new_decision.model_name} (tier: {new_decision.tier})\n")
         logger.info(f"[ROUTER] Escalated model: {new_decision.model_name} (tier: {new_decision.tier})")
         
-        result = await selected_llm._agenerate(messages, stop=stop, **kwargs)
+        from langchain_core.outputs import ChatGeneration
+        response = await selected_llm.ainvoke(messages, stop=stop, **kwargs)
+        result = ChatResult(generations=[ChatGeneration(message=response)])
         current_decision.model_name = new_decision.model_name
         current_decision.tier = new_decision.tier
         current_decision.reason = new_decision.reason

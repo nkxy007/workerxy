@@ -40,29 +40,37 @@ class HeuristicEvaluator:
             if signal in response_lower
         )
         
+        logger.debug(f"[EVALUATOR] HeuristicEvaluator running. tier={current_tier}, uncertainty_signals={uncertainty_count}, response_words={len(response.split())}, request_words={len(request.split())}")
+
         # Immediate fail for high uncertainty
         if uncertainty_count >= 2:
-            return EvaluationResult(
+            result = EvaluationResult(
                 quality_score=0.40,
                 escalation_required=True,
                 reason=f"Response contains {uncertainty_count} uncertainty signals"
             )
+            logger.info(f"[EVALUATOR] 🚨 Low confidence detected (score=0.40): {result.reason}")
+            return result
 
         # Very short response to complex request
         request_words = len(request.split())
         response_words = len(response.split())
         if request_words > 20 and response_words < 30:
-            return EvaluationResult(
+            result = EvaluationResult(
                 quality_score=0.50,
                 escalation_required=True,
                 reason="Response unusually short for request complexity"
             )
+            logger.info(f"[EVALUATOR] 🚨 Low confidence detected (score=0.50): {result.reason}")
+            return result
 
-        return EvaluationResult(
+        result = EvaluationResult(
             quality_score=0.90,
             escalation_required=False,
             reason="Response passed heuristic quality checks"
         )
+        logger.debug(f"[EVALUATOR] ✅ Response passed heuristic checks (score=0.90)")
+        return result
 
 
 class LLMEvaluator:
@@ -92,15 +100,26 @@ Respond only with valid JSON, no markdown."""
 
     def evaluate(self, request: str, response: str, current_tier: str) -> EvaluationResult:
         try:
-            logger.debug(f"[ROUTER] Using {self._model_name} to evaluate response quality...")
+            logger.info(f"[ROUTER] Using {self._model_name} to evaluate response quality...")
             result = self._llm.invoke([
                 SystemMessage(content=self.SYSTEM_PROMPT),
                 HumanMessage(content=f"Request:\n{request}\n\nResponse:\n{response}")
             ])
-            # Ensure proper typing since LLMs can sometimes output stringly typed booleans
-            result.quality_score = float(result.quality_score)
-            result.escalation_required = bool(result.escalation_required) or (result.quality_score < 0.60)
+            if isinstance(result, dict):
+                result = EvaluationResult(
+                    quality_score=float(result.get("quality_score", 1.0)),
+                    escalation_required=bool(result.get("escalation_required", False)) or float(result.get("quality_score", 1.0)) < 0.60,
+                    reason=result.get("reason", "LLM Evaluation completed"),
+                    suggested_next_tier=result.get("suggested_next_tier", None)
+                )
+            else:
+                # Ensure proper typing since LLMs can sometimes output stringly typed booleans
+                result.quality_score = float(result.quality_score)
+                result.escalation_required = bool(result.escalation_required) or (result.quality_score < 0.60)
+            logger.info(f"[EVALUATOR] Evaluated response quality: {result.quality_score}")
+            logger.info(f"[EVALUATOR] Escalation required: {result.escalation_required}")
+            logger.info(f"[EVALUATOR] Reason: {result.reason}")
             return result
         except Exception as e:
-            logger.warning(f"[ROUTER] LLMEvaluator failed: {e}. Falling back to HeuristicEvaluator.")
+            logger.warning(f"[EVALUATOR] LLMEvaluator failed: {e}. Falling back to HeuristicEvaluator.")
             return self._fallback.evaluate(request, response, current_tier)

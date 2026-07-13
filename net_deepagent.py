@@ -633,7 +633,7 @@ async def create_network_agent(
             analyzer_model=analyzer_model,
             intelligent_evaluator=intelligent_evaluator,
             evaluator_model=evaluator_model,
-            budget_tier=routing_bias if routing_bias in ["fast", "cost"] else None
+            budget_tier=None  # routing_bias is passed via agent_context; budget_tier is reserved for a future --max-tier hard cap
         )
         logger.info(f"Dynamic Model Router enabled (bias: {routing_bias}, smart_analyzer: {intelligent_analyzer})")
         

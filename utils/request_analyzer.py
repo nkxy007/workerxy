@@ -125,9 +125,26 @@ Respond only with valid JSON, no markdown."""
             estimated_tokens = int(word_count * 1.3 + context.get("history_tokens", 0))
             
             # The structured output might not populate these perfectly if it wasn't instructed
-            result.estimated_context_tokens = estimated_tokens
-            result.analysis_confidence = 0.9
-            result.reasoning_notes = f"LLMAnalyzer ({self._model_name}) classified request"
+            if isinstance(result, dict):
+                result = CapabilityRequirement(
+                    reasoning_score=result.get("reasoning_score", 5),
+                    coding_score=result.get("coding_score", 0),
+                    domain_knowledge=result.get("domain_knowledge", 5),
+                    estimated_context_tokens=estimated_tokens,
+                    multi_step=result.get("multi_step", False),
+                    tool_use_required=result.get("tool_use_required", False),
+                    output_format_strict=result.get("output_format_strict", False),
+                    ambiguity=result.get("ambiguity", 5),
+                    accuracy_criticality=result.get("accuracy_criticality", 5),
+                    detected_domain=result.get("detected_domain", "general"),
+                    analysis_confidence=0.9,
+                    reasoning_notes=f"LLMAnalyzer ({self._model_name}) classified request"
+                )
+            else:
+                result.estimated_context_tokens = estimated_tokens
+                result.analysis_confidence = 0.9
+                result.reasoning_notes = f"LLMAnalyzer ({self._model_name}) classified request"
+            
             return result
         except Exception as e:
             logger.warning(f"[ROUTER] LLMAnalyzer failed: {e}. Falling back to HeuristicAnalyzer.")
