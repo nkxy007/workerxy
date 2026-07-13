@@ -344,6 +344,21 @@ if 'voice_thread' not in st.session_state:
 # Automata: tracks NLP-parsed values for the add-task form
 if 'automata_nlp_input' not in st.session_state:
     st.session_state.automata_nlp_input = ""
+# Router settings (Phase 4)
+if 'router_enabled' not in st.session_state:
+    st.session_state.router_enabled = False
+if 'routing_bias' not in st.session_state:
+    st.session_state.routing_bias = "balanced"
+if 'intelligent_analyzer' not in st.session_state:
+    st.session_state.intelligent_analyzer = False
+if 'analyzer_model' not in st.session_state:
+    st.session_state.analyzer_model = ""
+if 'intelligent_evaluator' not in st.session_state:
+    st.session_state.intelligent_evaluator = False
+if 'evaluator_model' not in st.session_state:
+    st.session_state.evaluator_model = ""
+if 'history_feedback' not in st.session_state:
+    st.session_state.history_feedback = False
 
 
 # Session Management Functions
@@ -536,6 +551,172 @@ def add_subagent_dialog(existing_data=None):
         else:
             st.error("Name is required.")
 
+@st.dialog("Model Registry Editor", width="large")
+def add_model_dialog(prefill: dict = None):
+    """
+    Full-width modal for creating or editing a model registry entry.
+    prefill: if set, pre-populate all fields (used for editing a user model).
+    """
+    is_edit = prefill is not None
+    st.caption("Entries are saved to ~/.net-deepagent/net-agent/config/model_registry.yaml")
+
+    tab_id, tab_cost, tab_caps, tab_adv = st.tabs([
+        "🏷️ Identity", "💰 Context & Cost", "🧠 Capabilities", "⚙️ Advanced"
+    ])
+
+    provider_options = ["openai", "anthropic", "google_genai", "xai", "deepseek", "custom"]
+    current_provider = prefill.get("provider", "openai") if prefill else "openai"
+    provider_idx = provider_options.index(current_provider) if current_provider in provider_options else 0
+    
+    tier_options = ["fast", "medium", "heavy"]
+    current_tier = prefill.get("tier", "fast") if prefill else "fast"
+    tier_idx = tier_options.index(current_tier) if current_tier in tier_options else 0
+    
+    reasoning_options = ["null", "low", "medium", "high"]
+    current_re = prefill.get("reasoning_effort") if prefill else "null"
+    if current_re is None:
+        current_re = "null"
+    re_idx = reasoning_options.index(current_re) if current_re in reasoning_options else 0
+
+    with st.form("model_registry_form", clear_on_submit=True):
+        with tab_id:
+            registry_key = st.text_input("Registry Key *",
+                value=prefill.get("name", "") if prefill else "",
+                disabled=is_edit,
+                placeholder="e.g. my-gpt-4o",
+                help="Unique routing key. Lowercase-hyphenated. Immutable after creation.")
+            display_name = st.text_input("Display Name *",
+                value=prefill.get("display_name", "") if prefill else "",
+                placeholder="e.g. My GPT-4o")
+            col1, col2 = st.columns(2)
+            with col1:
+                provider = st.selectbox("Provider *", options=provider_options, index=provider_idx)
+            with col2:
+                api_model_name = st.text_input("API Model Name *",
+                    value=prefill.get("api_model_name", "") if prefill else "",
+                    placeholder="e.g. gpt-4o",
+                    help="Exact string sent to the provider API.")
+            col3, col4 = st.columns(2)
+            with col3:
+                tier = st.radio("Tier *", tier_options, index=tier_idx, horizontal=True)
+            with col4:
+                credential_key = st.text_input("Credential Key (env var) *",
+                    value=prefill.get("credential_key", "") if prefill else "",
+                    placeholder="e.g. OPENAI_KEY")
+
+        with tab_cost:
+            context_window = st.number_input("Context Window (tokens)",
+                min_value=1000, max_value=10_000_000, step=1000,
+                value=prefill.get("context_window_tokens", 128000) if prefill else 128000)
+            
+            cost = prefill.get("cost", {}) if prefill else {}
+            # Handle ModelCost dataclass if passed as live object
+            if hasattr(cost, "input_per_1m_tokens"):
+                input_val = float(cost.input_per_1m_tokens)
+                output_val = float(cost.output_per_1m_tokens)
+            else:
+                input_val = float(cost.get("input_per_1m_tokens", 1.0))
+                output_val = float(cost.get("output_per_1m_tokens", 3.0))
+
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                input_cost = st.number_input("Input Cost ($/1M tokens)",
+                    min_value=0.0, step=0.001, format="%.4f", value=input_val)
+            with col2:
+                output_cost = st.number_input("Output Cost ($/1M tokens)",
+                    min_value=0.0, step=0.001, format="%.4f", value=output_val)
+            with col3:
+                # Our schema has ttft nested under latency if we use it, but ModelRegistry ModelEntry 
+                # doesn't store latency natively yet in workerxy schema, default to 800
+                ttft = st.number_input("Typical TTFT (ms)", min_value=50, max_value=30000, step=50, value=800)
+
+        with tab_caps:
+            st.caption("Score each capability 0 (none) → 10 (state-of-the-art).")
+            caps = prefill.get("capabilities", {}) if prefill else {}
+            # Handle ModelCapabilities dataclass if passed as live object
+            if hasattr(caps, "reasoning"):
+                reasoning_val = int(caps.reasoning)
+                coding_val = int(caps.coding)
+                domain_val = int(caps.domain_knowledge)
+                ctx_val = int(caps.context_window)
+                tool_val = int(caps.tool_use)
+                struct_val = int(caps.structured_output)
+                multi_val = int(caps.multi_step)
+            else:
+                reasoning_val = int(caps.get("reasoning", 5))
+                coding_val = int(caps.get("coding", 5))
+                domain_val = int(caps.get("domain_knowledge", 5))
+                ctx_val = int(caps.get("context_window", 5))
+                tool_val = int(caps.get("tool_use", 7))
+                struct_val = int(caps.get("structured_output", 7))
+                multi_val = int(caps.get("multi_step", 5))
+
+            col1, col2 = st.columns(2)
+            with col1:
+                reasoning     = st.slider("Reasoning",       0, 10, reasoning_val)
+                coding        = st.slider("Coding",           0, 10, coding_val)
+                domain        = st.slider("Domain Knowledge", 0, 10, domain_val)
+                ctx_score     = st.slider("Context Window Score", 0, 10, ctx_val)
+            with col2:
+                tool_use      = st.slider("Tool Use",         0, 10, tool_val)
+                struct_out    = st.slider("Structured Output",0, 10, struct_val)
+                multi_step    = st.slider("Multi-Step",       0, 10, multi_val)
+
+        with tab_adv:
+            use_responses_api = st.toggle("Use Responses API",
+                value=prefill.get("use_responses_api", False) if prefill else False,
+                help="OpenAI Responses API mode (o-series).")
+            reasoning_effort = st.selectbox("Reasoning Effort",
+                options=reasoning_options,
+                index=re_idx
+            )
+            tags_raw = st.text_input("Tags (comma-separated)",
+                value=", ".join(prefill.get("tags", [])) if prefill else "",
+                placeholder="e.g. fast,cheap,tool-use")
+            
+        st.divider()
+        col_save, col_cancel = st.columns([1, 4])
+        with col_save:
+            save_submitted = st.form_submit_button("💾 Save Model", type="primary", use_container_width=True)
+            
+    if save_submitted:
+        if not registry_key.strip() or not api_model_name.strip():
+            st.error("Registry Key and API Model Name are required.")
+        else:
+            try:
+                from utils.model_registry import ModelRegistry
+                _reg = ModelRegistry.get_instance()
+                entry_dict = {
+                    "display_name": display_name or registry_key,
+                    "provider": provider,
+                    "api_model_name": api_model_name.strip(),
+                    "tier": tier,
+                    "credential_key": credential_key.strip(),
+                    "context_window_tokens": int(context_window),
+                    "cost": {
+                        "input_per_1m_tokens": float(input_cost),
+                        "output_per_1m_tokens": float(output_cost),
+                    },
+                    "capabilities": {
+                        "reasoning": reasoning,
+                        "coding": coding,
+                        "domain_knowledge": domain,
+                        "context_window": ctx_score,
+                        "tool_use": tool_use,
+                        "structured_output": struct_out,
+                        "multi_step": multi_step,
+                    },
+                    "use_responses_api": use_responses_api,
+                    "reasoning_effort": None if reasoning_effort == "null" else reasoning_effort,
+                    "tags": [t.strip() for t in tags_raw.split(",") if t.strip()],
+                }
+                _reg.add_user_model(registry_key.strip(), entry_dict)
+                st.success(f"✅ Model '{registry_key.strip()}' saved to user registry.")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Failed to save model: {str(e)}")
+
+
 # Sidebar
 with st.sidebar:
     st.title("🤖 Network AI Assistant")
@@ -717,6 +898,189 @@ with st.sidebar:
 
     st.markdown("---")
 
+    # ── Dynamic Model Router (Phase 4) ───────────────────────────────────────────
+    st.subheader("🤖 Dynamic Model Router")
+
+    router_enabled = st.toggle(
+        "Enable Dynamic Router",
+        value=st.session_state.router_enabled,
+        key="router_enabled_toggle",
+        help="Replaces static model selection with intelligent per-request routing (Phase 1–3)."
+    )
+
+    routing_bias = st.session_state.routing_bias
+    intelligent_analyzer = st.session_state.intelligent_analyzer
+    analyzer_model = st.session_state.analyzer_model
+    intelligent_evaluator = st.session_state.intelligent_evaluator
+    evaluator_model = st.session_state.evaluator_model
+    history_feedback = st.session_state.history_feedback
+
+    if router_enabled:
+        routing_bias = st.radio(
+            "Routing Bias",
+            options=["balanced", "fast", "cost", "intelligence", "reliability"],
+            index=["balanced", "fast", "cost", "intelligence", "reliability"].index(
+                st.session_state.routing_bias if st.session_state.routing_bias in
+                ["balanced", "fast", "cost", "intelligence", "reliability"] else "balanced"
+            ),
+            horizontal=True,
+            help="Shifts scoring weights. balanced=default, fast=latency, cost=cheapest, intelligence=most capable."
+        )
+
+        st.caption("🧠 Analyzer")
+        intelligent_analyzer = st.toggle(
+            "Smart Analyzer (LLM)",
+            value=st.session_state.intelligent_analyzer,
+            key="intelligent_analyzer_toggle",
+            help="Use an LLM to analyze request complexity instead of keyword heuristics."
+        )
+        if intelligent_analyzer:
+            # Get model names from registry
+            try:
+                from utils.model_registry import ModelRegistry
+                _reg = ModelRegistry.get_instance()
+                _all_model_names = [m.name for m in _reg.get_all_models()]
+            except Exception:
+                _all_model_names = agent_service.get_available_models()
+            _az_idx = _all_model_names.index(st.session_state.analyzer_model) if st.session_state.analyzer_model in _all_model_names else 0
+            analyzer_model = st.selectbox(
+                "Analyzer Model",
+                options=_all_model_names,
+                index=_az_idx,
+                help="Override the fast-tier default used for analysis."
+            )
+
+        st.caption("🔍 Evaluator")
+        intelligent_evaluator = st.toggle(
+            "Smart Evaluator (LLM)",
+            value=st.session_state.intelligent_evaluator,
+            key="intelligent_evaluator_toggle",
+            help="Use an LLM to judge response quality instead of keyword heuristics."
+        )
+        if intelligent_evaluator:
+            try:
+                from utils.model_registry import ModelRegistry
+                _reg = ModelRegistry.get_instance()
+                _all_model_names = [m.name for m in _reg.get_all_models()]
+            except Exception:
+                _all_model_names = agent_service.get_available_models()
+            _ev_idx = _all_model_names.index(st.session_state.evaluator_model) if st.session_state.evaluator_model in _all_model_names else 0
+            evaluator_model = st.selectbox(
+                "Evaluator Model",
+                options=_all_model_names,
+                index=_ev_idx,
+                help="Override the fast-tier default used for evaluation."
+            )
+
+        history_feedback = st.toggle(
+            "📈 History Feedback",
+            value=st.session_state.history_feedback,
+            key="history_feedback_toggle",
+            help="Penalize models that historically escalate often for a given domain. Persists decisions to ~/.net-deepagent/router_history.db."
+        )
+
+    # Detect any router setting change
+    router_changed = (
+        router_enabled != st.session_state.router_enabled or
+        routing_bias != st.session_state.routing_bias or
+        intelligent_analyzer != st.session_state.intelligent_analyzer or
+        analyzer_model != st.session_state.analyzer_model or
+        intelligent_evaluator != st.session_state.intelligent_evaluator or
+        evaluator_model != st.session_state.evaluator_model or
+        history_feedback != st.session_state.history_feedback
+    )
+
+    if router_changed:
+        st.session_state.router_enabled = router_enabled
+        st.session_state.routing_bias = routing_bias
+        st.session_state.intelligent_analyzer = intelligent_analyzer
+        st.session_state.analyzer_model = analyzer_model
+        st.session_state.intelligent_evaluator = intelligent_evaluator
+        st.session_state.evaluator_model = evaluator_model
+        st.session_state.history_feedback = history_feedback
+        with st.spinner("Re-initializing agent with updated router settings..."):
+            try:
+                run_async(agent_service.initialize(
+                    main_model=st.session_state.selected_model,
+                    subagent_model=st.session_state.selected_subagent_model,
+                    llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
+                    llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None,
+                    router_enabled=router_enabled,
+                    routing_bias=routing_bias if routing_bias != "balanced" else None,
+                    intelligent_analyzer=intelligent_analyzer,
+                    analyzer_model=analyzer_model or None,
+                    intelligent_evaluator=intelligent_evaluator,
+                    evaluator_model=evaluator_model or None,
+                    history_feedback=history_feedback,
+                ))
+                st.success("Router settings updated!")
+            except Exception as e:
+                st.error(f"Failed to update router: {str(e)}")
+        st.rerun()
+
+    st.markdown("---")
+
+    # ── Model Registry (Phase 4) ──────────────────────────────────────────────
+    st.subheader("🗄️ Model Registry")
+    if st.button("➕ Add Custom Model", use_container_width=True):
+        add_model_dialog()
+
+    try:
+        from utils.model_registry import ModelRegistry
+        _reg = ModelRegistry.get_instance()
+        all_entries = _reg.get_all_models()
+        
+        if all_entries:
+            import pandas as pd
+            
+            rows = [{
+                "Key": m.name,
+                "Name": m.display_name,
+                "Tier": m.tier,
+                "Provider": m.provider,
+                "Ctx (k)": m.context_window_tokens // 1000,
+                "In $/1M": float(m.cost.input_per_1m_tokens),
+                "Source": "⭐ user" if m.source == "user" else "built-in",
+            } for m in all_entries]
+            
+            df = pd.DataFrame(rows)
+            
+            st.data_editor(
+                df,
+                disabled=True,          
+                hide_index=True,
+                use_container_width=True,
+                column_config={
+                    "Tier": st.column_config.SelectboxColumn(options=["fast","medium","heavy"]),
+                    "Source": st.column_config.TextColumn(width="small"),
+                }
+            )
+            
+            user_models = [m for m in all_entries if m.source == "user"]
+            if user_models:
+                st.caption("Manage user-defined models:")
+                for entry in user_models:
+                    col_name, col_edit, col_del = st.columns([3, 1, 1])
+                    with col_name:
+                        st.caption(f"`{entry.name}`")
+                    with col_edit:
+                        if st.button("✏️", key=f"edit_{entry.name}", help=f"Edit {entry.name}"):
+                            # Pass entry dict representation for prefill
+                            add_model_dialog(prefill=entry.__dict__)
+                    with col_del:
+                        if st.button("🗑️", key=f"del_{entry.name}", help=f"Delete {entry.name}"):
+                            try:
+                                _reg.delete_user_model(entry.name)
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Delete failed: {e}")
+        else:
+            st.caption("No models loaded.")
+    except Exception as e:
+        st.warning(f"Could not load model registry: {e}")
+
+    st.markdown("---")
+
     st.subheader("🎙️ Voice Settings")
     voice_model = st.selectbox(
         "Voice Model",
@@ -832,6 +1196,18 @@ with st.sidebar:
         st.metric("Messages", len(messages))
     with col2:
         st.metric("Artifacts", len(artifacts))
+
+    # Router session metrics (Phase 4)
+    if st.session_state.router_enabled:
+        router_stats = agent_service.get_router_session_stats()
+        st.caption("🤖 Router (this session)")
+        rcol1, rcol2 = st.columns(2)
+        with rcol1:
+            st.metric("Escalations", router_stats.get("escalations", 0))
+        with rcol2:
+            st.metric("Est. Cost", f"${router_stats.get('cost_usd', 0):.4f}")
+        if router_stats.get("last_model") and router_stats["last_model"] != "—":
+            st.caption(f"Last model: `{router_stats['last_model']}`")
 
     st.markdown("<br>", unsafe_allow_html=True)
 
