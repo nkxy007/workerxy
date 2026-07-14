@@ -74,6 +74,15 @@ class AgentService:
             self.default_main_model = "gpt-5-mini"
             self.default_subagent_model = "gpt-5-mini"
             self.default_design_model = "gpt-5.1"
+            # Router settings (Phase 4)
+            self.router_enabled = False
+            self.routing_bias = None
+            self.intelligent_analyzer = False
+            self.analyzer_model = None
+            self.intelligent_evaluator = False
+            self.evaluator_model = None
+            self.history_feedback = False
+            self._router_session_start = None
             
             # Initialize A2A middleware
             self.a2a_middleware = A2AHTTPMiddleware()
@@ -95,6 +104,14 @@ class AgentService:
         design_model: Optional[str] = None,
         llm_proxy_base_url: Optional[str] = None,
         llm_proxy_ssl_verify: Optional[bool] = None,
+        # Router settings (Phase 4)
+        router_enabled: bool = False,
+        routing_bias: Optional[str] = None,
+        intelligent_analyzer: bool = False,
+        analyzer_model: Optional[str] = None,
+        intelligent_evaluator: bool = False,
+        evaluator_model: Optional[str] = None,
+        history_feedback: bool = False,
     ):
         """
         Initialize the agent with specified configuration.
@@ -117,6 +134,17 @@ class AgentService:
             self.default_subagent_model = subagent_model
         if design_model:
             self.default_design_model = design_model
+        # Store router settings
+        self.router_enabled = router_enabled
+        self.routing_bias = routing_bias
+        self.intelligent_analyzer = intelligent_analyzer
+        self.analyzer_model = analyzer_model
+        self.intelligent_evaluator = intelligent_evaluator
+        self.evaluator_model = evaluator_model
+        self.history_feedback = history_feedback
+        # Mark session start for stats
+        from datetime import datetime, timezone
+        self._router_session_start = datetime.now(timezone.utc).isoformat()
 
         # Register A2A agents from registry
         logger.info("Registering A2A agents...")
@@ -155,6 +183,13 @@ class AgentService:
                 extra_tools=self.a2a_tools,
                 llm_proxy_base_url=llm_proxy_base_url,
                 llm_proxy_ssl_verify=llm_proxy_ssl_verify,
+                router_enabled=self.router_enabled,
+                routing_bias=self.routing_bias,
+                intelligent_analyzer=self.intelligent_analyzer,
+                analyzer_model=self.analyzer_model,
+                intelligent_evaluator=self.intelligent_evaluator,
+                evaluator_model=self.evaluator_model,
+                history_feedback=self.history_feedback,
             )
             
             # --- NEW FIX: Update AutomataManager if it's already running ---
@@ -260,6 +295,7 @@ class AgentService:
             
             from monitorability.callbacks import MonitorabilityToolTracker
             tool_tracker = MonitorabilityToolTracker()
+            _router_used_models: list[str] = []  # Collect dynamically selected models per chunk
 
             async for chunk in self.agent.astream(agent_input, config={"callbacks": [tool_tracker]}):
                 logger.info(f"=== INSIDE ASYNC FOR LOOP - Got first chunk! ===")
@@ -285,6 +321,12 @@ class AgentService:
                         content = str(content_raw)
                     full_response += content
                     logger.debug(f"Model response chunk: {content[:50]}...")
+                    
+                    # Capture the router-selected model name if injected
+                    _rm = getattr(msg, "response_metadata", None) or {}
+                    _dyn = _rm.get("router_selected_model")
+                    if _dyn and _dyn not in _router_used_models:
+                        _router_used_models.append(_dyn)
 
                     # Log model response
                     self.session_manager.add_stream_log(
@@ -352,6 +394,9 @@ class AgentService:
                     errors = self.get_errors(session_id)
                     severity = "failed" if errors else "normal"
                     
+                    # Use dynamically selected models if router was active; fall back to UI-selected model
+                    recorded_model = ", ".join(_router_used_models) if _router_used_models else self.default_main_model
+                    
                     from monitorability.accuracy_recorder import get_recorder, _extract_confidence
                     flight_recorder = await get_recorder()
                     await flight_recorder.record(
@@ -360,7 +405,7 @@ class AgentService:
                         tool_names=tool_details,
                         severity=severity,
                         task_input=message,
-                        llm_model=self.default_main_model,
+                        llm_model=recorded_model,
                     )
                     
                     confidence = _extract_confidence(full_response)
@@ -386,7 +431,7 @@ class AgentService:
                         task_status="success" if severity == "normal" else severity,
                         tool_details=tool_details,
                         task_input=message,
-                        llm_model=self.default_main_model,
+                        llm_model=recorded_model,
                     )
                 except Exception as e:
                     logger.error(f"Flight/Efficiency recorder failed: {e}", exc_info=True)
@@ -635,6 +680,20 @@ class AgentService:
             List of model names
         """
         return list(AVAILABLE_MODELS.keys())
+
+    def get_router_session_stats(self) -> dict:
+        """
+        Return routing stats for the current session (since last initialize() call).
+        Returns zeroed stats if router is disabled or history is not enabled.
+        """
+        if not self.router_enabled or not self.history_feedback or not self._router_session_start:
+            return {"total_decisions": 0, "escalations": 0, "cost_usd": 0.0, "last_model": "—"}
+        try:
+            from utils.routing_history import RoutingHistory
+            return RoutingHistory.get_instance().get_session_stats(self._router_session_start)
+        except Exception as e:
+            logger.warning(f"Could not retrieve router session stats: {e}")
+            return {"total_decisions": 0, "escalations": 0, "cost_usd": 0.0, "last_model": "—"}
 
     def get_llm_for_model(self, model_key: str):
         """
