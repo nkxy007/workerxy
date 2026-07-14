@@ -95,6 +95,12 @@ class RouterAwareLLM(BaseChatModel):
         # correctly and ensures tool specs are included in the API call.
         from langchain_core.outputs import ChatGeneration
         response = selected_llm.invoke(messages, stop=stop, **kwargs)
+        
+        # Inject the dynamically selected model name into response metadata for telemetry
+        if not hasattr(response, "response_metadata"):
+            response.response_metadata = {}
+        response.response_metadata["router_selected_model"] = decision.model_name
+        
         result = ChatResult(generations=[ChatGeneration(message=response)])
         
         if self.router.evaluator and result.generations:
@@ -217,6 +223,7 @@ class ModelRouter:
         analyzer_model: Optional[str] = None,
         intelligent_evaluator: bool = False,
         evaluator_model: Optional[str] = None,
+        history_feedback: bool = False,
     ):
         self.registry = registry
         if analyzer:
@@ -227,7 +234,7 @@ class ModelRouter:
         else:
             self.analyzer = HeuristicAnalyzer()
             
-        self.policy = policy or RoutingPolicyEngine()
+        self.policy = policy or RoutingPolicyEngine(history_enabled=history_feedback)
         
         if evaluator:
             self.evaluator = evaluator
@@ -238,7 +245,7 @@ class ModelRouter:
             from utils.confidence_evaluator import HeuristicEvaluator
             self.evaluator = HeuristicEvaluator()
             
-        self.telemetry = telemetry or RoutingTelemetry()
+        self.telemetry = telemetry or RoutingTelemetry(history_enabled=history_feedback)
         self.budget_tier = budget_tier
 
     def route(

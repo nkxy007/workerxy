@@ -325,6 +325,16 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
                 if final_ai and final_ai.content:
                     tool_details = tool_tracker.tool_calls
                     
+                    # Aggregate unique dynamically selected models across the entire run
+                    used_models = []
+                    for m in messages:
+                        if isinstance(m, AIMessage) and getattr(m, "response_metadata", None):
+                            dyn_model = m.response_metadata.get("router_selected_model")
+                            if dyn_model and dyn_model not in used_models:
+                                used_models.append(dyn_model)
+                                
+                    recorded_model = ", ".join(used_models) if used_models else kwargs.get("llm_model", "")
+                    
                     from monitorability.accuracy_recorder import get_recorder
                     import datetime
                     flight_recorder = await get_recorder()
@@ -334,7 +344,7 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
                         tool_names=tool_details,
                         severity="normal",
                         task_input=kwargs.get("task_input", ""),
-                        llm_model=kwargs.get("llm_model", ""),
+                        llm_model=recorded_model,
                     )
                     
                     from monitorability.efficiency_recorder import get_efficiency_recorder
@@ -348,7 +358,7 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
                         task_status="success",
                         tool_details=tool_details,
                         task_input=kwargs.get("task_input", ""),
-                        llm_model=kwargs.get("llm_model", ""),
+                        llm_model=recorded_model,
                     )
             except Exception as e:
                 logger.error(f"Flight/Efficiency recorder failed: {e}", exc_info=True)
