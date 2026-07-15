@@ -195,7 +195,9 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
             input_state.update(kwargs)
             
             from monitorability.callbacks import MonitorabilityToolTracker
+            from utils.model_router import start_router_model_tracking, stop_router_model_tracking
             tool_tracker = MonitorabilityToolTracker()
+            _tracking_token = start_router_model_tracking()
             
             async for chunk in agent.astream(
                 input_state,
@@ -325,14 +327,8 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
                 if final_ai and final_ai.content:
                     tool_details = tool_tracker.tool_calls
                     
-                    # Aggregate unique dynamically selected models across the entire run
-                    used_models = []
-                    for m in messages:
-                        if isinstance(m, AIMessage) and getattr(m, "response_metadata", None):
-                            dyn_model = m.response_metadata.get("router_selected_model")
-                            if dyn_model and dyn_model not in used_models:
-                                used_models.append(dyn_model)
-                                
+                    # Collect dynamically selected models via ContextVar tracker
+                    used_models = stop_router_model_tracking(_tracking_token)
                     recorded_model = ", ".join(used_models) if used_models else kwargs.get("llm_model", "")
                     
                     from monitorability.accuracy_recorder import get_recorder

@@ -13,7 +13,40 @@ from utils.routing_policy import RoutingPolicyEngine, RoutingDecision
 from utils.routing_telemetry import RoutingTelemetry
 from net_deepagent_cli.communication.logger import setup_logger
 
+from contextvars import ContextVar, Token
+from typing import Optional as _Opt
+
 logger = setup_logger("workerxy.router")
+
+# ---------------------------------------------------------------------------
+# Per-request tracker for dynamically selected models.
+# agent_service (or any caller) sets this before a run via:
+#   token = start_router_model_tracking()
+# and reads + clears it after via:
+#   models = stop_router_model_tracking(token)
+# RouterAwareLLM._generate / _agenerate append to this list on every call.
+# ---------------------------------------------------------------------------
+_routing_model_tracker: ContextVar[_Opt[list]] = ContextVar(
+    "routing_model_tracker", default=None
+)
+
+
+def start_router_model_tracking() -> Token:
+    """Start tracking dynamically selected models for the current async context."""
+    return _routing_model_tracker.set([])
+
+
+def stop_router_model_tracking(token: Token) -> list:
+    """Return the list of models selected and reset the tracker."""
+    models = _routing_model_tracker.get() or []
+    _routing_model_tracker.reset(token)
+    return models
+
+
+def _track_model(model_name: str) -> None:
+    tracker = _routing_model_tracker.get()
+    if tracker is not None and model_name not in tracker:
+        tracker.append(model_name)
 
 
 class RouterAwareLLM(BaseChatModel):
@@ -96,10 +129,8 @@ class RouterAwareLLM(BaseChatModel):
         from langchain_core.outputs import ChatGeneration
         response = selected_llm.invoke(messages, stop=stop, **kwargs)
         
-        # Inject the dynamically selected model name into response metadata for telemetry
-        if not hasattr(response, "response_metadata"):
-            response.response_metadata = {}
-        response.response_metadata["router_selected_model"] = decision.model_name
+        # Track the selected model for telemetry (ContextVar-based, no state mutation)
+        _track_model(decision.model_name)
         
         result = ChatResult(generations=[ChatGeneration(message=response)])
         
@@ -163,6 +194,10 @@ class RouterAwareLLM(BaseChatModel):
         
         from langchain_core.outputs import ChatGeneration
         response = await selected_llm.ainvoke(messages, stop=stop, **kwargs)
+        
+        # Track the selected model for telemetry (ContextVar-based, no state mutation)
+        _track_model(decision.model_name)
+        
         result = ChatResult(generations=[ChatGeneration(message=response)])
         
         if self.router.evaluator and result.generations:

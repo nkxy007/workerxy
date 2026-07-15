@@ -294,8 +294,9 @@ class AgentService:
             logger.info("=== CALLING agent.astream() NOW ===")
             
             from monitorability.callbacks import MonitorabilityToolTracker
+            from utils.model_router import start_router_model_tracking, stop_router_model_tracking
             tool_tracker = MonitorabilityToolTracker()
-            _router_used_models: list[str] = []  # Collect dynamically selected models per chunk
+            _tracking_token = start_router_model_tracking()
 
             async for chunk in self.agent.astream(agent_input, config={"callbacks": [tool_tracker]}):
                 logger.info(f"=== INSIDE ASYNC FOR LOOP - Got first chunk! ===")
@@ -321,12 +322,6 @@ class AgentService:
                         content = str(content_raw)
                     full_response += content
                     logger.debug(f"Model response chunk: {content[:50]}...")
-                    
-                    # Capture the router-selected model name if injected
-                    _rm = getattr(msg, "response_metadata", None) or {}
-                    _dyn = _rm.get("router_selected_model")
-                    if _dyn and _dyn not in _router_used_models:
-                        _router_used_models.append(_dyn)
 
                     # Log model response
                     self.session_manager.add_stream_log(
@@ -394,8 +389,10 @@ class AgentService:
                     errors = self.get_errors(session_id)
                     severity = "failed" if errors else "normal"
                     
-                    # Use dynamically selected models if router was active; fall back to UI-selected model
-                    recorded_model = ", ".join(_router_used_models) if _router_used_models else self.default_main_model
+                    # Collect dynamically selected models via ContextVar tracker
+                    _used_models = stop_router_model_tracking(_tracking_token)
+                    recorded_model = ", ".join(_used_models) if _used_models else self.default_main_model
+                    logger.info(f"[MONITORABILITY] Recording model(s): {recorded_model}")
                     
                     from monitorability.accuracy_recorder import get_recorder, _extract_confidence
                     flight_recorder = await get_recorder()
