@@ -50,6 +50,7 @@ dependencies = [
     "uvicorn",
     "langchain-google-vertexai",
     "langchain-xai",
+    "langchain-cerebras>=0.1.0",
 ]
 
 [project.optional-dependencies]

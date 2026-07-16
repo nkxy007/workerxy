@@ -59,6 +59,123 @@ models:
       rating: excellent
     tags: [fast, ultra-cheap, structured-output, fallback]
 
+  # ── Cerebras (WSE) ─────────────────────────────────────────────────────────
+
+  cerebras_llama-3.3-70b:
+    display_name: "Cerebras Llama 3.3 70B"
+    provider: cerebras
+    api_model_name: "llama-3.3-70b"
+    tier: fast
+    credential_key: CEREBRAS_KEY
+    capabilities:
+      reasoning: 6
+      coding: 6
+      domain_knowledge: 6
+      context_window: 5
+      tool_use: 7
+      structured_output: 7
+      multi_step: 5
+    context_window_tokens: 128000
+    cost:
+      input_per_1m_tokens: 0.10
+      output_per_1m_tokens: 0.10
+    latency:
+      typical_ttft_ms: 80
+      rating: blazing
+    tags: [fast, ultra-low-latency, cerebras, tool-use]
+
+  cerebras_gpt-oss-120b:
+    display_name: "Cerebras GPT-OSS 120B"
+    provider: cerebras
+    api_model_name: "gpt-oss-120b"
+    tier: medium
+    credential_key: CEREBRAS_KEY
+    capabilities:
+      reasoning: 7
+      coding: 7
+      domain_knowledge: 7
+      context_window: 5
+      tool_use: 8
+      structured_output: 8
+      multi_step: 6
+    context_window_tokens: 128000
+    cost:
+      input_per_1m_tokens: 0.60
+      output_per_1m_tokens: 0.60
+    latency:
+      typical_ttft_ms: 150
+      rating: excellent
+    tags: [medium, cerebras, coding, tool-use]
+
+  cerebras_qwen-3-32b:
+    display_name: "Cerebras Qwen 3 32B"
+    provider: cerebras
+    api_model_name: "qwen-3-32b"
+    tier: fast
+    credential_key: CEREBRAS_KEY
+    capabilities:
+      reasoning: 6
+      coding: 7
+      domain_knowledge: 6
+      context_window: 5
+      tool_use: 7
+      structured_output: 8
+      multi_step: 5
+    context_window_tokens: 32000
+    cost:
+      input_per_1m_tokens: 0.10
+      output_per_1m_tokens: 0.10
+    latency:
+      typical_ttft_ms: 90
+      rating: blazing
+    tags: [fast, cerebras, structured-output]
+
+  cerebras_gemma-4-31b:
+    display_name: "Cerebras Gemma 4 31B"
+    provider: cerebras
+    api_model_name: "gemma-4-31b"
+    tier: fast
+    credential_key: CEREBRAS_KEY
+    capabilities:
+      reasoning: 5
+      coding: 6
+      domain_knowledge: 5
+      context_window: 5
+      tool_use: 6
+      structured_output: 7
+      multi_step: 4
+    context_window_tokens: 128000
+    cost:
+      input_per_1m_tokens: 0.10
+      output_per_1m_tokens: 0.10
+    latency:
+      typical_ttft_ms: 70
+      rating: blazing
+    tags: [fast, ultra-cheap, cerebras, lightweight]
+
+  cerebras_zai-glm-4.7:
+    display_name: "Cerebras ZAI-GLM 4.7"
+    provider: cerebras
+    api_model_name: "zai-glm-4.7"
+    tier: medium
+    credential_key: CEREBRAS_KEY
+    capabilities:
+      reasoning: 7
+      coding: 6
+      domain_knowledge: 7
+      context_window: 6
+      tool_use: 7
+      structured_output: 7
+      multi_step: 6
+    context_window_tokens: 128000
+    cost:
+      input_per_1m_tokens: 0.40
+      output_per_1m_tokens: 0.40
+    latency:
+      typical_ttft_ms: 120
+      rating: excellent
+    tags: [medium, cerebras, reasoning]
+
   gemini-3-flash:
     display_name: "Gemini 3 Flash"
     provider: google_genai

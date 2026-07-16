@@ -139,6 +139,7 @@ class CredentialsHelper:
             "TAVILY_SEARCH_KEY": "TAVILY_API_KEY",
             "GROK_KEY": "XAI_API_KEY",
             "GROQ_KEY": "GROQ_API_KEY",
+            "CEREBRAS_KEY": "CEREBRAS_API_KEY",
             "DEVICES_SSH_USERNAME": "DEVICES_SSH_USERNAME",
             "DEVICES_SSH_PASSWORD": "DEVICES_SSH_PASSWORD"
         }

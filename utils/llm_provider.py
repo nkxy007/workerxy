@@ -33,6 +33,8 @@ class LLMFactory:
             return "ollama"
         elif model_name_lower.startswith("proxied-"):
             return "llm_proxy"
+        elif model_name_lower.startswith("cerebras_"):
+            return "cerebras"
         # Default to openai for unrecognized prefixes
         return "openai"
 
@@ -138,6 +140,18 @@ class LLMFactory:
             from langchain_deepseek import ChatDeepSeek
             return ChatDeepSeek(
                 model=model_name,
+                **kwargs
+            )
+            
+        elif provider == "cerebras":
+            from langchain_cerebras import ChatCerebras
+            from utils.credentials_helper import get_credential
+            # Strip "cerebras_" prefix → the actual API model name
+            actual_model = model_name[len("cerebras_"):] if model_name.startswith("cerebras_") else model_name
+            api_key = kwargs.pop("api_key", None) or get_credential("CEREBRAS_API_KEY")
+            return ChatCerebras(
+                model=actual_model,
+                api_key=api_key,
                 **kwargs
             )
         
