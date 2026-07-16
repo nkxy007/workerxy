@@ -726,12 +726,15 @@ with st.sidebar:
     st.subheader("⚙️ Model Selection")
     available_models = agent_service.get_available_models()
     
+    # Disable model selectors when proxy OR dynamic router is in control
+    _model_selector_disabled = st.session_state.proxy_enabled or st.session_state.router_enabled
+    
     std_selected_model = st.selectbox(
         "Main Model",
         options=available_models,
         index=available_models.index(st.session_state.previous_main_model) if st.session_state.previous_main_model in available_models else 0,
         help="Select the AI model to use for main agent",
-        disabled=st.session_state.proxy_enabled
+        disabled=_model_selector_disabled
     )
     
     std_selected_subagent = st.selectbox(
@@ -739,8 +742,11 @@ with st.sidebar:
         options=available_models,
         index=available_models.index(st.session_state.previous_subagent_model) if st.session_state.previous_subagent_model in available_models else 0,
         help="Select the AI model to use for subagents (e.g. browser agent)",
-        disabled=st.session_state.proxy_enabled
+        disabled=_model_selector_disabled
     )
+    
+    if st.session_state.router_enabled:
+        st.caption("🤖 Model selection is managed by the Dynamic Router.")
     
     st.divider()
     st.caption("🔀 LLM Proxy / Gateway")
