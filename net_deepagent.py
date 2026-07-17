@@ -450,6 +450,7 @@ async def create_network_agent(
     analyzer_model: Optional[str] = None,
     intelligent_evaluator: bool = False,
     evaluator_model: Optional[str] = None,
+    history_feedback: bool = False,
 ):
     """
     Create and configure the network deep agent with subagents.
@@ -621,6 +622,9 @@ async def create_network_agent(
             if llm_proxy_ssl_verify is not None:
                 extra["ssl_verify"] = llm_proxy_ssl_verify
             return LLMFactory.get_llm(model_name=m_name, **extra)
+        elif m_name.startswith("cerebras_"):
+            return LLMFactory.get_llm(model_name=m_name)
+        
         return fallback
 
     if router_enabled:
@@ -633,6 +637,7 @@ async def create_network_agent(
             analyzer_model=analyzer_model,
             intelligent_evaluator=intelligent_evaluator,
             evaluator_model=evaluator_model,
+            history_feedback=history_feedback,
             budget_tier=None  # routing_bias is passed via agent_context; budget_tier is reserved for a future --max-tier hard cap
         )
         logger.info(f"Dynamic Model Router enabled (bias: {routing_bias}, smart_analyzer: {intelligent_analyzer})")
