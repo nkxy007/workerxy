@@ -906,11 +906,29 @@ with st.sidebar:
     
     current_judge_model = mw_config.get("params", {}).get("judgement_model", "gpt-5-mini")
     if monitor_enabled:
-        new_judge_model = st.text_input(
-            "Judgement Model Name", 
-            value=current_judge_model,
-            help="The model used to evaluate tool call safety."
+        CUSTOM_OPTION = "--- Enter Custom Model ---"
+        base_models = agent_service.get_available_models()
+        available_models = [CUSTOM_OPTION] + base_models
+        
+        judge_idx = available_models.index(current_judge_model) if current_judge_model in base_models else 0
+        if judge_idx == 0 and not current_judge_model:
+            judge_idx = 1 if len(base_models) > 0 else 0
+            
+        judge_selection = st.selectbox(
+            "Judgement Model Name",
+            options=available_models,
+            index=judge_idx,
+            help="Select the AI model used to evaluate tool call safety."
         )
+        
+        if judge_selection == CUSTOM_OPTION:
+            new_judge_model = st.text_input(
+                "Custom Judgement Model Name",
+                value=current_judge_model if current_judge_model not in base_models else "",
+                placeholder="e.g. cerebras_llama-3.3-70b"
+            )
+        else:
+            new_judge_model = judge_selection
     else:
         new_judge_model = current_judge_model
         
