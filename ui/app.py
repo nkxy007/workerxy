@@ -724,26 +724,56 @@ with st.sidebar:
 
     # Model selection
     st.subheader("⚙️ Model Selection")
-    available_models = agent_service.get_available_models()
+    CUSTOM_OPTION = "--- Enter Custom Model ---"
+    base_models = agent_service.get_available_models()
+    available_models = [CUSTOM_OPTION] + base_models
     
     # Disable model selectors when proxy OR dynamic router is in control
     _model_selector_disabled = st.session_state.proxy_enabled or st.session_state.router_enabled
     
-    std_selected_model = st.selectbox(
+    main_idx = available_models.index(st.session_state.previous_main_model) if st.session_state.previous_main_model in base_models else 0
+    if main_idx == 0 and not st.session_state.previous_main_model:
+        main_idx = 1 if len(base_models) > 0 else 0
+        
+    main_selection = st.selectbox(
         "Main Model",
         options=available_models,
-        index=available_models.index(st.session_state.previous_main_model) if st.session_state.previous_main_model in available_models else 0,
+        index=main_idx,
         help="Select the AI model to use for main agent",
         disabled=_model_selector_disabled
     )
     
-    std_selected_subagent = st.selectbox(
+    if main_selection == CUSTOM_OPTION:
+        std_selected_model = st.text_input(
+            "Custom Main Model Name",
+            value=st.session_state.previous_main_model if st.session_state.previous_main_model not in base_models else "",
+            placeholder="e.g. cerebras_my-custom-model",
+            disabled=_model_selector_disabled
+        )
+    else:
+        std_selected_model = main_selection
+        
+    sub_idx = available_models.index(st.session_state.previous_subagent_model) if st.session_state.previous_subagent_model in base_models else 0
+    if sub_idx == 0 and not st.session_state.previous_subagent_model:
+        sub_idx = 1 if len(base_models) > 0 else 0
+        
+    sub_selection = st.selectbox(
         "Subagent Model",
         options=available_models,
-        index=available_models.index(st.session_state.previous_subagent_model) if st.session_state.previous_subagent_model in available_models else 0,
+        index=sub_idx,
         help="Select the AI model to use for subagents (e.g. browser agent)",
         disabled=_model_selector_disabled
     )
+    
+    if sub_selection == CUSTOM_OPTION:
+        std_selected_subagent = st.text_input(
+            "Custom Subagent Model Name",
+            value=st.session_state.previous_subagent_model if st.session_state.previous_subagent_model not in base_models else "",
+            placeholder="e.g. cerebras_my-custom-model",
+            disabled=_model_selector_disabled
+        )
+    else:
+        std_selected_subagent = sub_selection
     
     if st.session_state.router_enabled:
         st.caption("🤖 Model selection is managed by the Dynamic Router.")

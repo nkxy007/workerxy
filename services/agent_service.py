@@ -671,12 +671,25 @@ class AgentService:
 
     def get_available_models(self) -> List[str]:
         """
-        Get list of available model names.
+        Get list of available model names dynamically.
 
         Returns:
             List of model names
         """
-        return list(AVAILABLE_MODELS.keys())
+        # 1. Start with hardcoded system models
+        models = set(AVAILABLE_MODELS.keys())
+        
+        # 2. Add dynamically registered models (YAML + User UI entries)
+        try:
+            from utils.model_registry import ModelRegistry
+            registry = ModelRegistry.get_instance()
+            for entry in registry.get_all_models():
+                models.add(entry.name)
+        except Exception:
+            pass
+            
+        # 3. Sort for a clean dropdown UI
+        return sorted(list(models))
 
     def get_router_session_stats(self) -> dict:
         """
