@@ -77,6 +77,7 @@ async def run_cli():
     parser.add_argument("--analyzer-model", type=str, help="Override the default model used for the intelligent analyzer.")
     parser.add_argument("--intelligent-evaluator", action="store_true", help="Enable the LLM-based intelligent confidence evaluator (Phase 3). Requires --router-enabled.")
     parser.add_argument("--evaluator-model", type=str, help="Override the default model used for the intelligent evaluator.")
+    parser.add_argument("--history-feedback", action="store_true", help="Enable routing history persistence and feedback-based model scoring (Phase 4). Requires --router-enabled.")
     
     bias_group = parser.add_mutually_exclusive_group()
     bias_group.add_argument("--fast", action="store_true", help="Routing Bias: Prioritize latency/speed over cost and capabilities")

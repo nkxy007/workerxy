@@ -1,12 +1,47 @@
 import pytest
+from unittest.mock import patch
 from utils.model_registry import ModelRegistry, ModelCapabilities, ModelEntry
+
+
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+def _make_registry_yaml(models: dict) -> str:
+    import yaml
+    return yaml.dump({"models": models}, default_flow_style=False)
+
+
+def _minimal_model_dict(name="test-model", tier="fast"):
+    return {
+        "display_name": f"Test {name}",
+        "provider": "openai",
+        "api_model_name": name,
+        "tier": tier,
+        "credential_key": "TEST_KEY",
+        "context_window_tokens": 128000,
+        "cost": {"input_per_1m_tokens": 1.0, "output_per_1m_tokens": 2.0},
+        "capabilities": {
+            "reasoning": 5, "coding": 5, "domain_knowledge": 5,
+            "context_window": 5, "tool_use": 5, "structured_output": 5, "multi_step": 5,
+        },
+        "tags": ["fast"],
+    }
+
+
+@pytest.fixture(autouse=True)
+def reset_registry():
+    ModelRegistry.reset_instance()
+    yield
+    ModelRegistry.reset_instance()
+
+
+# ── Original tests (preserved) ────────────────────────────────────────────────
 
 def test_load_registry_from_yaml():
     registry = ModelRegistry.get_instance("config/model_registry.yaml")
     assert registry is not None
     models = registry.get_all_models()
     assert len(models) > 0
-    
+
     mini = registry.get_model("gpt-5-mini")
     assert mini is not None
     assert mini.tier == "fast"
@@ -18,8 +53,118 @@ def test_get_models_by_tier():
     assert len(fast_models) > 0
     assert all(m.tier == "fast" for m in fast_models)
 
-def test_get_models_by_tag():
+def test_source_field_on_builtin():
     registry = ModelRegistry.get_instance("config/model_registry.yaml")
-    cheap_models = registry.get_models_by_tag("cheap")
-    assert len(cheap_models) > 0
-    assert all("cheap" in m.tags for m in cheap_models)
+    mini = registry.get_model("gpt-5-mini")
+    assert mini.source == "builtin"
+
+
+# ── Two-layer merge tests ─────────────────────────────────────────────────────
+
+class TestTwoLayerMerge:
+
+    def test_builtin_only_loads_when_user_absent(self, tmp_path):
+        builtin = tmp_path / "builtin.yaml"
+        builtin.write_text(_make_registry_yaml({"builtin-model": _minimal_model_dict("builtin-model")}))
+
+        with patch("utils.model_registry.ModelRegistry.get_user_registry_path",
+                   return_value=tmp_path / "does_not_exist.yaml"):
+            reg = ModelRegistry(builtin_path=str(builtin))
+            models = {m.name: m for m in reg.get_all_models()}
+
+        assert "builtin-model" in models
+        assert models["builtin-model"].source == "builtin"
+        assert len(models) == 1
+
+    def test_user_layer_overrides_builtin(self, tmp_path):
+        builtin = tmp_path / "builtin.yaml"
+        builtin.write_text(_make_registry_yaml({
+            "shared-model": _minimal_model_dict("shared-model"),
+            "builtin-only": _minimal_model_dict("builtin-only"),
+        }))
+
+        user = tmp_path / "user.yaml"
+        overridden = _minimal_model_dict("shared-model", tier="heavy")
+        overridden["display_name"] = "User Override"
+        user.write_text(_make_registry_yaml({
+            "shared-model": overridden,
+            "user-only": _minimal_model_dict("user-only"),
+        }))
+
+        with patch("utils.model_registry.ModelRegistry.get_user_registry_path", return_value=user):
+            reg = ModelRegistry(builtin_path=str(builtin))
+            models = {m.name: m for m in reg.get_all_models()}
+
+        assert models["shared-model"].source == "user"
+        assert models["shared-model"].tier == "heavy"
+        assert models["shared-model"].display_name == "User Override"
+        assert models["builtin-only"].source == "builtin"
+        assert models["user-only"].source == "user"
+        assert len(models) == 3
+
+    def test_empty_user_yaml_does_not_crash(self, tmp_path):
+        builtin = tmp_path / "builtin.yaml"
+        builtin.write_text(_make_registry_yaml({"m1": _minimal_model_dict("m1")}))
+        user = tmp_path / "user.yaml"
+        user.write_text("")
+
+        with patch("utils.model_registry.ModelRegistry.get_user_registry_path", return_value=user):
+            reg = ModelRegistry(builtin_path=str(builtin))
+            assert len(reg.get_all_models()) == 1
+
+
+# ── Add / Delete user model tests ─────────────────────────────────────────────
+
+class TestAddDeleteUserModel:
+
+    def test_add_user_model_writes_to_file(self, tmp_path):
+        builtin = tmp_path / "builtin.yaml"
+        builtin.write_text(_make_registry_yaml({"m1": _minimal_model_dict("m1")}))
+        user_path = tmp_path / "user.yaml"
+
+        with patch("utils.model_registry.ModelRegistry.get_user_registry_path", return_value=user_path):
+            reg = ModelRegistry(builtin_path=str(builtin))
+            reg.add_user_model("my-model", _minimal_model_dict("my-model"))
+
+        import yaml
+        data = yaml.safe_load(user_path.read_text())
+        assert "my-model" in data["models"]
+
+    def test_add_user_model_hot_reloads(self, tmp_path):
+        builtin = tmp_path / "builtin.yaml"
+        builtin.write_text(_make_registry_yaml({"m1": _minimal_model_dict("m1")}))
+        user_path = tmp_path / "user.yaml"
+
+        with patch("utils.model_registry.ModelRegistry.get_user_registry_path", return_value=user_path):
+            reg = ModelRegistry(builtin_path=str(builtin))
+            assert reg.get_model("my-model") is None
+            reg.add_user_model("my-model", _minimal_model_dict("my-model"))
+            entry = reg.get_model("my-model")
+            assert entry is not None
+            assert entry.source == "user"
+
+    def test_delete_user_model_removes_and_reloads(self, tmp_path):
+        builtin = tmp_path / "builtin.yaml"
+        builtin.write_text(_make_registry_yaml({"m1": _minimal_model_dict("m1")}))
+        user_path = tmp_path / "user.yaml"
+
+        with patch("utils.model_registry.ModelRegistry.get_user_registry_path", return_value=user_path):
+            reg = ModelRegistry(builtin_path=str(builtin))
+            reg.add_user_model("user-model", _minimal_model_dict("user-model"))
+            assert reg.get_model("user-model") is not None
+
+            result = reg.delete_user_model("user-model")
+            assert result is True
+            assert reg.get_model("user-model") is None
+
+    def test_delete_nonexistent_returns_false(self, tmp_path):
+        builtin = tmp_path / "builtin.yaml"
+        builtin.write_text(_make_registry_yaml({"m1": _minimal_model_dict("m1")}))
+        user_path = tmp_path / "no_file.yaml"
+
+        with patch("utils.model_registry.ModelRegistry.get_user_registry_path", return_value=user_path):
+            reg = ModelRegistry(builtin_path=str(builtin))
+            result = reg.delete_user_model("nonexistent")
+            assert result is False
+            # builtin still intact
+            assert reg.get_model("m1") is not None

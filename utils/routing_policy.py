@@ -2,6 +2,9 @@ from dataclasses import dataclass, field
 from typing import Optional, Callable
 from utils.model_registry import ModelRegistry, ModelEntry, ModelCapabilities
 from utils.request_analyzer import CapabilityRequirement
+from net_deepagent_cli.communication.logger import setup_logger
+
+logger = setup_logger("workerxy.router")
 
 @dataclass
 class RoutingDecision:
@@ -23,8 +26,20 @@ class RoutingDecision:
 class RoutingPolicyEngine:
     """
     Selects the most cost-effective model that meets capability requirements.
+    Optionally applies a history-based penalty to models that frequently escalate
+    on a given domain (requires history_enabled=True).
     """
     TIER_ORDER = ["fast", "medium", "heavy"]
+
+    def __init__(self, history_enabled: bool = False):
+        self._history_enabled = history_enabled
+        self._history = None
+        if history_enabled:
+            try:
+                from utils.routing_history import RoutingHistory
+                self._history = RoutingHistory.get_instance()
+            except Exception as e:
+                logger.warning(f"[ROUTER] Could not load RoutingHistory for feedback: {e}")
 
     def select(
         self,
@@ -74,7 +89,8 @@ class RoutingPolicyEngine:
             if cap_score >= self._minimum_required_score(requirements):
                 cost_score = 1.0 / (model.cost.input_per_1m_tokens + 0.01)
                 latency_score = {"fast": 1.0, "medium": 0.5, "heavy": 0.2}.get(model.tier, 0.3)
-                total = (cap_score * weight_cap) + (cost_score * weight_cost) + (latency_score * weight_lat)
+                penalty = self._history_penalty(model.name, requirements.detected_domain)
+                total = (cap_score * weight_cap) + (cost_score * weight_cost) + (latency_score * weight_lat) - penalty
                 scored.append((total, model))
 
         if not scored:
@@ -114,6 +130,22 @@ class RoutingPolicyEngine:
 
     def _minimum_required_score(self, req: CapabilityRequirement) -> float:
         return 0.6 + (req.accuracy_criticality / 10) * 0.3
+
+    def _history_penalty(self, model_name: str, domain: str) -> float:
+        """Return a score penalty based on historical escalation rate for (model, domain).
+        Returns 0.0 if history is disabled or there are fewer than 5 samples."""
+        if not self._history:
+            return 0.0
+        rate = self._history.get_escalation_rate(model_name, domain)
+        if rate is None:
+            return 0.0
+        if rate > 0.80:
+            logger.debug(f"[ROUTER] History penalty -0.30 on {model_name} (domain={domain}, esc_rate={rate:.0%})")
+            return 0.30
+        if rate > 0.50:
+            logger.debug(f"[ROUTER] History penalty -0.15 on {model_name} (domain={domain}, esc_rate={rate:.0%})")
+            return 0.15
+        return 0.0
 
     def _estimate_cost(self, model: ModelEntry, req: CapabilityRequirement) -> float:
         output_tokens = 500

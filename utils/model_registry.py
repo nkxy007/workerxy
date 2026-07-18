@@ -1,6 +1,8 @@
 import os
 import yaml
+import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Dict, List, Optional
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -34,6 +36,7 @@ class ModelEntry:
     use_responses_api: bool = False
     reasoning_effort: Optional[str] = None
     fallback_model: Optional[str] = None
+    source: str = "builtin"         # "builtin" | "user"
     _llm_instance: Optional[BaseChatModel] = field(default=None, repr=False)
 
     def get_llm(self) -> BaseChatModel:
@@ -55,20 +58,42 @@ class ModelEntry:
 class ModelRegistry:
     """
     Singleton registry of all available LLM models.
-    Loads from config/model_registry.yaml but can be extended at runtime.
+
+    Load order (later overrides earlier on name collision):
+      1. Built-in:  workerxy/config/model_registry.yaml  (shipped with the package)
+      2. User:      ~/.net-deepagent/net-agent/config/model_registry.yaml  (user customizations)
+
+    User entries take full precedence on key collision, enabling score/cost overrides
+    without touching the project source.
     """
     _instance: Optional["ModelRegistry"] = None
+    _lock: threading.Lock = threading.Lock()
 
-    def __init__(self, config_path: str = "config/model_registry.yaml"):
+    # Default built-in path (resolved relative to CWD at startup)
+    BUILTIN_CONFIG_PATH: str = "config/model_registry.yaml"
+
+    def __init__(self, builtin_path: str = BUILTIN_CONFIG_PATH):
         self._models: Dict[str, ModelEntry] = {}
-        if os.path.exists(config_path):
-            self._load_from_yaml(config_path)
+        self._builtin_path = builtin_path
+        self._reload()
+
+    # ── Singleton ──────────────────────────────────────────────────────────────
 
     @classmethod
-    def get_instance(cls, config_path: str = "config/model_registry.yaml") -> "ModelRegistry":
+    def get_instance(cls, config_path: str = BUILTIN_CONFIG_PATH) -> "ModelRegistry":
         if cls._instance is None:
-            cls._instance = cls(config_path)
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = cls(config_path)
         return cls._instance
+
+    @classmethod
+    def reset_instance(cls):
+        """Force reload on next get_instance() call. Called after user edits."""
+        with cls._lock:
+            cls._instance = None
+
+    # ── Query API ──────────────────────────────────────────────────────────────
 
     def get_model(self, name: str) -> Optional[ModelEntry]:
         return self._models.get(name)
@@ -85,9 +110,80 @@ class ModelRegistry:
     def register_model(self, entry: ModelEntry):
         self._models[entry.name] = entry
 
-    def _load_from_yaml(self, path: str):
+    # ── User Registry Management ───────────────────────────────────────────────
+
+    @staticmethod
+    def get_user_registry_path() -> Path:
+        """Returns the canonical path for the user-level registry file."""
+        return Path.home() / ".net-deepagent" / "net-agent" / "config" / "model_registry.yaml"
+
+    def add_user_model(self, registry_key: str, entry_dict: dict) -> None:
+        """
+        Append / overwrite a model entry in the user-level YAML file, then hot-reload.
+        Creates the file (and parent dirs) if it does not exist.
+        entry_dict must follow the same schema as a model entry in the built-in YAML.
+        """
+        user_path = self.get_user_registry_path()
+        user_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if user_path.exists():
+            with open(user_path) as f:
+                data = yaml.safe_load(f) or {}
+        else:
+            data = {}
+
+        models = data.get("models", {})
+        models[registry_key] = entry_dict
+        data["models"] = models
+
+        with open(user_path, "w") as f:
+            yaml.dump(data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+
+        self._reload()
+
+    def delete_user_model(self, registry_key: str) -> bool:
+        """
+        Remove a user-defined model from the user YAML file, then hot-reload.
+        Returns True if removed, False if not found in the user registry.
+        """
+        user_path = self.get_user_registry_path()
+        if not user_path.exists():
+            return False
+
+        with open(user_path) as f:
+            data = yaml.safe_load(f) or {}
+
+        models = data.get("models", {})
+        if registry_key not in models:
+            return False
+
+        del models[registry_key]
+        data["models"] = models
+
+        with open(user_path, "w") as f:
+            yaml.dump(data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+
+        self._reload()
+        return True
+
+    # ── Internal ───────────────────────────────────────────────────────────────
+
+    def _reload(self) -> None:
+        """Load built-in registry, then merge user registry on top."""
+        self._models = {}
+        # Layer 1: built-in
+        if os.path.exists(self._builtin_path):
+            self._load_from_yaml(self._builtin_path, source="builtin")
+        # Layer 2: user overrides (silently skipped if absent)
+        user_path = self.get_user_registry_path()
+        if user_path.exists():
+            self._load_from_yaml(str(user_path), source="user")
+
+    def _load_from_yaml(self, path: str, source: str = "builtin") -> None:
         with open(path) as f:
             data = yaml.safe_load(f)
+        if not data:
+            return
         for name, m in data.get("models", {}).items():
             caps = ModelCapabilities(**m["capabilities"])
             cost = ModelCost(**m["cost"])
@@ -105,5 +201,6 @@ class ModelRegistry:
                 use_responses_api=m.get("use_responses_api", False),
                 reasoning_effort=m.get("reasoning_effort"),
                 fallback_model=m.get("fallback_model"),
+                source=source,
             )
             self._models[name] = entry
