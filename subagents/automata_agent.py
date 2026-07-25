@@ -7,7 +7,7 @@ from subagents.prompts import AUTOMATA_AGENT_PROMPT
 automata_agent = {
     "name": "automata_agent",
     "description": (
-        "This agent deela mainly with scheduled actions locally, like cron jobs. "
+        "This agent deals mainly with scheduled actions locally, like cron jobs. "
         "Use this subagent for scheduling a once to run task or a recurring task on our agency"
         "Examples: creating a background job to ping a host every N minutes, "
         "It can perform listing jobs, stopping scheduled jobs or activities, and reading job execution logs to verify results. "
