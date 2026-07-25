@@ -74,6 +74,7 @@ class AgentService:
             self.default_main_model = "gpt-5-mini"
             self.default_subagent_model = "gpt-5-mini"
             self.default_design_model = "gpt-5.1"
+            self.custom_system_prompt = None
             # Router settings (Phase 4)
             self.router_enabled = False
             self.routing_bias = None
@@ -112,6 +113,7 @@ class AgentService:
         intelligent_evaluator: bool = False,
         evaluator_model: Optional[str] = None,
         history_feedback: bool = False,
+        custom_system_prompt: Optional[str] = None,
     ):
         """
         Initialize the agent with specified configuration.
@@ -121,6 +123,7 @@ class AgentService:
             main_model: Optional main model name
             subagent_model: Optional subagent model name
             design_model: Optional design model name
+            custom_system_prompt: Optional custom system prompt
         """
         logger.info("Starting agent initialization")
         logger.debug(f"MCP URLs: {mcp_server_urls or self.mcp_server_urls}")
@@ -134,6 +137,8 @@ class AgentService:
             self.default_subagent_model = subagent_model
         if design_model:
             self.default_design_model = design_model
+        if custom_system_prompt is not None:
+            self.custom_system_prompt = custom_system_prompt
         # Store router settings
         self.router_enabled = router_enabled
         self.routing_bias = routing_bias
@@ -180,6 +185,7 @@ class AgentService:
                 main_model_name=self.default_main_model,
                 subagent_model_name=self.default_subagent_model,
                 design_model_name=self.default_design_model,
+                custom_system_prompt=self.custom_system_prompt,
                 extra_tools=self.a2a_tools,
                 llm_proxy_base_url=llm_proxy_base_url,
                 llm_proxy_ssl_verify=llm_proxy_ssl_verify,

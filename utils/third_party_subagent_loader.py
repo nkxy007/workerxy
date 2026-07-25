@@ -31,6 +31,8 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from utils.mcp_tool_loader import _bare_name
+
 logger = logging.getLogger("third_party_subagent_loader")
 
 # Base directory for all net-agent user data
@@ -219,7 +221,7 @@ def _resolve_tools(
 
     # Filter from MCP pool by prefix
     for t in all_mcp_tools:
-        if any(t.name.lower().startswith(p.lower()) for p in prefixes):
+        if any(_bare_name(t.name.lower()).startswith(p.lower()) for p in prefixes):
             _add(t)
 
     # Filter from MCP pool by exact name

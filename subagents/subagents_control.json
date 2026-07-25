@@ -1,0 +1,12 @@
+{
+    "LAN_subagent": true,
+    "recent_knowledge_and_extra_knowledge_acquisition_subagent": true,
+    "cloud_computing_subagent": true,
+    "nms_browser_agent": true,
+    "net_lab_agent": true,
+    "service_desk_agent": true,
+    "ticket_scout_agent": true,
+    "automata_agent": true,
+    "fgs_agent": true,
+    "episodic_memory_agent": true
+}

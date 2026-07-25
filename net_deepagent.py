@@ -34,7 +34,7 @@ from deepagents.backends import FilesystemBackend
 
 import asyncio
 from langchain.agents import create_agent
-from prompts import network_activity_planner_agent_template, LAN_subagent_template
+from prompts import network_activity_planner_agent_template
 from utils.mcp_tool_loader import load_mcp_tools, _bare_name
 
 from langchain.agents.middleware import PIIMiddleware
@@ -559,7 +559,7 @@ async def create_network_agent(
     main_agent_tools = [
         t for t in tools
         if not any(_bare_name(t.name.lower()).startswith(p)
-                   for p in ['net_', 'isp_', 'datacentre_', 'cloud', 'eveng_', 'servicenow_', 'jira_'])
+                   for p in ['net_', 'isp_', 'datacentre_', 'cloud', 'aws_', 'azure_', 'gcp_', 'eveng_', 'servicenow_', 'jira_'])
     ]
     
     logger.info(f"Filtered tools: {len(design_tools)} design, {len(cloud_tools)} cloud, {len(lan_tools)} LAN")
@@ -651,35 +651,6 @@ async def create_network_agent(
         
     design_model = _resolve_model(design_model_name, multi_purpose_model)
 
-    ## Create Subagents
-    knowledge_acquisition_subagent = {
-        "name": "recent_knowledge_and_extra_knowledge_acquisition_subagent",
-        "description": "Subagent specialized in acquiring additional knowledge from various sources such as internet to get the most recent information or directly from a user to get complete contextual information. This subagent can be used where the model direct response confidence level is below 90% or if more clarification is needed from the user. The acquired knowledge can be on networking modern design, devices commands, devices data sheets, site information, systems, api endpoints, and in general any information that can help the main agent accomplish its task. This knowledge acquisition is necessary where the model confidence is low on the information provided by the user or if more clarification is needed from the user. Subagent may need what was the confidence level that triggered its call.",
-        "system_prompt": "You are a knowledge acquisition expert agent. You help acquiring knowledge from various sources such as internet, expert user input, search and online documentation, etc. You get invoked only if there is a need to enhance the information given by the user or if clarification to what the user is asking can be acquired from the documents or from the user, in some cases where you have no knowledge you can run a tool to ask user for clarification. your goal is to acquire more knowledge and share with the main agent to help the main agent accomplish its task.",
-        "tools": [search_internet, user_clarification_and_action_tool],
-        "model": subagent_model,
-        "middleware": [log_before_calling_model, log_after_model, announce_tool_call],
-    }
-
-    LAN_subagent = {
-        "name": "LAN_subagent",
-        "description": "Agent specialized in the LAN network activities such as routing, switching, Wireless related tasks for an entreprise network. It has access to necessary tools and credentials needed for access.",
-        "system_prompt": LAN_subagent_template,
-        "tools": lan_tools + [search_internet, user_clarification_and_action_tool],
-        "model": subagent_model,
-        "skills": get_network_skills(),
-        "middleware": [log_before_calling_model, log_after_model, announce_tool_call],
-    }
-
-    cloud_computing_subagent = {
-        "name": "cloud_computing_subagent",
-        "description": "Agent specialized in cloud computing related tasks such as AWS, Azure, GCP,  etc.",
-        "system_prompt": "You are a senior cloud operations engineer with deep expertise across AWS, GCP, and Azure. Your responsibilities include: infrastructure provisioning and IaC review (Terraform, Pulumi, CloudFormation), incident triage and root cause analysis, cost anomaly detection and FinOps recommendations, IAM and security posture review, CI/CD pipeline troubleshooting, and SLO/SLA compliance monitoring. Approach problems methodically — state your assumptions, identify the blast radius of any change, and flag destructive actions before proceeding. Output CLI commands, runbooks, and configs in fenced code blocks with the correct language tag. When multiple cloud providers are relevant, note provider-specific differences.",
-        "tools": cloud_tools + [search_internet, user_clarification_and_action_tool],
-        "model": subagent_model,
-        "middleware": [log_before_calling_model, log_after_model,announce_tool_call],
-    }
-
     # Integrate the design interpreter as a compiled subagent
     from graphs.design_interpretor import get_design_interpretor_subagent
     design_interpretor_subagent = get_design_interpretor_subagent(model_name=design_model_name, api_key=get_credential("OPENAI_KEY"))
@@ -692,15 +663,26 @@ async def create_network_agent(
     )
     logger.info(f"datacentre_subagent built with {len(datacenter_tools)} datacenter tools")
 
-    from subagents.nms_browser_agent import nms_browser_agent
-    from subagents.net_lab_agent import net_lab_agent
-    from subagents.service_desk_agent import service_desk_agent
-    from subagents.ticket_scout_agent import ticket_scout_agent
-    from subagents.automata_agent import automata_agent
-    from subagents.fgs_agent import fgs_agent
-    from subagents.episodic_memory_agent import episodic_memory_agent
+    from subagents import (
+        nms_browser_agent,
+        net_lab_agent,
+        service_desk_agent,
+        ticket_scout_agent,
+        automata_agent,
+        fgs_agent,
+        episodic_memory_agent,
+        knowledge_acquisition_subagent,
+        lan_subagent as LAN_subagent,
+        cloud_computing_subagent,
+    )
+    from utils.subagent_control import get_subagent_state
 
-    # Inject tools and middleware into subagents
+    # Inject tools and skills into subagents
+    knowledge_acquisition_subagent["tools"] = [search_internet, user_clarification_and_action_tool]
+    LAN_subagent["tools"] = lan_tools + [search_internet, user_clarification_and_action_tool]
+    LAN_subagent["skills"] = get_network_skills()
+    cloud_computing_subagent["tools"] = cloud_tools + [search_internet, user_clarification_and_action_tool]
+
     net_lab_agent["tools"] = lab_tools + [search_internet, user_clarification_and_action_tool]
     service_desk_agent["tools"] = servicenow_tools + [user_clarification_and_action_tool]
     ticket_scout_agent["tools"] = jira_tools + [user_clarification_and_action_tool]
@@ -711,13 +693,10 @@ async def create_network_agent(
     episodic_memory_agent["tools"] = memory_tools
     logger.info(f"episodic_memory_agent built with {len(memory_tools)} memory tools")
 
-    subagents = [
+    builtin_dict_subagents = [
         LAN_subagent,
         knowledge_acquisition_subagent,
-        #network_design_subagent,
         cloud_computing_subagent,
-        design_interpretor_subagent,
-        datacentre_subagent,
         nms_browser_agent,
         net_lab_agent,
         service_desk_agent,
@@ -726,6 +705,14 @@ async def create_network_agent(
         fgs_agent,
         episodic_memory_agent,
     ]
+
+    subagents = [design_interpretor_subagent, datacentre_subagent]
+    for sa in builtin_dict_subagents:
+        sa_name = sa.get("name")
+        if sa_name and not get_subagent_state(sa_name):
+            logger.info(f"Skipping disabled built-in subagent: {sa_name}")
+            continue
+        subagents.append(sa)
 
     # --- Dynamic third-party plugin subagents ---
     # Discovers ~/.net-deepagent/net-agent/subagents/*/agent.json at startup.

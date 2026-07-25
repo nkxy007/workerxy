@@ -359,6 +359,10 @@ if 'evaluator_model' not in st.session_state:
     st.session_state.evaluator_model = ""
 if 'history_feedback' not in st.session_state:
     st.session_state.history_feedback = False
+if 'custom_prompt_mode' not in st.session_state:
+    st.session_state.custom_prompt_mode = "Default"
+if 'custom_prompt_text' not in st.session_state:
+    st.session_state.custom_prompt_text = ""
 
 
 # Session Management Functions
@@ -880,7 +884,80 @@ with st.sidebar:
                 st.success("Agent models updated!")
             except Exception as e:
                 st.error(f"Failed to update models: {str(e)}")
-                
+
+    st.markdown("---")
+    st.subheader("📝 System Prompt")
+    
+    from utils.custom_prompt_loader import load_custom_prompt, save_custom_prompt, prompt_exists
+    from prompts import network_activity_planner_agent_template
+
+    prompt_mode = st.selectbox(
+        "Main Agent System Prompt",
+        options=["Default", "Custom"],
+        index=0 if st.session_state.custom_prompt_mode == "Default" else 1,
+        help="Select built-in system prompt or custom prompt from ~/.net-deepagent/net-agent/prompts/main_agent.md"
+    )
+
+    if prompt_mode != st.session_state.custom_prompt_mode:
+        st.session_state.custom_prompt_mode = prompt_mode
+        if prompt_mode == "Default":
+            with st.spinner("Re-initializing agent with Default System Prompt..."):
+                try:
+                    run_async(agent_service.initialize(
+                        custom_system_prompt=None,
+                        main_model=st.session_state.selected_model,
+                        subagent_model=st.session_state.selected_subagent_model,
+                        llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
+                        llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None
+                    ))
+                    st.success("Reverted to Default System Prompt!")
+                except Exception as e:
+                    st.error(f"Failed to reset prompt: {str(e)}")
+            st.rerun()
+
+    if prompt_mode == "Custom":
+        file_on_disk = prompt_exists()
+        if not file_on_disk:
+            st.caption("ℹ️ `main_agent.md` not found on disk. Showing default template as starting point below. Click Save to create your custom file.")
+            if not st.session_state.custom_prompt_text:
+                st.session_state.custom_prompt_text = network_activity_planner_agent_template
+        else:
+            st.caption("📄 Loaded from `~/.net-deepagent/net-agent/prompts/main_agent.md`")
+            if not st.session_state.custom_prompt_text:
+                st.session_state.custom_prompt_text = load_custom_prompt() or network_activity_planner_agent_template
+
+        edited_prompt = st.text_area(
+            "System Prompt Content",
+            value=st.session_state.custom_prompt_text,
+            height=250,
+            key="custom_prompt_editor",
+            help="Edit the system prompt for the main agent."
+        )
+        st.session_state.custom_prompt_text = edited_prompt
+
+        col_save, col_apply = st.columns(2)
+        with col_save:
+            if st.button("💾 Save", use_container_width=True):
+                try:
+                    save_custom_prompt(edited_prompt)
+                    st.success("Saved!")
+                except Exception as e:
+                    st.error(f"Save failed: {e}")
+        with col_apply:
+            if st.button("🔄 Apply", use_container_width=True, type="primary"):
+                with st.spinner("Re-initializing agent with Custom System Prompt..."):
+                    try:
+                        run_async(agent_service.initialize(
+                            custom_system_prompt=edited_prompt,
+                            main_model=st.session_state.selected_model,
+                            subagent_model=st.session_state.selected_subagent_model,
+                            llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
+                            llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None
+                        ))
+                        st.success("Applied Custom System Prompt!")
+                    except Exception as e:
+                        st.error(f"Failed to apply prompt: {str(e)}")
+
     from monitorability.monitorability_config import monitorability_enabled, set_monitorability_enabled
     monitoring_on = st.toggle(
         "📊 Monitorability",
@@ -2002,7 +2079,7 @@ with tab8:
     
     col1, col2, col3 = st.columns([3, 1, 1])
     with col1:
-        st.caption("Manage subagents")
+        st.caption("Manage built-in and third-party subagents")
     with col2:
         if st.button("➕ Add New Subagent", width="stretch"):
             add_subagent_dialog()
@@ -2022,11 +2099,55 @@ with tab8:
             
     st.markdown("---")
     
+    # ── 1. Built-in System Subagents ──────────────────────────────────────────
+    st.subheader("⚙️ Built-in System Subagents")
+    st.caption("Core subagents shipped with workerXY. Use toggles to enable/disable (requires Main Agent Reload).")
+    
+    from utils.subagent_control import get_subagent_state, set_subagent_state
+    import subagents as builtin_subagents_mod
+    
+    builtin_list = []
+    for attr_name in getattr(builtin_subagents_mod, "__all__", []):
+        sa_dict = getattr(builtin_subagents_mod, attr_name, None)
+        if isinstance(sa_dict, dict) and "name" in sa_dict:
+            builtin_list.append(sa_dict)
+            
+    if not builtin_list:
+        st.info("No built-in subagents loaded.")
+    else:
+        for sa in builtin_list:
+            sa_name = sa["name"]
+            is_enabled = get_subagent_state(sa_name)
+            enabled_icon = "🟢" if is_enabled else "🔴"
+            
+            with st.expander(f"{enabled_icon} {sa_name} (Built-in)"):
+                st.markdown(f"**Description:** {sa.get('description', 'N/A')}")
+                prompt_preview = sa.get('system_prompt', '')
+                if len(prompt_preview) > 250:
+                    prompt_preview = prompt_preview[:250] + "..."
+                st.markdown(f"**System Prompt:**\n```text\n{prompt_preview}\n```")
+                
+                new_state = st.toggle(
+                    "Enable Subagent",
+                    value=is_enabled,
+                    key=f"builtin_toggle_{sa_name}"
+                )
+                if new_state != is_enabled:
+                    set_subagent_state(sa_name, new_state)
+                    st.success(f"Updated '{sa_name}' state to {'Enabled' if new_state else 'Disabled'}. Click 'Reload Main Agent' to apply.")
+                    st.rerun()
+
+    st.markdown("---")
+
+    # ── 2. Third-Party Plugin Subagents ───────────────────────────────────────
+    st.subheader("🧩 Custom Third-Party Subagents")
+    st.caption("User-defined subagents stored in `~/.net-deepagent/net-agent/subagents/`")
+
     if SUBAGENTS_DIR.exists() and SUBAGENTS_DIR.is_dir():
         subagent_dirs = [d for d in SUBAGENTS_DIR.iterdir() if d.is_dir()]
         
         if not subagent_dirs:
-            st.info("No subagents found. Click 'Add New Subagent' to create one.")
+            st.info("No custom subagents found. Click 'Add New Subagent' above to create one.")
         else:
             for subagent_dir in subagent_dirs:
                 agent_file = subagent_dir / 'agent.json'
