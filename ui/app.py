@@ -313,6 +313,9 @@ else:
         st.session_state["authz"] = get_admin_resource_set(username=os.environ.get("WORKERXY_USER", os.getlogin()))
     authz = st.session_state["authz"]
 
+from rbac.models import current_authz
+current_authz.set(authz)
+
 # Initialize AgentService
 logger.info("Getting agent service...")
 agent_service = get_agent_service()

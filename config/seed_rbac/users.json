@@ -1,6 +1,12 @@
 {
   "users": [
     {
+      "username": "admin",
+      "display_name": "Administrator",
+      "roles": ["admin"],
+      "active": true
+    },
+    {
       "username": "xtf",
       "display_name": "XTF",
       "roles": ["noc_engineer", "lab_admin"],

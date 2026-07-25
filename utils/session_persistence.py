@@ -99,12 +99,7 @@ class SessionPersistence:
                     metadata.setdefault('last_activity', datetime.now().isoformat())
                     metadata.setdefault('version', '1.0')
                     if 'owner' not in metadata:
-                        try:
-                            from rbac import current_authz
-                            authz = current_authz.get()
-                            metadata['owner'] = authz.username if authz else os.environ.get("WORKERXY_USER", os.getlogin())
-                        except Exception:
-                            metadata['owner'] = "local_admin"
+                        metadata['owner'] = self._resolve_current_owner()
 
                 # Save metadata
                 metadata_file = session_dir / "metadata.json"
@@ -207,7 +202,7 @@ class SessionPersistence:
                     # Filter by owner if specified and user is not admin
                     if owner and not is_admin:
                         sess_owner = metadata.get("owner")
-                        if sess_owner and sess_owner != owner:
+                        if sess_owner != owner:
                             continue
 
                     sessions.append(metadata)
@@ -458,6 +453,37 @@ class SessionPersistence:
             logger.error(error_msg, exc_info=True)
             return False, error_msg
 
+    def _resolve_current_owner(self) -> str:
+        owner = None
+        try:
+            from rbac import current_authz
+            authz = current_authz.get()
+            if authz and authz.username:
+                owner = authz.username
+        except Exception:
+            pass
+
+        if not owner:
+            try:
+                import sys
+                if "streamlit" in sys.modules:
+                    import streamlit as st
+                    if getattr(st, "session_state", None):
+                        if st.session_state.get("username"):
+                            owner = st.session_state["username"]
+                        elif st.session_state.get("authz"):
+                            owner = st.session_state["authz"].username
+            except Exception:
+                pass
+
+        if not owner:
+            try:
+                owner = os.environ.get("WORKERXY_USER", os.getlogin())
+            except Exception:
+                owner = "local_admin"
+
+        return owner
+
     def _generate_metadata(
         self,
         session_id: str,
@@ -502,13 +528,7 @@ class SessionPersistence:
             len(uploaded_files.get('diagrams', []))
         )
 
-        # Determine owner
-        try:
-            from rbac import current_authz
-            authz = current_authz.get()
-            owner = authz.username if authz else os.environ.get("WORKERXY_USER", os.getlogin())
-        except Exception:
-            owner = "local_admin"
+        owner = self._resolve_current_owner()
 
         return {
             'session_id': session_id,
