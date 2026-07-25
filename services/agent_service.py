@@ -741,14 +741,32 @@ class AgentService:
             "design_model": self.default_design_model,
         }
 
-    async def list_saved_sessions(self) -> List[Dict[str, Any]]:
+    async def list_saved_sessions(
+        self,
+        owner: Optional[str] = None,
+        is_admin: bool = False
+    ) -> List[Dict[str, Any]]:
         """
-        List all saved sessions from disk.
+        List saved sessions from disk filtered by owner.
+
+        Args:
+            owner: Optional username filter
+            is_admin: If True, bypasses owner filter
 
         Returns:
             List of session metadata
         """
-        return self.session_persistence.list_sessions()
+        if owner is None and not is_admin:
+            try:
+                from rbac import current_authz
+                authz = current_authz.get()
+                if authz:
+                    owner = authz.username
+                    is_admin = authz.is_admin
+            except Exception:
+                pass
+
+        return self.session_persistence.list_sessions(owner=owner, is_admin=is_admin)
 
     async def load_saved_session(self, session_id: str) -> bool:
         """

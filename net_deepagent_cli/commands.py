@@ -86,26 +86,32 @@ async def handle_command(command: str, ui, messages, agent=None):
         await handle_resume_session(parts, ui, messages)
 
     elif cmd == "/sessions":
-        available = list(sessions_dir.glob("*.json"))
-        if not available:
+        from rbac import current_authz
+        from utils.session_persistence import SessionPersistence
+        active_authz = current_authz.get()
+        owner_filter = active_authz.username if active_authz else None
+        is_admin_filter = active_authz.is_admin if active_authz else False
+
+        sp = SessionPersistence()
+        saved = sp.list_sessions(owner=owner_filter, is_admin=is_admin_filter)
+        if not saved:
             ui.print_message("No saved sessions found.", role="system")
             return
             
-        table = Table(title="Saved Conversation Sessions", border_style="blue")
-        table.add_column("Session Name", style="cyan")
+        user_label = active_authz.username if active_authz else "local_admin"
+        table = Table(title=f"Saved Conversation Sessions for User: [bold cyan]{user_label}[/bold cyan]", border_style="blue")
+        table.add_column("Session Title / ID", style="cyan")
+        table.add_column("Owner", style="yellow")
         table.add_column("Messages", style="green")
-        table.add_column("Last Modified", style="dim")
-        table.add_column("Size", style="dim")
+        table.add_column("Last Activity", style="dim")
         
-        for p in sorted(available, key=lambda x: x.stat().st_mtime, reverse=True):
-            try:
-                mtime = datetime.datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
-                size_kb = f"{p.stat().st_size / 1024:.1f} KB"
-                with open(p, 'r') as f:
-                    count = len(json.load(f))
-                table.add_row(p.stem, str(count), mtime, size_kb)
-            except:
-                table.add_row(p.stem, "Error", "???", "???")
+        for sess in saved:
+            s_id = sess.get("session_id", "Untitled")
+            s_title = sess.get("title", s_id)
+            sess_owner = sess.get("owner", "unknown")
+            msg_count = str(sess.get("message_count", 0))
+            last_act = str(sess.get("last_activity", ""))[:16]
+            table.add_row(f"{s_title} ({s_id[:8]})", sess_owner, msg_count, last_act)
                 
         ui.console.print(table)
     
@@ -441,58 +447,48 @@ async def handle_session_window(parts: List[str], ui, agent):
 
 async def handle_resume_session(parts: List[str], ui, messages, offset=0):
     """Resume a saved session file by name or number"""
-    config_manager = AgentConfig(ui.agent_name)
-    sessions_dir = config_manager.sessions_dir
-    
-    # offset=0 for /resume <name>
-    # offset=1 for /session resume <name>
+    from rbac import current_authz
+    from utils.session_persistence import SessionPersistence
+    active_authz = current_authz.get()
+    owner_filter = active_authz.username if active_authz else None
+    is_admin_filter = active_authz.is_admin if active_authz else False
+
+    sp = SessionPersistence()
+    saved = sp.list_sessions(owner=owner_filter, is_admin=is_admin_filter)
+    if not saved:
+        ui.print_message("No saved sessions found for current user.", role="system")
+        return
+
     name_idx = 1 + offset
     session_name = parts[name_idx] if len(parts) > name_idx else None
-    
+
     if not session_name:
-        # List available sessions
-        available = list(sessions_dir.glob("*.json"))
-        if not available:
-            ui.print_message("No saved sessions found.", role="system")
-            return
-            
         ui.console.print("[bold blue]Available Sessions:[/bold blue]")
-        for i, p in enumerate(available):
-            ui.console.print(f"  {i+1}. [cyan]{p.stem}[/cyan]")
-            
-        choice = await ui.prompt_simple("[bold blue]Pick a session number or name (or Enter to cancel):[/] ")
+        for i, s in enumerate(saved):
+            ui.console.print(f"  {i+1}. [cyan]{s.get('title', s['session_id'])}[/cyan] (ID: {s['session_id'][:8]})")
+
+        choice = await ui.prompt_simple("[bold blue]Pick a session number or ID (or Enter to cancel):[/] ")
         if not choice:
             return
-            
-        if choice.isdigit() and 1 <= int(choice) <= len(available):
-            filepath = available[int(choice)-1]
-        else:
-            if not choice.endswith(".json"):
-                filepath = sessions_dir / f"{choice}.json"
-            else:
-                filepath = sessions_dir / choice
-    else:
-        if not session_name.endswith(".json"):
-            filepath = sessions_dir / f"{session_name}.json"
-        else:
-            filepath = sessions_dir / session_name
 
-    if not filepath.exists():
-        ui.print_message(f"Session file [bold red]{filepath.name}[/bold red] not found.", role="error")
+        if choice.isdigit() and 1 <= int(choice) <= len(saved):
+            target_id = saved[int(choice)-1]["session_id"]
+        else:
+            target_id = choice.strip()
+    else:
+        target_id = session_name.strip()
+
+    success, session_data, err = sp.load_session(target_id)
+    if not success or not session_data:
+        ui.print_message(f"Failed to load session: {err or 'Not found or permission denied'}", role="error")
         return
-        
-    try:
-        with open(filepath, 'r') as f:
-            data = json.load(f)
-            from langchain_core.messages import messages_from_dict
-            restored_messages = messages_from_dict(data)
-            
-        messages.clear()
-        messages.extend(restored_messages)
-        ui.print_message(f"Resumed session from [bold cyan]{filepath.name}[/bold cyan] ([bold green]{len(messages)}[/bold green] messages restored)", role="system")
-        ui.print_message("You can continue the conversation now.", role="system")
-    except Exception as e:
-        ui.print_message(f"Failed to resume session: {e}", role="error")
+
+    from langchain_core.messages import messages_from_dict
+    raw_msgs = session_data.get("messages", []) if isinstance(session_data, dict) else []
+    restored_messages = messages_from_dict(raw_msgs)
+    messages.clear()
+    messages.extend(restored_messages)
+    ui.print_message(f"Restored session [bold cyan]{target_id[:8]}[/bold cyan] ({len(messages)} messages)", role="system")
 
 async def extract_skills_from_document(doc_path: str, agent_name: str, ui):
     """

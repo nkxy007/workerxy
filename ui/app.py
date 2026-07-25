@@ -1403,7 +1403,11 @@ with st.sidebar:
     # Search sessions
     search_query = st.text_input("🔍 Search sessions...", key="session_search", label_visibility="collapsed")
     
-    saved_sessions = run_async(agent_service.list_saved_sessions())
+    active_authz = st.session_state.get("authz")
+    owner_filter = active_authz.username if active_authz else None
+    is_admin_filter = active_authz.is_admin if active_authz else False
+
+    saved_sessions = run_async(agent_service.list_saved_sessions(owner=owner_filter, is_admin=is_admin_filter))
     
     if saved_sessions:
         # Filter sessions by search query

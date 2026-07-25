@@ -146,6 +146,31 @@ def test_session_persistence_owner_isolation():
 
 
 @pytest.mark.asyncio
+async def test_agent_service_session_isolation():
+    from services.agent_service import AgentService
+    from rbac.models import AuthorizedResourceSet, current_authz
+    
+    with TemporaryDirectory() as tmpdir:
+        sp = SessionPersistence(base_dir=Path(tmpdir))
+        sp.save_session("s_alice", {"messages": []}, metadata={"owner": "alice"})
+        sp.save_session("s_bob", {"messages": []}, metadata={"owner": "bob"})
+        
+        service = AgentService()
+        service.session_persistence = sp
+        
+        # When context is alice
+        alice_authz = AuthorizedResourceSet("alice", ["noc_engineer"], set(), [], set(), set(), set(), set(), set(), False)
+        current_authz.set(alice_authz)
+        alice_res = await service.list_saved_sessions(owner="alice", is_admin=False)
+        assert len(alice_res) == 1
+        assert alice_res[0]["owner"] == "alice"
+
+        # When context is admin
+        admin_res = await service.list_saved_sessions(is_admin=True)
+        assert len(admin_res) == 2
+
+
+@pytest.mark.asyncio
 async def test_create_network_agent_rbac_filtering():
     from rbac.resolver import AuthorizedResourceSet
     from net_deepagent import create_network_agent
