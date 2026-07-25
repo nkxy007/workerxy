@@ -1,73 +1,64 @@
 """
-Session persistence management for WorkerXY.
+Session persistence utility for saving and loading sessions to/from disk.
+Handles session serialization, storage, and retrieval.
 """
 
 import json
-import logging
-import os
 import shutil
-import threading
-from datetime import datetime
+import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Optional, Dict, Any, List, Tuple
+from datetime import datetime
+import threading
+import os
 
-logger = logging.getLogger("session_persistence")
+logger = logging.getLogger(__name__)
 
 
 class SessionPersistence:
-    """Manages reading, writing, and listing chat session data on disk."""
+    """Manages session persistence to disk."""
 
-    def __init__(self, base_dir: Optional[Path] = None):
-        if base_dir is None:
-            base_dir = Path.home() / ".net-deepagent" / "sessions"
-        self.base_dir = Path(base_dir)
+    def __init__(self, base_dir: str = "~/.net_deepagent/sessions"):
+        """
+        Initialize SessionPersistence.
+
+        Args:
+            base_dir: Base directory for session storage
+        """
+        self.base_dir = Path(base_dir).expanduser()
         self.base_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(self.base_dir, 0o700)
-        except Exception:
-            pass
         self.lock = threading.Lock()
+        logger.info(f"SessionPersistence initialized with base_dir: {self.base_dir}")
 
     def _get_session_dir(self, session_id: str) -> Path:
+        """
+        Get directory path for a session.
+
+        Args:
+            session_id: Session identifier
+
+        Returns:
+            Path to session directory
+        """
         return self.base_dir / session_id
 
     def _validate_session_id(self, session_id: str) -> bool:
-        if not session_id or not isinstance(session_id, str):
+        """
+        Validate session ID format.
+
+        Args:
+            session_id: Session identifier to validate
+
+        Returns:
+            True if valid
+        """
+        # Basic validation - should be a valid UUID or safe string
+        if not session_id or len(session_id) > 100:
             return False
-        # Disallow path traversal attempts
+        # Check for path traversal attempts
         if ".." in session_id or "/" in session_id or "\\" in session_id:
             return False
         return True
-
-    def _generate_metadata(self, session_id: str, session_data: Dict[str, Any], owner: Optional[str] = None) -> Dict[str, Any]:
-        title = "Untitled Session"
-        messages = session_data.get("messages", [])
-        if messages and isinstance(messages, list):
-            for msg in messages:
-                if isinstance(msg, dict) and msg.get("role") == "user":
-                    content = msg.get("content", "")
-                    if content:
-                        title = content[:50] + "..." if len(content) > 50 else content
-                        break
-
-        if owner is None:
-            try:
-                from rbac import current_authz
-                authz = current_authz.get()
-                owner = authz.username if authz else os.environ.get("WORKERXY_USER", os.getlogin())
-            except Exception:
-                owner = "local_admin"
-
-        now_str = datetime.now().isoformat()
-        return {
-            "session_id": session_id,
-            "title": title,
-            "owner": owner,
-            "created_at": now_str,
-            "last_activity": now_str,
-            "message_count": len(messages),
-            "version": "1.0"
-        }
 
     def save_session(
         self,
@@ -75,6 +66,17 @@ class SessionPersistence:
         session_data: Dict[str, Any],
         metadata: Optional[Dict[str, Any]] = None
     ) -> Tuple[bool, Optional[str]]:
+        """
+        Save session to disk.
+
+        Args:
+            session_id: Session identifier
+            session_data: Complete session data dictionary
+            metadata: Optional metadata (title, preview, tags, etc.)
+
+        Returns:
+            Tuple of (success, error_message)
+        """
         if not self._validate_session_id(session_id):
             return False, "Invalid session ID"
 
@@ -83,13 +85,16 @@ class SessionPersistence:
                 session_dir = self._get_session_dir(session_id)
                 session_dir.mkdir(parents=True, exist_ok=True)
 
+                # Save session data
                 session_file = session_dir / "session.json"
                 with open(session_file, 'w', encoding='utf-8') as f:
                     json.dump(session_data, f, indent=2, ensure_ascii=False)
 
+                # Generate or update metadata
                 if metadata is None:
                     metadata = self._generate_metadata(session_id, session_data)
                 else:
+                    # Ensure required fields are present
                     metadata.setdefault('session_id', session_id)
                     metadata.setdefault('last_activity', datetime.now().isoformat())
                     metadata.setdefault('version', '1.0')
@@ -97,15 +102,16 @@ class SessionPersistence:
                         try:
                             from rbac import current_authz
                             authz = current_authz.get()
-                            metadata['owner'] = authz.username if authz else "local_admin"
+                            metadata['owner'] = authz.username if authz else os.environ.get("WORKERXY_USER", os.getlogin())
                         except Exception:
                             metadata['owner'] = "local_admin"
 
+                # Save metadata
                 metadata_file = session_dir / "metadata.json"
                 with open(metadata_file, 'w', encoding='utf-8') as f:
                     json.dump(metadata, f, indent=2, ensure_ascii=False)
 
-                logger.info(f"Session {session_id} (owner: {metadata.get('owner')}) saved successfully")
+                logger.info(f"Session {session_id} saved successfully")
                 return True, None
 
         except Exception as e:
@@ -114,19 +120,35 @@ class SessionPersistence:
             return False, error_msg
 
     def load_session(self, session_id: str) -> Tuple[bool, Optional[Dict], Optional[str]]:
+        """
+        Load session from disk.
+
+        Args:
+            session_id: Session identifier
+
+        Returns:
+            Tuple of (success, session_data, error_message)
+        """
         if not self._validate_session_id(session_id):
             return False, None, "Invalid session ID"
 
         try:
             session_dir = self._get_session_dir(session_id)
             session_file = session_dir / "session.json"
+
             if not session_file.exists():
-                return False, None, f"Session file not found for {session_id}"
+                return False, None, f"Session {session_id} not found"
 
             with open(session_file, 'r', encoding='utf-8') as f:
                 session_data = json.load(f)
+
+            logger.info(f"Session {session_id} loaded successfully")
             return True, session_data, None
 
+        except json.JSONDecodeError as e:
+            error_msg = f"Corrupted session file for {session_id}: {str(e)}"
+            logger.error(error_msg)
+            return False, None, error_msg
         except Exception as e:
             error_msg = f"Error loading session {session_id}: {str(e)}"
             logger.error(error_msg, exc_info=True)
@@ -136,10 +158,23 @@ class SessionPersistence:
         self,
         owner: Optional[str] = None,
         is_admin: bool = False,
-        sort_by: str = "last_activity",
+        sort_by: str = 'last_activity',
         reverse: bool = True,
         limit: Optional[int] = None
     ) -> List[Dict[str, Any]]:
+        """
+        List all saved sessions with metadata.
+
+        Args:
+            owner: Optional username filter
+            is_admin: If True, bypasses owner filter
+            sort_by: Field to sort by ('last_activity', 'created_at', 'title')
+            reverse: Sort in reverse order (newest first)
+            limit: Optional limit on number of sessions to return
+
+        Returns:
+            List of session metadata dictionaries
+        """
         sessions = []
 
         try:
@@ -149,12 +184,14 @@ class SessionPersistence:
 
                 metadata_file = session_dir / "metadata.json"
                 if not metadata_file.exists():
+                    # Try to generate metadata from session file
                     session_file = session_dir / "session.json"
                     if session_file.exists():
                         try:
                             with open(session_file, 'r', encoding='utf-8') as f:
                                 session_data = json.load(f)
                             metadata = self._generate_metadata(session_dir.name, session_data)
+                            # Save generated metadata
                             with open(metadata_file, 'w', encoding='utf-8') as f:
                                 json.dump(metadata, f, indent=2, ensure_ascii=False)
                         except Exception as e:
@@ -162,28 +199,36 @@ class SessionPersistence:
                             continue
                     else:
                         continue
-                else:
-                    try:
-                        with open(metadata_file, 'r', encoding='utf-8') as f:
-                            metadata = json.load(f)
-                    except Exception as e:
-                        logger.warning(f"Could not load metadata for {session_dir.name}: {e}")
-                        continue
 
-                # Filter by owner if specified and user is not admin
-                if owner and not is_admin:
-                    sess_owner = metadata.get("owner")
-                    if sess_owner and sess_owner != owner:
-                        continue
+                try:
+                    with open(metadata_file, 'r', encoding='utf-8') as f:
+                        metadata = json.load(f)
 
-                sessions.append(metadata)
+                    # Filter by owner if specified and user is not admin
+                    if owner and not is_admin:
+                        sess_owner = metadata.get("owner")
+                        if sess_owner and sess_owner != owner:
+                            continue
 
-            if sort_by in ["last_activity", "created_at"]:
-                sessions.sort(key=lambda x: x.get(sort_by, ""), reverse=reverse)
-            elif sort_by == "title":
-                sessions.sort(key=lambda x: x.get("title", "").lower(), reverse=reverse)
+                    sessions.append(metadata)
+                except Exception as e:
+                    logger.warning(f"Could not load metadata for {session_dir.name}: {e}")
+                    continue
 
-            if limit is not None and limit > 0:
+            # Sort sessions
+            if sort_by in ['last_activity', 'created_at']:
+                sessions.sort(
+                    key=lambda x: x.get(sort_by, ''),
+                    reverse=reverse
+                )
+            elif sort_by == 'title':
+                sessions.sort(
+                    key=lambda x: x.get('title', '').lower(),
+                    reverse=reverse
+                )
+
+            # Apply limit
+            if limit:
                 sessions = sessions[:limit]
 
             return sessions
@@ -191,3 +236,462 @@ class SessionPersistence:
         except Exception as e:
             logger.error(f"Error listing sessions: {e}", exc_info=True)
             return []
+
+    def search_sessions(self, query: str, limit: int = 5) -> str:
+        """
+        Search sessions for a keyword or phrase.
+        
+        Args:
+            query: The search string.
+            limit: Maximum number of results to return.
+            
+        Returns:
+            A formatted string containing the search results.
+        """
+        results = []
+        query_lower = query.lower()
+        keywords = query_lower.split()
+
+        try:
+            for session_dir in self.base_dir.iterdir():
+                if not session_dir.is_dir():
+                    continue
+
+                session_file = session_dir / "session.json"
+                metadata_file = session_dir / "metadata.json"
+                
+                if not session_file.exists():
+                    continue
+                    
+                try:
+                    with open(session_file, 'r', encoding='utf-8') as f:
+                        session_data = json.load(f)
+                        
+                    metadata = {}
+                    if metadata_file.exists():
+                        with open(metadata_file, 'r', encoding='utf-8') as f:
+                            metadata = json.load(f)
+                            
+                    # Combine all text for searching
+                    messages = session_data.get('messages', [])
+                    all_text = " ".join([m.get('content', '') for m in messages]).lower()
+                    title = metadata.get('title', '').lower()
+                    
+                    # Simple scoring based on term frequency
+                    score = 0
+                    # Exact phrase match gets high score
+                    if query_lower in all_text or query_lower in title:
+                        score += 10
+                        
+                    # Keyword matches
+                    for kw in keywords:
+                        if len(kw) < 3:
+                            continue
+                        if kw in title:
+                            score += 3
+                        if kw in all_text:
+                            score += 1
+                            
+                    if score > 0:
+                        # Extract a snippet
+                        snippet = ""
+                        for msg in messages:
+                            content = msg.get('content', '')
+                            if any(kw in content.lower() for kw in keywords if len(kw) >= 3):
+                                # Get a context window
+                                idx = content.lower().find(keywords[0] if len(keywords[0])>=3 else query_lower)
+                                if idx == -1: idx = 0
+                                start = max(0, idx - 40)
+                                end = min(len(content), idx + 80)
+                                snippet = f"...{content[start:end]}..."
+                                break
+                                
+                        if not snippet:
+                            snippet = metadata.get('preview', '')
+                            
+                        results.append({
+                            'session_id': session_dir.name,
+                            'title': metadata.get('title', 'Untitled'),
+                            'date': metadata.get('last_activity', '')[:10],
+                            'score': score,
+                            'snippet': snippet
+                        })
+                        
+                except Exception as e:
+                    logger.warning(f"Error searching session {session_dir.name}: {e}")
+                    
+            # Sort by score descending
+            results.sort(key=lambda x: x['score'], reverse=True)
+            
+            if not results:
+                return "No matching sessions found."
+                
+            formatted_results = []
+            for i, r in enumerate(results[:limit]):
+                formatted_results.append(
+                    f"{i+1}. Session: {r['title']} (Date: {r['date']})\n"
+                    f"   Context: {r['snippet'].strip()}"
+                )
+                
+            return "\n\n".join(formatted_results)
+            
+        except Exception as e:
+            logger.error(f"Error during search: {e}", exc_info=True)
+            return f"Error occurred during search: {str(e)}"
+
+    def delete_session(self, session_id: str) -> Tuple[bool, Optional[str]]:
+        """
+        Delete a saved session.
+
+        Args:
+            session_id: Session identifier
+
+        Returns:
+            Tuple of (success, error_message)
+        """
+        if not self._validate_session_id(session_id):
+            return False, "Invalid session ID"
+
+        try:
+            with self.lock:
+                session_dir = self._get_session_dir(session_id)
+
+                if not session_dir.exists():
+                    return False, f"Session {session_id} not found"
+
+                shutil.rmtree(session_dir)
+                logger.info(f"Session {session_id} deleted successfully")
+                return True, None
+
+        except Exception as e:
+            error_msg = f"Error deleting session {session_id}: {str(e)}"
+            logger.error(error_msg, exc_info=True)
+            return False, error_msg
+
+    def session_exists(self, session_id: str) -> bool:
+        """
+        Check if a session exists on disk.
+
+        Args:
+            session_id: Session identifier
+
+        Returns:
+            True if session exists
+        """
+        if not self._validate_session_id(session_id):
+            return False
+
+        session_dir = self._get_session_dir(session_id)
+        session_file = session_dir / "session.json"
+        return session_file.exists()
+
+    def get_metadata(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Get metadata for a session.
+
+        Args:
+            session_id: Session identifier
+
+        Returns:
+            Metadata dictionary or None if not found
+        """
+        if not self._validate_session_id(session_id):
+            return None
+
+        try:
+            session_dir = self._get_session_dir(session_id)
+            metadata_file = session_dir / "metadata.json"
+
+            if not metadata_file.exists():
+                return None
+
+            with open(metadata_file, 'r', encoding='utf-8') as f:
+                return json.load(f)
+
+        except Exception as e:
+            logger.error(f"Error loading metadata for {session_id}: {e}")
+            return None
+
+    def update_metadata(
+        self,
+        session_id: str,
+        metadata_updates: Dict[str, Any]
+    ) -> Tuple[bool, Optional[str]]:
+        """
+        Update session metadata.
+
+        Args:
+            session_id: Session identifier
+            metadata_updates: Dictionary of metadata fields to update
+
+        Returns:
+            Tuple of (success, error_message)
+        """
+        if not self._validate_session_id(session_id):
+            return False, "Invalid session ID"
+
+        try:
+            with self.lock:
+                session_dir = self._get_session_dir(session_id)
+                metadata_file = session_dir / "metadata.json"
+
+                # Load existing metadata
+                if metadata_file.exists():
+                    with open(metadata_file, 'r', encoding='utf-8') as f:
+                        metadata = json.load(f)
+                else:
+                    metadata = {'session_id': session_id, 'version': '1.0'}
+
+                # Update fields
+                metadata.update(metadata_updates)
+                metadata['last_activity'] = datetime.now().isoformat()
+
+                # Save updated metadata
+                with open(metadata_file, 'w', encoding='utf-8') as f:
+                    json.dump(metadata, f, indent=2, ensure_ascii=False)
+
+                logger.info(f"Metadata updated for session {session_id}")
+                return True, None
+
+        except Exception as e:
+            error_msg = f"Error updating metadata for {session_id}: {str(e)}"
+            logger.error(error_msg, exc_info=True)
+            return False, error_msg
+
+    def _generate_metadata(
+        self,
+        session_id: str,
+        session_data: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """
+        Generate metadata from session data.
+
+        Args:
+            session_id: Session identifier
+            session_data: Session data dictionary
+
+        Returns:
+            Metadata dictionary
+        """
+        messages = session_data.get('messages', [])
+        artifacts = session_data.get('artifacts', [])
+        uploaded_files = session_data.get('uploaded_files', {})
+
+        # Generate title from first user message
+        title = "Untitled Session"
+        preview = ""
+        if messages:
+            first_user_msg = next(
+                (msg for msg in messages if msg.get('role') == 'user'),
+                None
+            )
+            if first_user_msg:
+                content = first_user_msg.get('content', '')
+                # Use first 50 chars as title
+                title = content[:50].strip()
+                if len(content) > 50:
+                    title += "..."
+                # Use first 150 chars as preview
+                preview = content[:150].strip()
+                if len(content) > 150:
+                    preview += "..."
+
+        # Count files
+        file_count = (
+            len(uploaded_files.get('documents', [])) +
+            len(uploaded_files.get('diagrams', []))
+        )
+
+        # Determine owner
+        try:
+            from rbac import current_authz
+            authz = current_authz.get()
+            owner = authz.username if authz else os.environ.get("WORKERXY_USER", os.getlogin())
+        except Exception:
+            owner = "local_admin"
+
+        return {
+            'session_id': session_id,
+            'title': title,
+            'preview': preview,
+            'owner': owner,
+            'created_at': session_data.get('created_at', datetime.now().isoformat()),
+            'last_activity': session_data.get('last_activity', datetime.now().isoformat()),
+            'message_count': len(messages),
+            'artifact_count': len(artifacts),
+            'file_count': file_count,
+            'version': '1.0'
+        }
+
+    def export_session(
+        self,
+        session_id: str,
+        output_path: str
+    ) -> Tuple[bool, Optional[str]]:
+        """
+        Export session as a compressed archive.
+
+        Args:
+            session_id: Session identifier
+            output_path: Path for output archive (without extension)
+
+        Returns:
+            Tuple of (success, error_message)
+        """
+        if not self._validate_session_id(session_id):
+            return False, "Invalid session ID"
+
+        try:
+            session_dir = self._get_session_dir(session_id)
+
+            if not session_dir.exists():
+                return False, f"Session {session_id} not found"
+
+            # Create zip archive
+            archive_path = shutil.make_archive(
+                output_path,
+                'zip',
+                self.base_dir,
+                session_id
+            )
+
+            logger.info(f"Session {session_id} exported to {archive_path}")
+            return True, None
+
+        except Exception as e:
+            error_msg = f"Error exporting session {session_id}: {str(e)}"
+            logger.error(error_msg, exc_info=True)
+            return False, error_msg
+
+    def import_session(
+        self,
+        archive_path: str,
+        new_session_id: Optional[str] = None
+    ) -> Tuple[bool, Optional[str], Optional[str]]:
+        """
+        Import session from a compressed archive.
+
+        Args:
+            archive_path: Path to archive file
+            new_session_id: Optional new session ID (generates one if not provided)
+
+        Returns:
+            Tuple of (success, session_id, error_message)
+        """
+        try:
+            import zipfile
+            import uuid
+
+            archive_path = Path(archive_path)
+            if not archive_path.exists():
+                return False, None, f"Archive not found: {archive_path}"
+
+            # Extract to temporary directory
+            temp_dir = self.base_dir / f"temp_import_{uuid.uuid4().hex[:8]}"
+            temp_dir.mkdir(parents=True, exist_ok=True)
+
+            try:
+                with zipfile.ZipFile(archive_path, 'r') as zip_ref:
+                    zip_ref.extractall(temp_dir)
+
+                # Find the session directory (should be the only directory)
+                session_dirs = [d for d in temp_dir.iterdir() if d.is_dir()]
+                if not session_dirs:
+                    return False, None, "No session directory found in archive"
+
+                extracted_dir = session_dirs[0]
+
+                # Validate session files
+                session_file = extracted_dir / "session.json"
+                if not session_file.exists():
+                    return False, None, "Invalid session archive: missing session.json"
+
+                # Generate new session ID if needed
+                if new_session_id is None:
+                    new_session_id = str(uuid.uuid4())
+
+                if not self._validate_session_id(new_session_id):
+                    return False, None, "Invalid session ID"
+
+                # Check for conflicts
+                target_dir = self._get_session_dir(new_session_id)
+                if target_dir.exists():
+                    return False, None, f"Session {new_session_id} already exists"
+
+                # Move to final location
+                shutil.move(str(extracted_dir), str(target_dir))
+
+                # Update session ID in files
+                with open(target_dir / "session.json", 'r', encoding='utf-8') as f:
+                    session_data = json.load(f)
+                
+                # Update metadata if exists
+                metadata_file = target_dir / "metadata.json"
+                if metadata_file.exists():
+                    with open(metadata_file, 'r', encoding='utf-8') as f:
+                        metadata = json.load(f)
+                    metadata['session_id'] = new_session_id
+                    with open(metadata_file, 'w', encoding='utf-8') as f:
+                        json.dump(metadata, f, indent=2, ensure_ascii=False)
+
+                logger.info(f"Session imported as {new_session_id}")
+                return True, new_session_id, None
+
+            finally:
+                # Clean up temp directory
+                if temp_dir.exists():
+                    shutil.rmtree(temp_dir)
+
+        except Exception as e:
+            error_msg = f"Error importing session: {str(e)}"
+            logger.error(error_msg, exc_info=True)
+            return False, None, error_msg
+
+    def cleanup_old_sessions(self, days_old: int = 30) -> int:
+        """
+        Clean up sessions older than specified days.
+
+        Args:
+            days_old: Number of days to keep sessions
+
+        Returns:
+            Number of sessions cleaned up
+        """
+        count = 0
+        current_time = datetime.now().timestamp()
+        cutoff_time = current_time - (days_old * 24 * 60 * 60)
+
+        try:
+            for session_dir in self.base_dir.iterdir():
+                if not session_dir.is_dir():
+                    continue
+
+                # Check last activity from metadata
+                metadata_file = session_dir / "metadata.json"
+                if metadata_file.exists():
+                    try:
+                        with open(metadata_file, 'r', encoding='utf-8') as f:
+                            metadata = json.load(f)
+                        last_activity = metadata.get('last_activity', '')
+                        if last_activity:
+                            last_time = datetime.fromisoformat(last_activity).timestamp()
+                            if last_time < cutoff_time:
+                                shutil.rmtree(session_dir)
+                                count += 1
+                                logger.info(f"Cleaned up old session: {session_dir.name}")
+                    except Exception as e:
+                        logger.warning(f"Error checking session {session_dir.name}: {e}")
+                else:
+                    # Fall back to directory modification time
+                    mtime = session_dir.stat().st_mtime
+                    if mtime < cutoff_time:
+                        shutil.rmtree(session_dir)
+                        count += 1
+                        logger.info(f"Cleaned up old session: {session_dir.name}")
+
+            logger.info(f"Cleanup complete: {count} sessions removed")
+            return count
+
+        except Exception as e:
+            logger.error(f"Error during cleanup: {e}", exc_info=True)
+            return count
