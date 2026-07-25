@@ -1,0 +1,64 @@
+{
+  "roles": [
+    {
+      "name": "admin",
+      "display_name": "Administrator",
+      "description": "Full access to all capabilities including destructive operations",
+      "device_scopes": ["*"],
+      "capabilities": ["*"]
+    },
+    {
+      "name": "noc_engineer",
+      "display_name": "NOC Engineer",
+      "description": "Read-heavy, gated writes, no lab or admin access",
+      "device_scopes": ["dc-a-*", "site-101-*", "10.100.*"],
+      "capabilities": [
+        "cap_tools_lan",
+        "cap_tools_datacenter",
+        "cap_tools_servicenow",
+        "cap_tools_jira",
+        "cap_tools_memory",
+        "cap_tools_search",
+        "cap_tools_clarification",
+        "cap_mcp_network_tools_server",
+        "cap_subagent_LAN_subagent",
+        "cap_subagent_datacentre_subagent",
+        "cap_subagent_service_desk_agent",
+        "cap_subagent_ticket_scout_agent",
+        "cap_subagent_episodic_memory_agent",
+        "cap_subagent_knowledge_acquisition_subagent"
+      ]
+    },
+    {
+      "name": "lab_admin",
+      "display_name": "Lab Administrator",
+      "description": "EVE-NG lab topology access",
+      "device_scopes": ["lab-*", "eve-ng-*"],
+      "capabilities": [
+        "cap_tools_lab",
+        "cap_mcp_eve-ng",
+        "cap_subagent_net_lab_agent"
+      ]
+    },
+    {
+      "name": "cloud_engineer",
+      "display_name": "Cloud Engineer",
+      "description": "Cloud infrastructure operator",
+      "device_scopes": ["cloud-*"],
+      "capabilities": [
+        "cap_tools_cloud",
+        "cap_subagent_cloud_computing_subagent"
+      ]
+    },
+    {
+      "name": "viewer",
+      "display_name": "Viewer",
+      "description": "Read-only, search and clarification only, no tool execution",
+      "device_scopes": [],
+      "capabilities": [
+        "cap_tools_search",
+        "cap_tools_clarification"
+      ]
+    }
+  ]
+}

@@ -114,16 +114,10 @@ class AgentService:
         evaluator_model: Optional[str] = None,
         history_feedback: bool = False,
         custom_system_prompt: Optional[str] = None,
+        authz: Optional[Any] = None,
     ):
         """
         Initialize the agent with specified configuration.
-
-        Args:
-            mcp_server_urls: Optional MCP server URL(s)
-            main_model: Optional main model name
-            subagent_model: Optional subagent model name
-            design_model: Optional design model name
-            custom_system_prompt: Optional custom system prompt
         """
         logger.info("Starting agent initialization")
         logger.debug(f"MCP URLs: {mcp_server_urls or self.mcp_server_urls}")
@@ -196,6 +190,7 @@ class AgentService:
                 intelligent_evaluator=self.intelligent_evaluator,
                 evaluator_model=self.evaluator_model,
                 history_feedback=self.history_feedback,
+                authz=authz,
             )
             
             # --- NEW FIX: Update AutomataManager if it's already running ---

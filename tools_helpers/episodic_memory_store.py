@@ -245,6 +245,12 @@ class EpisodicMemoryStore:
         self._episodes_dir = self._root / "episodes"
         self._episodes_dir.mkdir(parents=True, exist_ok=True)
 
+        try:
+            os.chmod(self._root, 0o700)
+            os.chmod(self._episodes_dir, 0o700)
+        except Exception:
+            pass
+
         # Semantic sidecar — initialise lazily on first use
         self._chroma_dir = str(self._root / "chroma")
         self._semantic: Optional[_EpisodicSemanticIndex] = None

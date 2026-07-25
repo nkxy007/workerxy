@@ -72,6 +72,7 @@ async def run_cli():
         help="Disable SSL certificate verification for the LLM proxy. "
              "Use this when the proxy uses self-signed certificates (e.g. Portkey in an air-gapped network).",
     )
+    parser.add_argument("--multi-user", action="store_true", help="Enable RBAC multi-user mode with login prompt")
     parser.add_argument("--router-enabled", action="store_true", help="Enable the Dynamic Model Router (Phase 1). Overrides static model selections.")
     parser.add_argument("--intelligent-analyzer", action="store_true", help="Enable the LLM-based intelligent request analyzer (Phase 2). Requires --router-enabled.")
     parser.add_argument("--analyzer-model", type=str, help="Override the default model used for the intelligent analyzer.")
@@ -93,6 +94,15 @@ async def run_cli():
     elif args.cost: routing_bias = "cost"
     elif args.intelligence: routing_bias = "intelligence"
     elif args.reliability: routing_bias = "reliability"
+
+    # Resolve RBAC permissions
+    from rbac import resolve_permissions, get_admin_resource_set, log_audit_resolution
+    if args.multi_user:
+        username_input = input("WorkerXY Login Username: ").strip() or "viewer"
+        authz = resolve_permissions(username_input)
+        log_audit_resolution(authz)
+    else:
+        authz = get_admin_resource_set(username=os.environ.get("WORKERXY_USER", os.getlogin()))
 
     # Set log levels immediately
     from net_deepagent_cli.communication.logger import set_log_level, set_screen_log_level
@@ -118,7 +128,7 @@ async def run_cli():
     # (Simplified for now, just use args)
     
     ui = TerminalUI(args.agent)
-    ui.print_message("Starting CoworkerX Networking CLI...", role="system")
+    ui.print_message(f"Starting CoworkerX Networking CLI (User: {authz.username}, Roles: {authz.roles})...", role="system")
     
     try:
         # Step 1: Create the agent
@@ -145,7 +155,8 @@ async def run_cli():
             intelligent_analyzer=args.intelligent_analyzer,
             analyzer_model=args.analyzer_model,
             intelligent_evaluator=args.intelligent_evaluator,
-            evaluator_model=args.evaluator_model
+            evaluator_model=args.evaluator_model,
+            authz=authz
         )
         
         ui.print_message("Agent initialized successfully.", role="system")

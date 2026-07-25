@@ -40,6 +40,7 @@ from utils.mcp_tool_loader import load_mcp_tools, _bare_name
 from langchain.agents.middleware import PIIMiddleware
 from custom_middleware.netpii_middlewares import PIIPseudonymizationMiddleware
 from langchain.agents.middleware import ModelFallbackMiddleware
+from rbac import AuthorizedResourceSet, current_authz
 
 
 
@@ -451,6 +452,7 @@ async def create_network_agent(
     intelligent_evaluator: bool = False,
     evaluator_model: Optional[str] = None,
     history_feedback: bool = False,
+    authz: Optional[AuthorizedResourceSet] = None,
 ):
     """
     Create and configure the network deep agent with subagents.
@@ -537,6 +539,10 @@ async def create_network_agent(
             extra_server_entries.append(entry)
         logger.info(f"Runtime-injected {len(extra_server_entries)} extra MCP server(s) from mcp_server_urls")
 
+    if authz:
+        current_authz.set(authz)
+        logger.info(f"RBAC active for user '{authz.username}' (is_admin={authz.is_admin})")
+
     # --- Load all MCP tools (config + runtime-injected) ---
     logger.info("Loading MCP tools from config and runtime servers...")
     tools = await load_mcp_tools(
@@ -545,13 +551,28 @@ async def create_network_agent(
         extra_servers=extra_server_entries,
     )
 
-    # Dynamic tool filtering
-    design_tools = filter_tools_by_category(tools, 'design')
-    cloud_tools = filter_tools_by_category(tools, 'cloud')
-    lan_tools = filter_tools_by_category(tools, 'lan')
-    lab_tools = filter_tools_by_category(tools, 'lab')
-    servicenow_tools = filter_tools_by_category(tools, 'servicenow')
-    jira_tools = filter_tools_by_category(tools, 'jira')
+    # RBAC filter — remove tools from disallowed MCP servers
+    if authz and not authz.is_admin:
+        tools = [
+            t for t in tools
+            if ("__" not in t.name or t.name.split("__", 1)[0] in authz.allowed_mcp_servers)
+        ]
+
+    # Dynamic tool filtering (respecting RBAC)
+    if authz and not authz.is_admin:
+        design_tools = filter_tools_by_category(tools, 'design') if 'design' in authz.allowed_tool_categories else []
+        cloud_tools = filter_tools_by_category(tools, 'cloud') if 'cloud' in authz.allowed_tool_categories else []
+        lan_tools = filter_tools_by_category(tools, 'lan') if 'lan' in authz.allowed_tool_categories else []
+        lab_tools = filter_tools_by_category(tools, 'lab') if 'lab' in authz.allowed_tool_categories else []
+        servicenow_tools = filter_tools_by_category(tools, 'servicenow') if 'servicenow' in authz.allowed_tool_categories else []
+        jira_tools = filter_tools_by_category(tools, 'jira') if 'jira' in authz.allowed_tool_categories else []
+    else:
+        design_tools = filter_tools_by_category(tools, 'design')
+        cloud_tools = filter_tools_by_category(tools, 'cloud')
+        lan_tools = filter_tools_by_category(tools, 'lan')
+        lab_tools = filter_tools_by_category(tools, 'lab')
+        servicenow_tools = filter_tools_by_category(tools, 'servicenow')
+        jira_tools = filter_tools_by_category(tools, 'jira')
     
     # Filter out specialized tools from the main agent
     # _bare_name() strips any MCP server prefix so the filter works regardless
@@ -706,11 +727,19 @@ async def create_network_agent(
         episodic_memory_agent,
     ]
 
-    subagents = [design_interpretor_subagent, datacentre_subagent]
+    subagents = []
+    if not authz or authz.is_admin or "design_interpretor" in authz.allowed_compiled_subagents:
+        subagents.append(design_interpretor_subagent)
+    if not authz or authz.is_admin or "datacentre" in authz.allowed_compiled_subagents:
+        subagents.append(datacentre_subagent)
+
     for sa in builtin_dict_subagents:
         sa_name = sa.get("name")
         if sa_name and not get_subagent_state(sa_name):
             logger.info(f"Skipping disabled built-in subagent: {sa_name}")
+            continue
+        if authz and not authz.is_admin and sa_name not in authz.allowed_subagents:
+            logger.info(f"Skipping subagent restricted by RBAC: {sa_name}")
             continue
         subagents.append(sa)
 
@@ -726,6 +755,11 @@ async def create_network_agent(
         available_models=AVAILABLE_MODELS,
         builtin_tools=_builtin_tools_map,
     )
+    if authz and not authz.is_admin:
+        _third_party_subagents = [
+            sa for sa in _third_party_subagents
+            if sa.get("name") in authz.allowed_subagents or f"cap_third_party_{sa.get('name')}" in authz.capability_ids
+        ]
     subagents.extend(_third_party_subagents)
     logger.info(f"Loaded {len(_third_party_subagents)} third-party plugin subagent(s)")
 

@@ -65,8 +65,11 @@ def main():
             logger.info("Slack bot stopped by user.")
     elif command == "ui":
         try:
+            if "--multi-user" in sys.argv:
+                os.environ["WORKERXY_MULTI_USER"] = "1"
             ui_app_path = os.path.join(project_root, "ui", "app.py")
-            subprocess.run(["streamlit", "run", ui_app_path] + sys.argv[1:], cwd=project_root)
+            streamlit_args = [a for a in sys.argv[1:] if a != "--multi-user"]
+            subprocess.run(["streamlit", "run", ui_app_path] + streamlit_args, cwd=project_root)
         except KeyboardInterrupt:
             # Matches existing streamlit behavior
             logger.info("Streamlit app stopped by user.")
@@ -149,9 +152,11 @@ def main():
                 
                 logger.info("[Composite] Starting Headless Agent...")
                 processes.append(Popen(["workerxy", "headless"] + sys.argv[1:], cwd=project_root))
-                logger.info("[Composite] Starting Streamlit UI...")
+                if "--multi-user" in sys.argv:
+                    os.environ["WORKERXY_MULTI_USER"] = "1"
                 ui_app_path = os.path.join(project_root, "ui", "app.py")
-                p_ui = Popen(["streamlit", "run", ui_app_path] + sys.argv[1:], cwd=project_root)
+                streamlit_args = [a for a in sys.argv[1:] if a != "--multi-user"]
+                p_ui = Popen(["streamlit", "run", ui_app_path] + streamlit_args, cwd=project_root)
                 processes.append(p_ui)
                 p_ui.wait()
                 

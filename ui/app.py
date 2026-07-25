@@ -282,6 +282,37 @@ def play_notification_sound(message: str = "WorkerXY has finished"):
     components.html(js, height=0, width=0)
 
 
+# RBAC Multi-User resolution for Streamlit UI
+is_multi_user = (
+    os.environ.get("WORKERXY_MULTI_USER", "").lower() in ("1", "true", "yes")
+    or "--multi-user" in sys.argv
+    or st.session_state.get("multi_user_mode", False)
+)
+
+if is_multi_user:
+    st.session_state["multi_user_mode"] = True
+    if "authz" not in st.session_state:
+        st.markdown("### 🔐 WorkerXY Multi-User Login")
+        username_input = st.text_input("Enter Username", key="ui_login_username")
+        if st.button("Log In"):
+            if username_input.strip():
+                from rbac import resolve_permissions, log_audit_resolution
+                resolved_authz = resolve_permissions(username_input.strip())
+                log_audit_resolution(resolved_authz)
+                st.session_state["username"] = username_input.strip()
+                st.session_state["authz"] = resolved_authz
+                st.rerun()
+            else:
+                st.warning("Please enter a valid username.")
+        st.stop()
+    else:
+        authz = st.session_state["authz"]
+else:
+    if "authz" not in st.session_state:
+        from rbac import get_admin_resource_set
+        st.session_state["authz"] = get_admin_resource_set(username=os.environ.get("WORKERXY_USER", os.getlogin()))
+    authz = st.session_state["authz"]
+
 # Initialize AgentService
 logger.info("Getting agent service...")
 agent_service = get_agent_service()
@@ -290,10 +321,10 @@ logger.info(f"Agent service retrieved: {agent_service is not None}")
 # Initialize agent on first run
 if 'agent_initialized' not in st.session_state:
     logger.info("First run - initializing agent")
-    with st.spinner("Initializing AI Agent..."):
+    with st.spinner(f"Initializing AI Agent for {authz.username}..."):
         try:
             logger.info("Calling agent_service.initialize()...")
-            run_async(agent_service.initialize())
+            run_async(agent_service.initialize(authz=authz))
             st.session_state.agent_initialized = True
             logger.info("Agent initialized successfully!")
         except Exception as e:

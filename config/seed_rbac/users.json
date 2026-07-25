@@ -1,0 +1,17 @@
+{
+  "users": [
+    {
+      "username": "xtf",
+      "display_name": "XTF",
+      "roles": ["noc_engineer", "lab_admin"],
+      "active": true
+    },
+    {
+      "username": "intern_01",
+      "display_name": "Intern",
+      "roles": ["viewer"],
+      "active": true
+    }
+  ],
+  "default_role": "viewer"
+}

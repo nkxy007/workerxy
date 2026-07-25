@@ -1,0 +1,188 @@
+"""
+Unit Tests for RBAC & Multi-User System (Phase 1).
+"""
+
+import json
+import pytest
+import shutil
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock, patch
+
+from rbac.models import AuthorizedResourceSet, current_authz
+from rbac.schemas import RoleConfigModel, UserConfigModel, UsersFileModel, RolesFileModel
+from rbac.repository import JSONRBACRepository, DEFAULT_ROLES_DATA, DEFAULT_USERS_DATA
+from rbac.resolver import resolve_permissions, get_admin_resource_set
+from rbac.discovery import discover_capabilities
+from rbac.audit import log_audit_resolution
+from utils.session_persistence import SessionPersistence
+
+
+@pytest.fixture
+def temp_rbac_dir():
+    with TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        repo = JSONRBACRepository(config_dir=tmp_path)
+        yield tmp_path, repo
+
+
+def test_seed_initialization(temp_rbac_dir):
+    tmp_path, repo = temp_rbac_dir
+    assert (tmp_path / "users.json").exists()
+    assert (tmp_path / "roles.json").exists()
+    
+    # Check default roles present
+    admin_role = repo.get_role("admin")
+    assert admin_role is not None
+    assert "*" in admin_role.capabilities
+
+    noc_role = repo.get_role("noc_engineer")
+    assert noc_role is not None
+    assert "cap_tools_lan" in noc_role.capabilities
+    assert "dc-a-*" in noc_role.device_scopes
+
+
+def test_permission_resolution_admin(temp_rbac_dir):
+    tmp_path, repo = temp_rbac_dir
+    # Resolve permissions for admin set
+    authz = get_admin_resource_set("custom_admin")
+    assert authz.is_admin is True
+    assert "*" in authz.capability_ids
+    assert authz.username == "custom_admin"
+
+
+def test_permission_resolution_noc_engineer(temp_rbac_dir):
+    tmp_path, repo = temp_rbac_dir
+    authz = resolve_permissions("xtf", repo=repo)
+    assert authz.username == "xtf"
+    assert authz.is_admin is False
+    assert "noc_engineer" in authz.roles
+    assert "lab_admin" in authz.roles
+    assert "lan" in authz.allowed_tool_categories
+    assert "lab" in authz.allowed_tool_categories
+    assert "network_tools_server" in authz.allowed_mcp_servers
+    assert "eve-ng" in authz.allowed_mcp_servers
+    assert "LAN_subagent" in authz.allowed_subagents
+    assert "net_lab_agent" in authz.allowed_subagents
+
+
+def test_permission_resolution_viewer_unrecognized(temp_rbac_dir):
+    tmp_path, repo = temp_rbac_dir
+    authz = resolve_permissions("unknown_user_123", repo=repo)
+    assert authz.username == "unknown_user_123"
+    assert authz.is_admin is False
+    assert authz.roles == ["viewer"]
+    assert "search" in authz.allowed_local_tools
+    assert "clarification" in authz.allowed_local_tools
+    assert len(authz.allowed_tool_categories) == 0
+    assert len(authz.allowed_mcp_servers) == 0
+
+
+def test_discover_capabilities():
+    caps = discover_capabilities()
+    assert "*" in caps
+    assert "cap_tools_lan" in caps
+    assert "cap_tools_datacenter" in caps
+    assert "cap_tools_search" in caps
+    assert "cap_mcp_network_tools_server" in caps
+
+
+def test_audit_logging(temp_rbac_dir):
+    tmp_path, repo = temp_rbac_dir
+    authz = resolve_permissions("xtf", repo=repo)
+    audit_record = log_audit_resolution(authz, event_type="TEST_EVENT")
+    assert audit_record["username"] == "xtf"
+    assert audit_record["event_type"] == "TEST_EVENT"
+    assert audit_record["is_admin"] is False
+
+
+def test_pydantic_schema_validation(temp_rbac_dir):
+    tmp_path, repo = temp_rbac_dir
+    # Write invalid JSON to users.json and verify graceful fail-closed behavior
+    users_file = tmp_path / "users.json"
+    users_file.write_text("INVALID_JSON_CORRUPTED")
+    
+    # Reload repo -> falls back to seed defaults safely
+    repo_fallback = JSONRBACRepository(config_dir=tmp_path)
+    authz = resolve_permissions("non_existent_user", repo=repo_fallback)
+    # Failed closed to viewer default role
+    assert authz.roles == ["viewer"]
+
+
+def test_session_persistence_owner_isolation():
+    with TemporaryDirectory() as tmpdir:
+        sess_dir = Path(tmpdir)
+        sp = SessionPersistence(base_dir=sess_dir)
+        
+        # Save session 1 for Alice
+        sp.save_session(
+            session_id="sess_alice_01",
+            session_data={"messages": [{"role": "user", "content": "Hello from Alice"}]},
+            metadata={"owner": "alice"}
+        )
+        
+        # Save session 2 for Bob
+        sp.save_session(
+            session_id="sess_bob_01",
+            session_data={"messages": [{"role": "user", "content": "Hello from Bob"}]},
+            metadata={"owner": "bob"}
+        )
+        
+        # Alice lists sessions -> should only see her session
+        alice_sessions = sp.list_sessions(owner="alice", is_admin=False)
+        assert len(alice_sessions) == 1
+        assert alice_sessions[0]["session_id"] == "sess_alice_01"
+        assert alice_sessions[0]["owner"] == "alice"
+        
+        # Bob lists sessions -> should only see his session
+        bob_sessions = sp.list_sessions(owner="bob", is_admin=False)
+        assert len(bob_sessions) == 1
+        assert bob_sessions[0]["session_id"] == "sess_bob_01"
+        assert bob_sessions[0]["owner"] == "bob"
+        
+        # Admin lists sessions -> sees both
+        admin_sessions = sp.list_sessions(owner="alice", is_admin=True)
+        assert len(admin_sessions) == 2
+
+
+@pytest.mark.asyncio
+async def test_create_network_agent_rbac_filtering():
+    from rbac.resolver import AuthorizedResourceSet
+    from net_deepagent import create_network_agent
+
+    # Restricted viewer authz
+    viewer_authz = AuthorizedResourceSet(
+        username="viewer_user",
+        roles=["viewer"],
+        capability_ids={"cap_tools_search", "cap_tools_clarification"},
+        device_scopes=[],
+        allowed_tool_categories=set(),
+        allowed_mcp_servers=set(),
+        allowed_subagents=set(),
+        allowed_compiled_subagents=set(),
+        allowed_local_tools={"search", "clarification"},
+        is_admin=False
+    )
+
+    # Mock load_mcp_tools to return fake tools
+    mock_tool_lan = MagicMock()
+    mock_tool_lan.name = "network_tools_server__net_ping"
+    
+    mock_tool_search = MagicMock()
+    mock_tool_search.name = "search_internet"
+
+    with patch("net_deepagent.load_mcp_tools") as mock_load_mcp, \
+         patch("utils.third_party_subagent_loader.load_third_party_subagents") as mock_tp, \
+         patch("net_deepagent.create_deep_agent") as mock_create_deep:
+        
+        mock_load_mcp.return_value = [mock_tool_lan, mock_tool_search]
+        mock_tp.return_value = []
+        
+        agent = await create_network_agent(authz=viewer_authz)
+        
+        assert mock_create_deep.called
+        call_kwargs = mock_create_deep.call_args.kwargs
+        bound_subagents = call_kwargs.get("subagents", [])
+
+        # Subagents excluded for viewer
+        assert len(bound_subagents) == 0
