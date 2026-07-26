@@ -758,20 +758,29 @@ def add_model_dialog(prefill: dict = None):
 # Sidebar
 with st.sidebar:
     st.title("🤖 Network AI Assistant")
+    
+    # User identity badge for multi-user mode
+    active_authz = st.session_state.get("authz")
+    if active_authz:
+        roles_str = ", ".join(active_authz.roles) if active_authz.roles else "viewer"
+        badge_icon = "🔑 Admin" if active_authz.is_admin else f"👤 {active_authz.username} (`{roles_str}`)"
+        st.info(f"Logged in as: **{badge_icon}**")
+
     st.markdown("---")
 
-    # Model selection
-    st.subheader("⚙️ Model Selection")
-    CUSTOM_OPTION = "--- Enter Custom Model ---"
-    base_models = agent_service.get_available_models()
-    available_models = [CUSTOM_OPTION] + base_models
-    
-    # Disable model selectors when proxy OR dynamic router is in control
-    _model_selector_disabled = st.session_state.proxy_enabled or st.session_state.router_enabled
-    
-    main_idx = available_models.index(st.session_state.previous_main_model) if st.session_state.previous_main_model in base_models else 0
-    if main_idx == 0 and not st.session_state.previous_main_model:
-        main_idx = 1 if len(base_models) > 0 else 0
+    # Model selection (hidden in multi-user mode unless role-based access is configured)
+    if not st.session_state.get("multi_user_mode", False):
+        st.subheader("⚙️ Model Selection")
+        CUSTOM_OPTION = "--- Enter Custom Model ---"
+        base_models = agent_service.get_available_models()
+        available_models = [CUSTOM_OPTION] + base_models
+        
+        # Disable model selectors when proxy OR dynamic router is in control
+        _model_selector_disabled = st.session_state.proxy_enabled or st.session_state.router_enabled
+        
+        main_idx = available_models.index(st.session_state.previous_main_model) if st.session_state.previous_main_model in base_models else 0
+        if main_idx == 0 and not st.session_state.previous_main_model:
+            main_idx = 1 if len(base_models) > 0 else 0
         
     main_selection = st.selectbox(
         "Main Model",
@@ -906,20 +915,20 @@ with st.sidebar:
         st.caption(f"Active Main: `{final_main_model}`")
         st.caption(f"Active Subagent: `{final_subagent_model}`")
         
-    if models_changed:
-        with st.spinner("Re-initializing agent with new models..."):
-            try:
-                run_async(agent_service.initialize(
-                    main_model=st.session_state.selected_model,
-                    subagent_model=st.session_state.selected_subagent_model,
-                    llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
-                    llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None
-                ))
-                st.success("Agent models updated!")
-            except Exception as e:
-                st.error(f"Failed to update models: {str(e)}")
+        if models_changed:
+            with st.spinner("Re-initializing agent with new models..."):
+                try:
+                    run_async(agent_service.initialize(
+                        main_model=st.session_state.selected_model,
+                        subagent_model=st.session_state.selected_subagent_model,
+                        llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
+                        llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None
+                    ))
+                    st.success("Agent models updated!")
+                except Exception as e:
+                    st.error(f"Failed to update models: {str(e)}")
+        st.markdown("---")
 
-    st.markdown("---")
     st.subheader("📝 System Prompt")
     
     from utils.custom_prompt_loader import load_custom_prompt, save_custom_prompt, prompt_exists
@@ -2150,8 +2159,12 @@ with tab8:
         if isinstance(sa_dict, dict) and "name" in sa_dict:
             builtin_list.append(sa_dict)
             
+    active_authz = st.session_state.get("authz")
+    if active_authz and not active_authz.is_admin:
+        builtin_list = [sa for sa in builtin_list if sa["name"] in active_authz.allowed_subagents]
+
     if not builtin_list:
-        st.info("No built-in subagents loaded.")
+        st.info("No built-in subagents available for your role.")
     else:
         for sa in builtin_list:
             sa_name = sa["name"]
@@ -2236,7 +2249,15 @@ with tab9:
     import json
     
     servers = merge_server_configs(_DEFAULT_CONFIG, _USER_CONFIG, include_disabled=True)
+    active_authz = st.session_state.get("authz")
+    if active_authz and not active_authz.is_admin:
+        servers = [
+            s for s in servers 
+            if s["name"] in active_authz.allowed_mcp_servers or f"cap_mcp_{s['name']}" in active_authz.capability_ids
+        ]
     
+    if not servers:
+        st.info("No MCP servers assigned to your role.")
     for server in servers:
         name = server["name"]
         with st.expander(f"{'✅' if server.get('enabled', True) else '❌'} {name}"):
@@ -2303,7 +2324,10 @@ with tab9:
 with tab10:
     from monitorability.monitorability_config import monitorability_enabled
     st.markdown("### 📊 Monitorability")
-    if not monitorability_enabled():
+    active_authz = st.session_state.get("authz")
+    if active_authz and not active_authz.is_admin:
+        st.error("🔒 Admin access required to view Monitorability reviews and evaluation metrics.")
+    elif not monitorability_enabled():
         st.warning("⏸️ Monitorability recording is currently paused. Enable it from the sidebar to record new task outcomes.")
     
     @st.cache_resource

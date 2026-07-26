@@ -253,11 +253,12 @@ async def navigate_the_gui(url:str, question: str, browse_instruction:str="") ->
     return real_answer
 
 
-def get_network_skills(skills_dir: Optional[str] = None) -> List[str]:
-    """Dynamically discover network-related skills by name matching.
+def get_network_skills(skills_dir: Optional[str] = None, authz: Optional[Any] = None) -> List[str]:
+    """Dynamically discover network-related skills by name matching and RBAC capability grants.
     
     Args:
         skills_dir: Path to the skills directory (defaults to ./skills relative to this file)
+        authz: Optional AuthorizedResourceSet for user role filtering.
         
     Returns:
         List of absolute paths to network-related skill directories
@@ -282,6 +283,12 @@ def get_network_skills(skills_dir: Optional[str] = None) -> List[str]:
                 if not get_skill_state(skill_dir.name):
                     logger.info(f"Skipping disabled skill: {skill_dir.name}")
                     continue
+                # RBAC skill capability gate
+                if authz and not getattr(authz, "is_admin", False):
+                    cap_id = f"cap_skill_{skill_dir.name}"
+                    if cap_id not in authz.capability_ids and "cap_skill_*" not in authz.capability_ids:
+                        logger.info(f"RBAC skipping skill '{skill_dir.name}' for user {authz.username}")
+                        continue
                 # Include skills with 'network' in name or specific network tools
                 if ('network' in skill_dir.name.lower() or 
                     skill_dir.name in ['ansible-for-networks', 'drawio-network-diagram', 'prisma-sdwan', 'mist-wifi-api']):
@@ -701,7 +708,7 @@ async def create_network_agent(
     # Inject tools and skills into subagents
     knowledge_acquisition_subagent["tools"] = [search_internet, user_clarification_and_action_tool]
     LAN_subagent["tools"] = lan_tools + [search_internet, user_clarification_and_action_tool]
-    LAN_subagent["skills"] = get_network_skills()
+    LAN_subagent["skills"] = get_network_skills(authz=authz)
     cloud_computing_subagent["tools"] = cloud_tools + [search_internet, user_clarification_and_action_tool]
 
     net_lab_agent["tools"] = lab_tools + [search_internet, user_clarification_and_action_tool]

@@ -313,3 +313,102 @@ async def test_efficiency_recorder_username_attribution():
             row = dict(await cursor.fetchone())
         assert row.get("username") == "bob"
         assert "viewer" in (row.get("role") or "")
+
+
+@pytest.mark.asyncio
+async def test_security_manager_rbac_pre_check():
+    """SecurityManager auto-denies tool calls outside user's authz without calling ui_callback."""
+    from net_deepagent_cli.security import SecurityManager
+
+    callback_called = False
+
+    async def mock_callback(tool_name, args):
+        nonlocal callback_called
+        callback_called = True
+        return "allow_once"
+
+    viewer_authz = AuthorizedResourceSet(
+        "viewer_user", ["viewer"], {"cap_tools_search"}, [], {"search"}, set(), set(), set(), {"search_internet"}, False
+    )
+
+    sm = SecurityManager(ui_callback=mock_callback, authz=viewer_authz)
+
+    # 1. Allowed tool -> calls callback / checks approval
+    res_allowed = await sm.check_approval("search_internet", {})
+    assert res_allowed is True
+    assert callback_called is True
+
+    # Reset callback flag
+    callback_called = False
+
+    # 2. Disallowed tool (e.g. net_execute_cmd) -> fails closed before callback
+    res_denied = await sm.check_approval("net_execute_cmd", {})
+    assert res_denied is False
+    assert callback_called is False
+
+
+@pytest.mark.asyncio
+async def test_it_task_db_owner_isolation():
+    """ITTaskDB filters tasks by owner for non-admins, admin sees all."""
+    from monitorability.it_task_db import ITTaskDB, ITTaskEvaluationRecorder
+
+    with TemporaryDirectory() as tmpdir:
+        db = ITTaskDB(db_path=Path(tmpdir) / "test_it_tasks.db")
+        await db.initialise()
+        recorder = ITTaskEvaluationRecorder(db)
+
+        # Record task for alice
+        task_alice = await recorder.record_task(
+            session_id="sess_alice",
+            task_category="fault_diagnosis_and_resolution",
+            objective="Fix OSPF",
+            owner="alice",
+        )
+
+        # Record task for bob
+        task_bob = await recorder.record_task(
+            session_id="sess_bob",
+            task_category="configuration_change",
+            objective="Add VLAN",
+            owner="bob",
+        )
+
+        # Alice lists tasks
+        alice_pending = await db.get_pending_evaluations(owner="alice", is_admin=False)
+        alice_ids = [t["task_id"] for t in alice_pending]
+        assert task_alice in alice_ids
+        assert task_bob not in alice_ids
+
+        # Admin lists tasks
+        admin_pending = await db.get_pending_evaluations(owner="alice", is_admin=True)
+        admin_ids = [t["task_id"] for t in admin_pending]
+        assert task_alice in admin_ids
+        assert task_bob in admin_ids
+
+
+def test_skill_rbac_filtering():
+    """get_network_skills filters skills according to authz capabilities."""
+    from net_deepagent import get_network_skills
+
+    # Viewer authz with no skill capabilities
+    viewer_authz = AuthorizedResourceSet(
+        "viewer", ["viewer"], set(), [], set(), set(), set(), set(), set(), False
+    )
+
+    skills_viewer = get_network_skills(authz=viewer_authz)
+    assert len(skills_viewer) == 0
+
+    # NOC engineer authz with cap_skill_* wildcard
+    noc_authz = AuthorizedResourceSet(
+        "noc", ["noc_engineer"], {"cap_skill_*"}, [], set(), set(), set(), set(), set(), False
+    )
+
+    skills_noc = get_network_skills(authz=noc_authz)
+    assert len(skills_noc) > 0
+
+
+def test_discover_capabilities_skills():
+    """discover_capabilities includes cap_skill_* entries."""
+    caps = discover_capabilities()
+    skill_caps = [c for c in caps if c.startswith("cap_skill_")]
+    assert len(skill_caps) > 0

@@ -3,16 +3,50 @@ from langchain_core.tools import BaseTool
 import asyncio
 from rich.prompt import Prompt
 
+def _tool_in_authz(tool_name: str, authz: Any) -> bool:
+    """Helper to check if a tool is permitted under the resolved AuthorizedResourceSet."""
+    if not authz or getattr(authz, "is_admin", False):
+        return True
+
+    # 1. Local tools
+    allowed_local = getattr(authz, "allowed_local_tools", set())
+    if tool_name in allowed_local:
+        return True
+
+    # 2. MCP servers (prefixed as server_name__tool_name)
+    if "__" in tool_name:
+        server_prefix = tool_name.split("__")[0]
+        allowed_mcps = getattr(authz, "allowed_mcp_servers", set())
+        if server_prefix in allowed_mcps:
+            return True
+
+    # 3. Category prefixes
+    allowed_cats = getattr(authz, "allowed_tool_categories", set())
+    if "lan" in allowed_cats and tool_name.startswith("net_"):
+        return True
+    if "cloud" in allowed_cats and any(tool_name.startswith(p) for p in ["aws_", "azure_", "gcp_", "cloud"]):
+        return True
+    if "lab" in allowed_cats and tool_name.startswith("eveng_"):
+        return True
+    if "servicenow" in allowed_cats and tool_name.startswith("servicenow_"):
+        return True
+    if "jira" in allowed_cats and tool_name.startswith("jira_"):
+        return True
+
+    return False
+
+
 class SecurityManager:
     """
     Manages security policies for tool execution.
-    Handles user approval for sensitive tools.
+    Handles user approval for sensitive tools and enforces RBAC gates.
     """
     
-    def __init__(self, ui_callback=None):
+    def __init__(self, ui_callback=None, authz=None):
         self.always_allow: List[str] = [] # List of tool names that are always allowed
         self.session_allowlist: List[str] = [] # List of specific commands allowed for this session
         self.ui_callback = ui_callback
+        self.authz = authz
         
 
     async def check_approval(self, tool_name: str, args: Dict[str, Any]) -> bool:
@@ -20,6 +54,11 @@ class SecurityManager:
         Check if a tool execution is approved.
         Returns True if approved, False if denied.
         """
+        # 0. RBAC pre-check (belt-and-suspenders gate)
+        if self.authz and not getattr(self.authz, "is_admin", False):
+            if not _tool_in_authz(tool_name, self.authz):
+                return False
+
         # 1. Check if tool is always allowed
         if tool_name in self.always_allow:
             return True

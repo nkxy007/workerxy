@@ -175,11 +175,10 @@ async def create_cli_agent(
         # print(f"Warning: A2A registry not found at {registry_path}")
         a2a_tools = []
         
-    # Security Wrapper Logic
-    from net_deepagent_cli.security import SecurityManager, SensitiveToolWrapper
-    
-    # Init security manager
-    security_manager = SecurityManager(ui_callback=ui.request_tool_approval if ui else None)
+    # Init security manager with RBAC context
+    from rbac.models import current_authz
+    authz = current_authz.get()
+    security_manager = SecurityManager(ui_callback=ui.request_tool_approval if ui else None, authz=authz)
     
     if auto_approve:
         # If auto-approve is on, we can skip wrapping or wrap with always-allow

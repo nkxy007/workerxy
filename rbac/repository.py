@@ -51,7 +51,8 @@ DEFAULT_ROLES_DATA = {
         "cap_subagent_service_desk_agent",
         "cap_subagent_ticket_scout_agent",
         "cap_subagent_episodic_memory_agent",
-        "cap_subagent_knowledge_acquisition_subagent"
+        "cap_subagent_knowledge_acquisition_subagent",
+        "cap_skill_*"
       ]
     },
     {

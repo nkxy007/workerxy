@@ -71,4 +71,11 @@ def discover_capabilities(project_root: Optional[Path] = None) -> Set[str]:
         except Exception as e:
             logger.warning(f"Could not load mcp_servers.json for discovery: {e}")
 
+    # 5. Skills
+    skills_path = project_root / "skills"
+    if skills_path.exists() and skills_path.is_dir():
+        for s_dir in skills_path.iterdir():
+            if s_dir.is_dir() and (s_dir / "SKILL.md").exists():
+                capabilities.add(f"cap_skill_{s_dir.name}")
+
     return capabilities
