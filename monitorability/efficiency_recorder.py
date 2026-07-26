@@ -56,6 +56,16 @@ class EfficiencyDB:
                 await conn.execute("ALTER TABLE efficiency_events ADD COLUMN llm_model TEXT")
             except aiosqlite.OperationalError:
                 pass
+
+            try:
+                await conn.execute("ALTER TABLE efficiency_events ADD COLUMN username TEXT")
+            except aiosqlite.OperationalError:
+                pass
+
+            try:
+                await conn.execute("ALTER TABLE efficiency_events ADD COLUMN role TEXT")
+            except aiosqlite.OperationalError:
+                pass
                 
             await conn.commit()
 
@@ -69,6 +79,8 @@ class EfficiencyDB:
         tool_details: List[Dict[str, Any]],
         task_input: str = "",
         llm_model: str = "",
+        username: str = "",
+        role: str = "",
     ) -> None:
         ts = datetime.now(timezone.utc).isoformat()
         event_id = str(uuid.uuid4())
@@ -76,10 +88,10 @@ class EfficiencyDB:
             await conn.execute(
                 """
                 INSERT INTO efficiency_events
-                    (event_id, task_id, session_id, tool_call_count, duration_seconds, task_status, tool_details, timestamp, task_input, llm_model)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (event_id, task_id, session_id, tool_call_count, duration_seconds, task_status, tool_details, timestamp, task_input, llm_model, username, role)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (event_id, task_id, session_id, tool_call_count, duration_seconds, task_status, json.dumps(tool_details), ts, task_input, llm_model),
+                (event_id, task_id, session_id, tool_call_count, duration_seconds, task_status, json.dumps(tool_details), ts, task_input, llm_model, username, role),
             )
             await conn.commit()
 
@@ -159,6 +171,17 @@ class EfficiencyRecorder:
     ) -> None:
         if tool_details is None:
             tool_details = []
+        # Resolve identity from RBAC context
+        username = ""
+        role = ""
+        try:
+            from rbac.models import current_authz
+            authz = current_authz.get()
+            if authz:
+                username = authz.username or ""
+                role = ", ".join(authz.roles) if authz.roles else ""
+        except Exception:
+            pass
         await self.db.create_event(
             task_id=task_id,
             session_id=session_id,
@@ -168,6 +191,8 @@ class EfficiencyRecorder:
             tool_details=tool_details,
             task_input=task_input,
             llm_model=llm_model,
+            username=username,
+            role=role,
         )
 
 _db_singleton: Optional[EfficiencyDB] = None

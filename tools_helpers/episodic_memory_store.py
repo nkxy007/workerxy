@@ -112,6 +112,8 @@ class EpisodeDocument(BaseModel):
     outcome: Optional[EpisodeOutcome] = None
     lessons: List[str] = Field(default_factory=list)
     agent_id: str
+    author: Optional[str] = None        # username of the episode owner
+    is_public: bool = False             # if True, visible to all users in semantic recall
     confidence: Optional[float] = None
     human_in_loop: bool = False
     tags: List[str] = Field(default_factory=list)
@@ -162,7 +164,8 @@ class _EpisodicSemanticIndex:
         return [e.embedding for e in response.data]
 
     def index_episode(self, episode_id: str, lessons: List[str], tags: List[str],
-                      agent_id: str, entities: List[str]) -> None:
+                      agent_id: str, entities: List[str],
+                      author: Optional[str] = None, is_public: bool = False) -> None:
         """
         Embed the episode's lessons and tags into the ChromaDB collection.
         Each lesson becomes its own document; tags are appended as a single extra doc.
@@ -176,6 +179,8 @@ class _EpisodicSemanticIndex:
             "agent_id": agent_id,
             "entities": ", ".join(entities),
             "tags": ", ".join(tags),
+            "author": author or "local_admin",
+            "is_public": is_public,
         }
 
         for i, lesson in enumerate(lessons):
@@ -194,13 +199,24 @@ class _EpisodicSemanticIndex:
         embeddings = self._embed(docs)
         self._collection.add(ids=ids, embeddings=embeddings, documents=docs, metadatas=metadatas)
 
-    def semantic_search(self, query: str, top_k: int = 5) -> List[Dict[str, Any]]:
+    def semantic_search(
+        self, query: str, top_k: int = 5,
+        username: Optional[str] = None, is_admin: bool = False
+    ) -> List[Dict[str, Any]]:
         """
         Find the most semantically similar lessons/tags.
+        Non-admin users see only their own episodes plus public ones.
+        Admin sees all episodes.
         Returns list of {episode_id, document, score, type}.
         """
         emb = self._embed([query])[0]
-        results = self._collection.query(query_embeddings=[emb], n_results=top_k)
+        where = None
+        if username and not is_admin:
+            where = {"$or": [{"author": {"$eq": username}}, {"is_public": {"$eq": True}}]}
+        results = self._collection.query(
+            query_embeddings=[emb], n_results=top_k,
+            where=where if where else None,
+        )
 
         hits: List[Dict[str, Any]] = []
         if not results["ids"] or not results["ids"][0]:
@@ -237,12 +253,38 @@ class EpisodicMemoryStore:
 
     SCHEMA_VERSION = "1.0"
 
-    def __init__(self, storage_root: Optional[str] = None) -> None:
+    def __init__(self, storage_root: Optional[str] = None, username: Optional[str] = None) -> None:
         if not storage_root:
             storage_root = str(Path.home() / ".net-deepagent" / "episodic_memory")
 
         self._root = Path(storage_root)
-        self._episodes_dir = self._root / "episodes"
+
+        # Resolve current user for per-user directory scoping
+        self._username = username
+        if not self._username:
+            try:
+                from rbac.models import current_authz
+                authz = current_authz.get()
+                if authz and authz.username:
+                    self._username = authz.username
+            except Exception:
+                pass
+        if not self._username:
+            try:
+                import sys
+                if "streamlit" in sys.modules:
+                    import streamlit as st
+                    if getattr(st, "session_state", None):
+                        self._username = st.session_state.get("username")
+            except Exception:
+                pass
+
+        # Per-user directory if we have a username
+        if self._username:
+            self._episodes_dir = self._root / "episodes" / self._username
+        else:
+            self._episodes_dir = self._root / "episodes"
+
         self._episodes_dir.mkdir(parents=True, exist_ok=True)
 
         try:
@@ -310,6 +352,7 @@ class EpisodicMemoryStore:
                 "trigger": trigger,
                 "entities": entities,
                 "agent_id": agent_id,
+                "author": self._username or "local_admin",
             }
         )
         self._save(doc.to_json_dict())
@@ -399,6 +442,8 @@ class EpisodicMemoryStore:
                     tags=raw.get("tags", []),
                     agent_id=raw.get("agent_id", ""),
                     entities=entity_names,
+                    author=raw.get("author", self._username or "local_admin"),
+                    is_public=raw.get("is_public", False),
                 )
                 _chroma_ok = True
         except Exception:
@@ -434,6 +479,8 @@ class EpisodicMemoryStore:
         outcome_status: Optional[str] = None,
         tag: Optional[str] = None,
         agent_id: Optional[str] = None,
+        author: Optional[str] = None,
+        is_admin: bool = False,
         limit: int = 20,
         offset: int = 0,
     ) -> List[Dict[str, Any]]:
@@ -443,12 +490,21 @@ class EpisodicMemoryStore:
         """
         results: List[Dict[str, Any]] = []
 
-        # Walk all episode files
-        files = sorted(
-            self._episodes_dir.glob("ep_*.json"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
+        # Walk episode files — scoped to user dir unless admin
+        effective_author = author or self._username
+        if is_admin:
+            # Admin: walk all user subdirs + root episodes dir
+            base = self._root / "episodes"
+            all_files = list(base.rglob("ep_*.json"))
+        elif effective_author:
+            # Non-admin: only their own subdir
+            user_dir = self._root / "episodes" / effective_author
+            all_files = list(user_dir.glob("ep_*.json")) if user_dir.exists() else []
+        else:
+            # Fallback: current episodes dir
+            all_files = list(self._episodes_dir.glob("ep_*.json"))
+
+        files = sorted(all_files, key=lambda p: p.stat().st_mtime, reverse=True)
 
         for path in files:
             try:
@@ -527,9 +583,14 @@ class EpisodicMemoryStore:
 
         return result_page
 
-    def semantic_search(self, query: str, top_k: int = 5) -> List[Dict[str, Any]]:
+    def semantic_search(
+        self, query: str, top_k: int = 5,
+        is_admin: bool = False
+    ) -> List[Dict[str, Any]]:
         """
         Semantic search over embedded lessons and tags.
+        Non-admin users see only their own episodes plus public ones.
+        Admin sees all.
         Returns list of hits with episode_id, snippet, and similarity score.
         """
         semantic = self._get_semantic()
@@ -538,7 +599,11 @@ class EpisodicMemoryStore:
                 "ChromaDB semantic index unavailable. "
                 "Ensure OPENAI_API_KEY is set and chromadb is installed."
             )
-        hits = semantic.semantic_search(query, top_k=top_k)
+        hits = semantic.semantic_search(
+            query, top_k=top_k,
+            username=self._username if not is_admin else None,
+            is_admin=is_admin,
+        )
         if hits:
             top = hits[0]
             _logger.info(

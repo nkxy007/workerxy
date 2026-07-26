@@ -114,6 +114,16 @@ class AccuracyDB:
                 await conn.execute("ALTER TABLE tasks ADD COLUMN llm_model TEXT")
             except aiosqlite.OperationalError:
                 pass
+
+            try:
+                await conn.execute("ALTER TABLE tasks ADD COLUMN username TEXT")
+            except aiosqlite.OperationalError:
+                pass
+
+            try:
+                await conn.execute("ALTER TABLE tasks ADD COLUMN role TEXT")
+            except aiosqlite.OperationalError:
+                pass
                 
             try:
                 await conn.execute("ALTER TABLE accuracy_reviews ADD COLUMN efficiency_result TEXT")
@@ -137,6 +147,8 @@ class AccuracyDB:
         agent_id: str = "net-agent",
         task_input: str = "",
         llm_model: str = "",
+        username: str = "",
+        role: str = "",
     ) -> None:
         """Insert a new task record.
 
@@ -150,6 +162,8 @@ class AccuracyDB:
             agent_id: Name of the agent that handled the task.
             task_input: The user's original prompt or task description.
             llm_model: The name of the LLM model used.
+            username: The authenticated username (from current_authz).
+            role: The primary role of the authenticated user.
         """
         ts = datetime.now(timezone.utc).isoformat()
         async with aiosqlite.connect(self.db_path) as conn:
@@ -157,8 +171,9 @@ class AccuracyDB:
                 """
                 INSERT OR IGNORE INTO tasks
                     (task_id, timestamp, session_id, agent_id, agent_output,
-                     confidence, tool_outputs, severity, task_input, llm_model)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     confidence, tool_outputs, severity, task_input, llm_model,
+                     username, role)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task_id,
@@ -175,10 +190,12 @@ class AccuracyDB:
                     severity,
                     task_input,
                     llm_model,
+                    username,
+                    role,
                 ),
             )
             await conn.commit()
-        logger.debug(f"[AccuracyDB] Task recorded: {task_id} (severity={severity})")
+        logger.debug(f"[AccuracyDB] Task recorded: {task_id} (severity={severity}, user={username})")
 
     async def add_review(
         self,
@@ -416,7 +433,20 @@ class FlightRecorder:
         """Parse final output and save task execution data.
 
         Extracts the confidence percentage from the raw agent text.
+        Resolves (username, role) from current_authz context.
         """
+        # Resolve identity from RBAC context
+        username = ""
+        role = ""
+        try:
+            from rbac.models import current_authz
+            authz = current_authz.get()
+            if authz:
+                username = authz.username or ""
+                role = ", ".join(authz.roles) if authz.roles else ""
+        except Exception:
+            pass
+
         try:
             confidence = _extract_confidence(full_response)
             task_id = f"{session_id}-{int(datetime.now(timezone.utc).timestamp())}"
@@ -430,13 +460,15 @@ class FlightRecorder:
                 agent_id=agent_id,
                 task_input=task_input,
                 llm_model=llm_model,
+                username=username,
+                role=role,
             )
         except Exception as e:
             logger.error(f"[FlightRecorder] Failed to record task: {e}")
 
         logger.info(
             f"[FlightRecorder] Task recorded task_id={task_id} "
-            f"severity={severity} tools={len(tool_names)}"
+            f"severity={severity} tools={len(tool_names)} user={username or 'local_admin'}"
         )
         return task_id
 

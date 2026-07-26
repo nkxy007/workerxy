@@ -211,3 +211,105 @@ async def test_create_network_agent_rbac_filtering():
 
         # Subagents excluded for viewer
         assert len(bound_subagents) == 0
+
+
+def test_episodic_memory_author_scoping():
+    """Episodes are stored per-user and filtered by author on search."""
+    from tools_helpers.episodic_memory_store import (
+        EpisodicMemoryStore, EpisodeTrigger, TriggerSource, EpisodeEntity
+    )
+
+    with TemporaryDirectory() as tmpdir:
+        # Open an episode as alice
+        store_alice = EpisodicMemoryStore(storage_root=tmpdir, username="alice")
+        trigger = EpisodeTrigger(source=TriggerSource.human, description="test")
+        ep_id_alice = store_alice.open_episode(trigger=trigger, entities=[], agent_id="test-agent")
+
+        # Open an episode as bob
+        store_bob = EpisodicMemoryStore(storage_root=tmpdir, username="bob")
+        ep_id_bob = store_bob.open_episode(trigger=trigger, entities=[], agent_id="test-agent")
+
+        # alice searches — should only see her own episode
+        alice_results = store_alice.search_episodes(author="alice", is_admin=False)
+        alice_ids = [r["_id"] for r in alice_results]
+        assert ep_id_alice in alice_ids
+        assert ep_id_bob not in alice_ids
+
+        # bob searches — should only see his own episode
+        bob_results = store_bob.search_episodes(author="bob", is_admin=False)
+        bob_ids = [r["_id"] for r in bob_results]
+        assert ep_id_bob in bob_ids
+        assert ep_id_alice not in bob_ids
+
+        # admin search — sees all episodes
+        store_admin = EpisodicMemoryStore(storage_root=tmpdir, username="admin")
+        admin_results = store_admin.search_episodes(is_admin=True)
+        admin_ids = [r["_id"] for r in admin_results]
+        assert ep_id_alice in admin_ids
+        assert ep_id_bob in admin_ids
+
+
+@pytest.mark.asyncio
+async def test_flight_recorder_username_attribution():
+    """FlightRecorder.record() tags username and role from current_authz."""
+    from monitorability.accuracy_recorder import AccuracyDB, FlightRecorder
+
+    with TemporaryDirectory() as tmpdir:
+        db = AccuracyDB(db_path=Path(tmpdir) / "test_accuracy.db")
+        await db.initialise()
+        recorder = FlightRecorder(db)
+
+        # Set alice as current_authz
+        alice_authz = AuthorizedResourceSet(
+            "alice", ["noc_engineer"], set(), [], set(), set(), set(), set(), set(), False
+        )
+        current_authz.set(alice_authz)
+
+        await recorder.record(
+            session_id="sess_test_001",
+            full_response="Device is up.",
+            tool_names=["net_ping"],
+            severity="normal",
+        )
+
+        tasks = await db.get_recent_tasks(limit=5)
+        assert len(tasks) >= 1
+        row = tasks[0]
+        assert row.get("username") == "alice"
+        assert "noc_engineer" in (row.get("role") or "")
+
+
+@pytest.mark.asyncio
+async def test_efficiency_recorder_username_attribution():
+    """EfficiencyRecorder.record_event() tags username and role from current_authz."""
+    from monitorability.efficiency_recorder import EfficiencyDB, EfficiencyRecorder
+
+    with TemporaryDirectory() as tmpdir:
+        db = EfficiencyDB(db_path=Path(tmpdir) / "test_efficiency.db")
+        await db.initialise()
+        recorder = EfficiencyRecorder(db)
+
+        # Set bob as current_authz
+        bob_authz = AuthorizedResourceSet(
+            "bob", ["viewer"], set(), [], set(), set(), set(), set(), set(), False
+        )
+        current_authz.set(bob_authz)
+
+        await recorder.record_event(
+            task_id="task_bob_001",
+            session_id="sess_bob_001",
+            tool_call_count=2,
+            duration_seconds=3.14,
+            task_status="success",
+        )
+
+        metrics = await db.get_metrics()
+        assert metrics["total_events"] >= 1
+        # Verify row directly
+        import aiosqlite
+        async with aiosqlite.connect(Path(tmpdir) / "test_efficiency.db") as conn:
+            conn.row_factory = aiosqlite.Row
+            cursor = await conn.execute("SELECT * FROM efficiency_events ORDER BY timestamp DESC LIMIT 1")
+            row = dict(await cursor.fetchone())
+        assert row.get("username") == "bob"
+        assert "viewer" in (row.get("role") or "")
