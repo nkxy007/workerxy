@@ -97,12 +97,15 @@ async def run_cli():
 
     # Resolve RBAC permissions
     from rbac import resolve_permissions, get_admin_resource_set, log_audit_resolution
+    from rbac.models import current_authz
     if args.multi_user:
         username_input = input("WorkerXY Login Username: ").strip() or "viewer"
         authz = resolve_permissions(username_input)
         log_audit_resolution(authz)
     else:
         authz = get_admin_resource_set(username=os.environ.get("WORKERXY_USER", os.getlogin()))
+
+    current_authz.set(authz)
 
     # Set log levels immediately
     from net_deepagent_cli.communication.logger import set_log_level, set_screen_log_level

@@ -3,15 +3,24 @@ from langchain_core.tools import BaseTool
 import asyncio
 from rich.prompt import Prompt
 
+LOCAL_TOOL_MAPPING = {
+    "search": "search_internet",
+    "clarification": "user_clarification_and_action_tool",
+    "gui_navigator": "navigate_the_gui",
+}
+
 def _tool_in_authz(tool_name: str, authz: Any) -> bool:
     """Helper to check if a tool is permitted under the resolved AuthorizedResourceSet."""
     if not authz or getattr(authz, "is_admin", False):
         return True
 
-    # 1. Local tools
+    # 1. Local tools (check exact name or short key from AuthorizedResourceSet)
     allowed_local = getattr(authz, "allowed_local_tools", set())
     if tool_name in allowed_local:
         return True
+    for local_key, full_tool_name in LOCAL_TOOL_MAPPING.items():
+        if local_key in allowed_local and tool_name == full_tool_name:
+            return True
 
     # 2. MCP servers (prefixed as server_name__tool_name)
     if "__" in tool_name:
@@ -31,6 +40,15 @@ def _tool_in_authz(tool_name: str, authz: Any) -> bool:
     if "servicenow" in allowed_cats and tool_name.startswith("servicenow_"):
         return True
     if "jira" in allowed_cats and tool_name.startswith("jira_"):
+        return True
+    if "isp" in allowed_cats and tool_name.startswith("isp_"):
+        return True
+    if "datacenter" in allowed_cats and (
+        tool_name.startswith("datacentre_")
+        or any(kw in tool_name.lower() for kw in ["ssh", "shell", "_code", "execute_shell_command", "execute_generated_code"])
+    ):
+        return True
+    if "memory" in allowed_cats and tool_name.startswith("memory_"):
         return True
 
     return False

@@ -768,20 +768,19 @@ with st.sidebar:
 
     st.markdown("---")
 
-    # Model selection (hidden in multi-user mode unless role-based access is configured)
-    if not st.session_state.get("multi_user_mode", False):
-        st.subheader("⚙️ Model Selection")
-        CUSTOM_OPTION = "--- Enter Custom Model ---"
-        base_models = agent_service.get_available_models()
-        available_models = [CUSTOM_OPTION] + base_models
-        
-        # Disable model selectors when proxy OR dynamic router is in control
-        _model_selector_disabled = st.session_state.proxy_enabled or st.session_state.router_enabled
-        
-        main_idx = available_models.index(st.session_state.previous_main_model) if st.session_state.previous_main_model in base_models else 0
-        if main_idx == 0 and not st.session_state.previous_main_model:
-            main_idx = 1 if len(base_models) > 0 else 0
-        
+    # Model selection
+    st.subheader("⚙️ Model Selection")
+    CUSTOM_OPTION = "--- Enter Custom Model ---"
+    base_models = agent_service.get_available_models()
+    available_models = [CUSTOM_OPTION] + base_models
+    
+    # Disable model selectors when proxy OR dynamic router is in control
+    _model_selector_disabled = st.session_state.proxy_enabled or st.session_state.router_enabled
+    
+    main_idx = available_models.index(st.session_state.previous_main_model) if st.session_state.previous_main_model in base_models else 0
+    if main_idx == 0 and not st.session_state.previous_main_model:
+        main_idx = 1 if len(base_models) > 0 else 0
+    
     main_selection = st.selectbox(
         "Main Model",
         options=available_models,
@@ -915,19 +914,19 @@ with st.sidebar:
         st.caption(f"Active Main: `{final_main_model}`")
         st.caption(f"Active Subagent: `{final_subagent_model}`")
         
-        if models_changed:
-            with st.spinner("Re-initializing agent with new models..."):
-                try:
-                    run_async(agent_service.initialize(
-                        main_model=st.session_state.selected_model,
-                        subagent_model=st.session_state.selected_subagent_model,
-                        llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
-                        llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None
-                    ))
-                    st.success("Agent models updated!")
-                except Exception as e:
-                    st.error(f"Failed to update models: {str(e)}")
-        st.markdown("---")
+    if models_changed:
+        with st.spinner("Re-initializing agent with new models..."):
+            try:
+                run_async(agent_service.initialize(
+                    main_model=st.session_state.selected_model,
+                    subagent_model=st.session_state.selected_subagent_model,
+                    llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
+                    llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None
+                ))
+                st.success("Agent models updated!")
+            except Exception as e:
+                st.error(f"Failed to update models: {str(e)}")
+    st.markdown("---")
 
     st.subheader("📝 System Prompt")
     

@@ -328,7 +328,7 @@ async def test_security_manager_rbac_pre_check():
         return "allow_once"
 
     viewer_authz = AuthorizedResourceSet(
-        "viewer_user", ["viewer"], {"cap_tools_search"}, [], {"search"}, set(), set(), set(), {"search_internet"}, False
+        "viewer_user", ["viewer"], {"cap_tools_search"}, [], set(), set(), set(), set(), {"search"}, False
     )
 
     sm = SecurityManager(ui_callback=mock_callback, authz=viewer_authz)

@@ -176,8 +176,12 @@ async def create_cli_agent(
         a2a_tools = []
         
     # Init security manager with RBAC context
+    from net_deepagent_cli.security import SecurityManager, SensitiveToolWrapper
     from rbac.models import current_authz
-    authz = current_authz.get()
+    if authz is None:
+        authz = current_authz.get()
+    else:
+        current_authz.set(authz)
     security_manager = SecurityManager(ui_callback=ui.request_tool_approval if ui else None, authz=authz)
     
     if auto_approve:
