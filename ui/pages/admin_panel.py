@@ -18,6 +18,8 @@ from rbac.discovery import discover_capabilities
 from rbac.resolver import hash_password
 from utils.session_persistence import SessionPersistence
 
+from rbac import load_sso_config, save_sso_config, is_keycloak_reachable
+
 st.set_page_config(page_title="WorkerXY — Admin Panel", page_icon="🔐", layout="wide")
 
 # ── Access Control ────────────────────────────────────────────────────────────
@@ -33,8 +35,8 @@ st.markdown("---")
 
 repo = get_repository()
 
-tab_users, tab_roles, tab_sessions = st.tabs([
-    "👥 User Management", "🛡️ Role Management", "💾 Active Sessions Audit"
+tab_users, tab_roles, tab_sso, tab_sessions = st.tabs([
+    "👥 User Management", "🛡️ Role Management", "⚙️ SSO / Keycloak Settings", "💾 Active Sessions Audit"
 ])
 
 # ── Tab 1: User Management ───────────────────────────────────────────────────
@@ -224,7 +226,90 @@ with tab_roles:
                     st.rerun()
 
 
-# ── Tab 3: Active Sessions Audit ─────────────────────────────────────────────
+# ── Tab 3: SSO / Keycloak Settings ───────────────────────────────────────────
+with tab_sso:
+    st.subheader("⚙️ Keycloak Single Sign-On (SSO) Configuration")
+    st.caption("Manage authentication parameters saved in `~/.net-deepagent/rbac/sso.json`.")
+
+    sso_cfg = load_sso_config() or {}
+    sso_reachable = is_keycloak_reachable(sso_cfg) if sso_cfg else False
+
+    if sso_reachable:
+        st.success("🟢 Keycloak Server: Reachable")
+    else:
+        st.warning("⚠️ Keycloak Server: Unreachable or Disabled")
+
+    with st.form("sso_config_form"):
+        sso_enabled = st.checkbox("Enable SSO Authentication", value=sso_cfg.get("enabled", True))
+        
+        col_url1, col_url2 = st.columns(2)
+        with col_url1:
+            kc_internal_url = st.text_input(
+                "Keycloak Internal Server URL",
+                value=sso_cfg.get("keycloak_internal_url", "http://localhost:8090"),
+                help="Server-to-server URL used by WorkerXY for OIDC token exchange and discovery."
+            )
+            realm_name = st.text_input("Keycloak Realm", value=sso_cfg.get("realm", "workerxy"))
+            auto_prov = st.checkbox(
+                "Auto-provision New SSO Users",
+                value=sso_cfg.get("auto_provision", True),
+                help="Automatically create local user accounts for new SSO logins."
+            )
+
+        with col_url2:
+            kc_public_url = st.text_input(
+                "Keycloak Public Browser URL",
+                value=sso_cfg.get("keycloak_public_url", ""),
+                help="Browser-facing URL for user redirection. Leave empty to use Internal URL."
+            )
+            client_id = st.text_input("Keycloak Client ID", value=sso_cfg.get("client_id", "workerxy-ui"))
+            def_role = st.text_input(
+                "Default Role on Provision",
+                value=sso_cfg.get("default_role_on_provision", "viewer"),
+                help="Role assigned when no group mapping matches."
+            )
+
+        st.markdown("#### 👥 Group-to-Role Mappings")
+        st.caption("Maps Keycloak Group names to WorkerXY Role names (JSON object format).")
+        
+        mapping_dict = sso_cfg.get("group_role_mapping", {
+            "noc_engineers": "noc_engineer",
+            "lab_admins": "lab_admin",
+            "admins": "admin",
+            "cloud_engineers": "cloud_engineer"
+        })
+        import json as _json
+        mapping_json_str = st.text_area(
+            "Group Role Mapping (JSON)",
+            value=_json.dumps(mapping_dict, indent=2),
+            height=150
+        )
+
+        submitted_sso = st.form_submit_button("💾 Save SSO Configuration", type="primary")
+        if submitted_sso:
+            try:
+                parsed_mapping = _json.loads(mapping_json_str)
+                updated_cfg = {
+                    "enabled": sso_enabled,
+                    "keycloak_internal_url": kc_internal_url.strip(),
+                    "keycloak_public_url": kc_public_url.strip(),
+                    "streamlit_public_url": sso_cfg.get("streamlit_public_url", "http://localhost:8501"),
+                    "realm": realm_name.strip(),
+                    "client_id": client_id.strip(),
+                    "auto_provision": auto_prov,
+                    "default_role_on_provision": def_role.strip(),
+                    "group_role_mapping": parsed_mapping
+                }
+                if save_sso_config(updated_cfg):
+                    st.success("✅ SSO Configuration saved to `~/.net-deepagent/rbac/sso.json`.")
+                    st.rerun()
+                else:
+                    st.error("Failed to write `sso.json` file.")
+            except Exception as _err:
+                st.error(f"Invalid JSON format in Group Role Mapping: {_err}")
+
+
+# ── Tab 4: Active Sessions Audit ─────────────────────────────────────────────
 with tab_sessions:
     st.subheader("💾 Global Active Sessions Audit")
     st.caption("View all saved sessions across all system users.")

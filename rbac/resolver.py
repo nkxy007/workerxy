@@ -153,8 +153,13 @@ def verify_password(
         return False
 
     stored_hash = getattr(user, "password_hash", None)
+    sso_sub = getattr(user, "sso_sub", None)
+
     if stored_hash is None:
-        # No password set — allow access (bootstrap mode)
+        if sso_sub:
+            logger.warning(f"verify_password: user '{username}' is an SSO-managed account with no local password set.")
+            return False
+        # No password set & non-SSO user — allow access (bootstrap mode)
         logger.info(f"verify_password: user '{username}' has no password set; allowing bootstrap access.")
         return True
 

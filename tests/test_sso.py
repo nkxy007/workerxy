@@ -212,3 +212,20 @@ def test_resolve_sso_user_defaults_to_viewer_when_no_group_match(sqlite_repo):
     }
     user = resolve_sso_user(claims, config, sqlite_repo)
     assert "viewer" in user.roles
+
+
+def test_verify_password_sso_account_without_password(sqlite_repo):
+    """Ensure SSO-provisioned users without a local password hash cannot log in via local form."""
+    from rbac.resolver import verify_password
+    user = UserConfigModel(
+        username="sso_user",
+        display_name="SSO User",
+        roles=["viewer"],
+        active=True,
+        password_hash=None,
+        sso_sub="sub-sso-123"
+    )
+    sqlite_repo.save_user(user)
+
+    assert verify_password("sso_user", "fakepassword", repo=sqlite_repo) is False
+    assert verify_password("sso_user", "", repo=sqlite_repo) is False

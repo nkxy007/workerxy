@@ -10,6 +10,7 @@ from rbac.discovery import discover_capabilities
 from rbac.audit import log_audit_resolution
 from rbac.sso import (
     load_sso_config,
+    save_sso_config,
     is_keycloak_reachable,
     build_auth_url,
     exchange_code,
@@ -32,6 +33,7 @@ __all__ = [
     "discover_capabilities",
     "log_audit_resolution",
     "load_sso_config",
+    "save_sso_config",
     "is_keycloak_reachable",
     "build_auth_url",
     "exchange_code",

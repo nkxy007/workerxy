@@ -106,7 +106,6 @@ def load_sso_config(config_dir: Optional[Path] = None) -> Optional[Dict[str, Any
         config["keycloak_internal_url"] = kc_internal.rstrip("/")
     elif os.environ.get("KC_LISTENING_PORT"):
         config["keycloak_internal_url"] = f"http://localhost:{os.environ['KC_LISTENING_PORT']}"
-
     # Public KC URL (browser-facing authorize redirect)
     kc_public = os.environ.get("KC_PUBLIC_URL")
     if kc_public:
@@ -122,6 +121,25 @@ def load_sso_config(config_dir: Optional[Path] = None) -> Optional[Dict[str, Any
         config["streamlit_public_url"] = workerxy_public.rstrip("/")
 
     return config
+
+
+def save_sso_config(config_dict: Dict[str, Any], config_dir: Optional[Path] = None) -> bool:
+    """
+    Save SSO configuration dictionary back to ~/.net-deepagent/rbac/sso.json.
+    """
+    if config_dir is None:
+        config_dir = _DEFAULT_CONFIG_DIR
+    config_dir = Path(config_dir)
+    sso_file = config_dir / "sso.json"
+    try:
+        config_dir.mkdir(parents=True, exist_ok=True)
+        with open(sso_file, "w") as f:
+            json.dump(config_dict, f, indent=2)
+        os.chmod(sso_file, 0o600)
+        return True
+    except Exception as e:
+        logger.error(f"Failed to save sso.json: {e}")
+        return False
 
 
 def get_redirect_uri(config: Dict[str, Any]) -> str:
