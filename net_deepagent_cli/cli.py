@@ -96,10 +96,15 @@ async def run_cli():
     elif args.reliability: routing_bias = "reliability"
 
     # Resolve RBAC permissions
-    from rbac import resolve_permissions, get_admin_resource_set, log_audit_resolution
+    from rbac import resolve_permissions, get_admin_resource_set, log_audit_resolution, verify_password
     from rbac.models import current_authz
     if args.multi_user:
+        import getpass
         username_input = input("WorkerXY Login Username: ").strip() or "viewer"
+        password_input = getpass.getpass("Password: ")
+        if not verify_password(username_input, password_input):
+            print("Authentication failed. Access denied.")
+            sys.exit(1)
         authz = resolve_permissions(username_input)
         log_audit_resolution(authz)
     else:

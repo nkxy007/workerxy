@@ -1,23 +1,26 @@
 """
-WorkerXY Admin Panel (Phase 2 Multi-User & RBAC Management)
-===========================================================
+WorkerXY Admin Panel (Phase 3 — SQLite-backed RBAC Management)
+================================================================
 Streamlit page accessible exclusively to users with the `admin` role.
-Provides user management, role capability viewing/editing, and global session auditing.
+Provides live CRUD for users and roles (backed by SQLiteRBACRepository),
+capability checklist via discover_capabilities(), password management,
+and global session auditing.
 """
 
 from pathlib import Path
-import json
 import streamlit as st
 import pandas as pd
 
 # RBAC imports
-from rbac.repository import JSONRBACRepository
+from rbac.backend import get_repository
 from rbac.schemas import UserConfigModel, RoleConfigModel
+from rbac.discovery import discover_capabilities
+from rbac.resolver import hash_password
 from utils.session_persistence import SessionPersistence
 
 st.set_page_config(page_title="WorkerXY — Admin Panel", page_icon="🔐", layout="wide")
 
-# Access Control Check
+# ── Access Control ────────────────────────────────────────────────────────────
 active_authz = st.session_state.get("authz")
 if not active_authz or not active_authz.is_admin:
     st.error("⛔ 403 Forbidden: Administrator access required.")
@@ -28,119 +31,186 @@ st.title("🔐 WorkerXY Administration Panel")
 st.caption(f"Authenticated as Admin: `{active_authz.username}`")
 st.markdown("---")
 
-repo = JSONRBACRepository()
+repo = get_repository()
 
 tab_users, tab_roles, tab_sessions = st.tabs([
     "👥 User Management", "🛡️ Role Management", "💾 Active Sessions Audit"
 ])
 
-# ── Tab 1: User Management ──────────────────────────────────────────────────
+# ── Tab 1: User Management ───────────────────────────────────────────────────
 with tab_users:
-    st.subheader("👥 User Management (`users.json`)")
-    st.caption("Manage user accounts, active status, and assigned roles.")
+    st.subheader("👥 User Management")
 
+    # ── Add User form ──
+    with st.expander("➕ Add New User", expanded=False):
+        with st.form("add_user_form"):
+            new_username = st.text_input("Username")
+            new_display = st.text_input("Display Name")
+            all_role_names = [r.name for r in repo.list_roles()]
+            new_roles = st.multiselect("Roles", options=all_role_names)
+            new_password = st.text_input("Initial Password", type="password",
+                                         help="Leave blank to allow password-free bootstrap access.")
+            new_active = st.checkbox("Active", value=True)
+            submitted = st.form_submit_button("Create User")
+            if submitted:
+                if not new_username.strip():
+                    st.error("Username is required.")
+                else:
+                    phash = hash_password(new_password) if new_password.strip() else None
+                    repo.save_user(UserConfigModel(
+                        username=new_username.strip(),
+                        display_name=new_display.strip() or new_username.strip(),
+                        roles=new_roles,
+                        active=new_active,
+                        password_hash=phash,
+                    ))
+                    st.success(f"✅ User '{new_username}' created.")
+                    st.rerun()
+
+    # ── Existing Users ──
+    st.markdown("#### Existing Users")
     users = repo.list_users()
-    user_rows = [
-        {
-            "username": u.username,
-            "display_name": u.display_name,
-            "roles": ", ".join(u.roles),
-            "active": u.active,
-        }
-        for u in users
-    ]
+    all_role_names = [r.name for r in repo.list_roles()]
 
-    df_users = pd.DataFrame(user_rows)
-    
-    edited_users_df = st.data_editor(
-        df_users,
-        num_rows="dynamic",
-        use_container_width=True,
-        key="users_editor",
-        column_config={
-            "username": st.column_config.TextColumn("Username", required=True),
-            "display_name": st.column_config.TextColumn("Display Name"),
-            "roles": st.column_config.TextColumn("Roles (comma-separated)", help="e.g. noc_engineer, lab_admin"),
-            "active": st.column_config.CheckboxColumn("Active"),
-        }
-    )
+    for user in users:
+        with st.expander(f"👤 {user.display_name} (`{user.username}`)", expanded=False):
+            col1, col2 = st.columns([3, 1])
+            with col1:
+                new_display = st.text_input("Display Name", value=user.display_name,
+                                            key=f"dn_{user.username}")
+                new_roles = st.multiselect("Roles", options=all_role_names,
+                                           default=user.roles, key=f"roles_{user.username}")
+                new_active = st.checkbox("Active", value=user.active, key=f"active_{user.username}")
 
-    if st.button("💾 Save User Changes", type="primary", key="save_users_btn"):
-        try:
-            new_users = []
-            for _, row in edited_users_df.iterrows():
-                uname = str(row["username"]).strip()
-                if not uname:
-                    continue
-                roles_list = [r.strip() for r in str(row["roles"]).split(",") if r.strip()]
-                new_users.append(
-                    UserConfigModel(
-                        username=uname,
-                        display_name=str(row["display_name"]).strip() or uname,
-                        roles=roles_list,
-                        active=bool(row["active"]),
-                    )
-                )
-            
-            repo.save_users(new_users)
-            st.success("✅ User configuration saved successfully!")
-            st.rerun()
-        except Exception as e:
-            st.error(f"Failed to save user changes: {e}")
+                if st.button("💾 Save", key=f"save_{user.username}"):
+                    repo.save_user(UserConfigModel(
+                        username=user.username,
+                        display_name=new_display.strip() or user.username,
+                        roles=new_roles,
+                        active=new_active,
+                        password_hash=user.password_hash,
+                    ))
+                    st.success(f"✅ User '{user.username}' updated.")
+                    st.rerun()
 
-# ── Tab 2: Role Management ──────────────────────────────────────────────────
+            with col2:
+                st.markdown("**Password Reset**")
+                new_pw = st.text_input("New Password", type="password",
+                                       key=f"pw_{user.username}")
+                if st.button("🔑 Reset Password", key=f"reset_pw_{user.username}"):
+                    if new_pw.strip():
+                        repo.save_user(UserConfigModel(
+                            username=user.username,
+                            display_name=user.display_name,
+                            roles=user.roles,
+                            active=user.active,
+                            password_hash=hash_password(new_pw.strip()),
+                        ))
+                        st.success("✅ Password updated.")
+                    else:
+                        st.warning("Enter a new password first.")
+
+                st.markdown("---")
+                if st.button("🗑️ Delete User", type="secondary", key=f"del_{user.username}"):
+                    if user.username == active_authz.username:
+                        st.error("Cannot delete your own account.")
+                    else:
+                        repo.delete_user(user.username)
+                        st.success(f"Deleted '{user.username}'.")
+                        st.rerun()
+
+
+# ── Tab 2: Role Management ───────────────────────────────────────────────────
 with tab_roles:
-    st.subheader("🛡️ Role Management (`roles.json`)")
-    st.caption("Inspect and edit roles and capability grants.")
+    st.subheader("🛡️ Role Management")
 
+    # Discover all available capabilities from the live system
+    try:
+        all_capabilities = sorted(discover_capabilities())
+    except Exception:
+        all_capabilities = []
+
+    # ── Add Role form ──
+    with st.expander("➕ Create New Role", expanded=False):
+        with st.form("add_role_form"):
+            new_role_id = st.text_input("Role ID (e.g. datacenter_a_admin)")
+            new_role_display = st.text_input("Display Name")
+            new_role_desc = st.text_input("Description")
+            new_role_caps = st.multiselect("Capabilities", options=all_capabilities)
+            new_role_scopes_raw = st.text_input("Device Scopes (comma-separated)",
+                                                placeholder="dc-a-*, 10.100.*")
+            submitted = st.form_submit_button("Create Role")
+            if submitted:
+                if not new_role_id.strip():
+                    st.error("Role ID is required.")
+                else:
+                    scopes = [s.strip() for s in new_role_scopes_raw.split(",") if s.strip()]
+                    repo.save_role(RoleConfigModel(
+                        name=new_role_id.strip(),
+                        display_name=new_role_display.strip() or new_role_id.strip(),
+                        description=new_role_desc.strip(),
+                        capabilities=new_role_caps,
+                        device_scopes=scopes,
+                    ))
+                    st.success(f"✅ Role '{new_role_id}' created.")
+                    st.rerun()
+
+    # ── Existing Roles ──
+    st.markdown("#### Existing Roles")
     roles = repo.list_roles()
-    role_rows = [
-        {
-            "name": r.name,
-            "display_name": r.display_name,
-            "description": r.description,
-            "capabilities": ", ".join(r.capabilities),
-            "device_scopes": ", ".join(r.device_scopes),
-        }
-        for r in roles
-    ]
 
-    df_roles = pd.DataFrame(role_rows)
+    for role in roles:
+        with st.expander(f"🛡️ {role.display_name} (`{role.name}`)", expanded=False):
+            new_display = st.text_input("Display Name", value=role.display_name,
+                                        key=f"rdisplay_{role.name}")
+            new_desc = st.text_input("Description", value=role.description,
+                                     key=f"rdesc_{role.name}")
 
-    edited_roles_df = st.data_editor(
-        df_roles,
-        num_rows="dynamic",
-        use_container_width=True,
-        key="roles_editor",
-        column_config={
-            "name": st.column_config.TextColumn("Role ID", required=True),
-            "display_name": st.column_config.TextColumn("Display Name"),
-            "description": st.column_config.TextColumn("Description"),
-            "capabilities": st.column_config.TextColumn("Capabilities (comma-separated)"),
-            "device_scopes": st.column_config.TextColumn("Device Scopes (comma-separated)"),
-        }
-    )
+            # Capability checklist — multiselect from discovered capabilities
+            current_caps = role.capabilities
+            # Include any existing caps not in discovered (custom or dynamic caps)
+            all_opts = sorted(set(all_capabilities) | set(current_caps))
+            new_caps = st.multiselect(
+                "Capabilities",
+                options=all_opts,
+                default=[c for c in current_caps if c in all_opts],
+                key=f"rcaps_{role.name}",
+                help="Discovered capabilities from connected MCP servers, subagents, and tools.",
+            )
+            # Allow adding free-text caps (e.g. wildcard *)
+            extra_caps_raw = st.text_input(
+                "Additional capabilities (comma-separated, e.g. * or cap_mcp_custom_server)",
+                key=f"rextracaps_{role.name}",
+                value=", ".join(c for c in current_caps if c not in all_opts),
+            )
+            extra_caps = [c.strip() for c in extra_caps_raw.split(",") if c.strip()]
 
-    if st.button("💾 Save Role Changes", type="primary", key="save_roles_btn"):
-        try:
-            for _, row in edited_roles_df.iterrows():
-                rname = str(row["name"]).strip()
-                if not rname:
-                    continue
-                caps = [c.strip() for c in str(row["capabilities"]).split(",") if c.strip()]
-                scopes = [s.strip() for s in str(row["device_scopes"]).split(",") if s.strip()]
-                role_model = RoleConfigModel(
-                    name=rname,
-                    display_name=str(row["display_name"]).strip() or rname,
-                    description=str(row["description"]).strip(),
-                    capabilities=caps,
-                    device_scopes=scopes,
-                )
-                repo.save_role(role_model)
-            st.success("✅ Role configuration saved successfully!")
-            st.rerun()
-        except Exception as e:
-            st.error(f"Failed to save role changes: {e}")
+            scopes_raw = st.text_input(
+                "Device Scopes (comma-separated)",
+                value=", ".join(role.device_scopes),
+                key=f"rscopes_{role.name}",
+            )
+            scopes = [s.strip() for s in scopes_raw.split(",") if s.strip()]
+
+            col1, col2 = st.columns([1, 1])
+            with col1:
+                if st.button("💾 Save Role", key=f"save_role_{role.name}"):
+                    final_caps = list(dict.fromkeys(new_caps + extra_caps))  # dedup, order-stable
+                    repo.save_role(RoleConfigModel(
+                        name=role.name,
+                        display_name=new_display.strip() or role.name,
+                        description=new_desc.strip(),
+                        capabilities=final_caps,
+                        device_scopes=scopes,
+                    ))
+                    st.success(f"✅ Role '{role.name}' updated.")
+                    st.rerun()
+            with col2:
+                if st.button("🗑️ Delete Role", type="secondary", key=f"del_role_{role.name}"):
+                    repo.delete_role(role.name)
+                    st.success(f"Deleted role '{role.name}'.")
+                    st.rerun()
+
 
 # ── Tab 3: Active Sessions Audit ─────────────────────────────────────────────
 with tab_sessions:

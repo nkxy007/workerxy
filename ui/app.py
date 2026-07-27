@@ -293,15 +293,19 @@ if is_multi_user:
     st.session_state["multi_user_mode"] = True
     if "authz" not in st.session_state:
         st.markdown("### 🔐 WorkerXY Multi-User Login")
-        username_input = st.text_input("Enter Username", key="ui_login_username")
+        username_input = st.text_input("Username", key="ui_login_username")
+        password_input = st.text_input("Password", type="password", key="ui_login_password")
         if st.button("Log In"):
             if username_input.strip():
-                from rbac import resolve_permissions, log_audit_resolution
-                resolved_authz = resolve_permissions(username_input.strip())
-                log_audit_resolution(resolved_authz)
-                st.session_state["username"] = username_input.strip()
-                st.session_state["authz"] = resolved_authz
-                st.rerun()
+                from rbac import resolve_permissions, log_audit_resolution, verify_password
+                if not verify_password(username_input.strip(), password_input):
+                    st.error("❌ Invalid username or password.")
+                else:
+                    resolved_authz = resolve_permissions(username_input.strip())
+                    log_audit_resolution(resolved_authz)
+                    st.session_state["username"] = username_input.strip()
+                    st.session_state["authz"] = resolved_authz
+                    st.rerun()
             else:
                 st.warning("Please enter a valid username.")
         st.stop()

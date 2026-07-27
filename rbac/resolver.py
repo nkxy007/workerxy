@@ -11,13 +11,23 @@ from rbac.repository import RBACRepository, JSONRBACRepository
 logger = logging.getLogger("rbac.resolver")
 
 
+def _default_repo() -> RBACRepository:
+    """Return the appropriate backend (SQLite or JSON) via factory."""
+    try:
+        from rbac.backend import get_repository
+        return get_repository()
+    except Exception as e:
+        logger.warning(f"Could not load SQLite backend, falling back to JSON: {e}")
+        return JSONRBACRepository()
+
+
 def resolve_permissions(username: str, repo: Optional[RBACRepository] = None) -> AuthorizedResourceSet:
     """
     Resolves the granted resources for a given username based on their assigned roles.
     Fails closed to default 'viewer' role if user is unrecognized or invalid.
     """
     if repo is None:
-        repo = JSONRBACRepository()
+        repo = _default_repo()
 
     user = repo.get_user(username)
     if user is None:
@@ -113,3 +123,50 @@ def get_admin_resource_set(username: str = "admin") -> AuthorizedResourceSet:
         is_admin=True,
         resolved_at=datetime.datetime.now(datetime.timezone.utc).isoformat()
     )
+
+
+def verify_password(
+    username: str,
+    password: str,
+    repo: Optional[RBACRepository] = None,
+) -> bool:
+    """
+    Verify a plaintext password against the bcrypt hash stored for the user.
+
+    Returns True if:
+      - The user exists and the password matches their stored hash.
+      - The user exists but has no password_hash set (bootstrap / admin created
+        without a password — this allows initial access so a password can be set).
+
+    Returns False if the user does not exist or the password is wrong.
+    """
+    if repo is None:
+        repo = _default_repo()
+
+    user = repo.get_user(username)
+    if user is None:
+        logger.warning(f"verify_password: user '{username}' not found.")
+        return False
+
+    if not user.active:
+        logger.warning(f"verify_password: user '{username}' is inactive.")
+        return False
+
+    stored_hash = getattr(user, "password_hash", None)
+    if stored_hash is None:
+        # No password set — allow access (bootstrap mode)
+        logger.info(f"verify_password: user '{username}' has no password set; allowing bootstrap access.")
+        return True
+
+    try:
+        import bcrypt
+        return bcrypt.checkpw(password.encode("utf-8"), stored_hash.encode("utf-8"))
+    except Exception as e:
+        logger.error(f"verify_password: bcrypt error for '{username}': {e}")
+        return False
+
+
+def hash_password(plaintext: str) -> str:
+    """Hash a plaintext password with bcrypt (cost factor 12)."""
+    import bcrypt
+    return bcrypt.hashpw(plaintext.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("utf-8")

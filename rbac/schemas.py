@@ -2,7 +2,7 @@
 Pydantic Schemas for RBAC Config Validation.
 """
 
-from typing import List
+from typing import List, Optional
 try:
     from pydantic import BaseModel, Field
 except ImportError:
@@ -22,6 +22,7 @@ class UserConfigModel(BaseModel):
     display_name: str
     roles: List[str] = Field(default_factory=list)
     active: bool = True
+    password_hash: Optional[str] = None  # bcrypt hash; None = no-password (bootstrap)
 
 
 class RolesFileModel(BaseModel):
