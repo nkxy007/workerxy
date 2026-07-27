@@ -8,6 +8,15 @@ from rbac.repository import RBACRepository, JSONRBACRepository, SQLiteRBACReposi
 from rbac.backend import get_repository
 from rbac.discovery import discover_capabilities
 from rbac.audit import log_audit_resolution
+from rbac.sso import (
+    load_sso_config,
+    is_keycloak_reachable,
+    build_auth_url,
+    exchange_code,
+    validate_id_token,
+    resolve_sso_user,
+    get_redirect_uri,
+)
 
 __all__ = [
     "AuthorizedResourceSet",
@@ -22,4 +31,11 @@ __all__ = [
     "get_repository",
     "discover_capabilities",
     "log_audit_resolution",
+    "load_sso_config",
+    "is_keycloak_reachable",
+    "build_auth_url",
+    "exchange_code",
+    "validate_id_token",
+    "resolve_sso_user",
+    "get_redirect_uri",
 ]

@@ -94,6 +94,17 @@ with tab_users:
                     st.rerun()
 
             with col2:
+                st.markdown("**SSO / Identity Binding**")
+                if getattr(user, "sso_sub", None):
+                    st.caption(f"SSO Sub: `{user.sso_sub[:16]}...`")
+                    if st.button("🔗 Unlink SSO", key=f"unlink_sso_{user.username}"):
+                        user.sso_sub = None
+                        repo.save_user(user)
+                        st.success("✅ SSO unlinked.")
+                        st.rerun()
+                else:
+                    st.caption("No SSO Subject linked")
+
                 st.markdown("**Password Reset**")
                 new_pw = st.text_input("New Password", type="password",
                                        key=f"pw_{user.username}")
@@ -105,6 +116,7 @@ with tab_users:
                             roles=user.roles,
                             active=user.active,
                             password_hash=hash_password(new_pw.strip()),
+                            sso_sub=user.sso_sub,
                         ))
                         st.success("✅ Password updated.")
                     else:

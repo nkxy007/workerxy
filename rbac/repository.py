@@ -17,6 +17,7 @@ logger = logging.getLogger("rbac.repository")
 class RBACRepository(Protocol):
     """Abstract storage contract for RBAC user and role management."""
     def get_user(self, username: str) -> Optional[UserConfigModel]: ...
+    def get_user_by_sso_sub(self, sso_sub: str) -> Optional[UserConfigModel]: ...
     def get_role(self, role_name: str) -> Optional[RoleConfigModel]: ...
     def save_role(self, role: RoleConfigModel) -> None: ...
     def save_user(self, user: UserConfigModel) -> None: ...
@@ -185,6 +186,12 @@ class JSONRBACRepository:
     def get_user(self, username: str) -> Optional[UserConfigModel]:
         return self.users.get(username)
 
+    def get_user_by_sso_sub(self, sso_sub: str) -> Optional[UserConfigModel]:
+        for u in self.users.values():
+            if u.sso_sub == sso_sub:
+                return u
+        return None
+
     def get_role(self, role_name: str) -> Optional[RoleConfigModel]:
         return self.roles.get(role_name)
 
@@ -263,7 +270,8 @@ CREATE TABLE IF NOT EXISTS users (
     username      TEXT PRIMARY KEY,
     display_name  TEXT NOT NULL,
     active        INTEGER NOT NULL DEFAULT 1,
-    password_hash TEXT
+    password_hash TEXT,
+    sso_sub       TEXT
 );
 
 CREATE TABLE IF NOT EXISTS user_roles (
@@ -298,6 +306,11 @@ class SQLiteRBACRepository:
         with self._lock:
             with self._connect() as conn:
                 conn.executescript(_SCHEMA_DDL)
+                # Auto-migrate sso_sub column if DB was created in Phase 3
+                cursor = conn.execute("PRAGMA table_info(users)")
+                columns = [row[1] for row in cursor.fetchall()]
+                if "sso_sub" not in columns:
+                    conn.execute("ALTER TABLE users ADD COLUMN sso_sub TEXT")
                 # Seed default_role meta if missing
                 conn.execute(
                     "INSERT OR IGNORE INTO rbac_meta(key, value) VALUES ('default_role', 'viewer')"
@@ -398,25 +411,38 @@ class SQLiteRBACRepository:
                     "SELECT role_name FROM user_roles WHERE username=?",
                     (username,),
                 ).fetchall()]
+                keys = row.keys()
                 return UserConfigModel(
                     username=row["username"],
                     display_name=row["display_name"],
                     active=bool(row["active"]),
                     password_hash=row["password_hash"],
+                    sso_sub=row["sso_sub"] if "sso_sub" in keys else None,
                     roles=roles,
                 )
+
+    def get_user_by_sso_sub(self, sso_sub: str) -> Optional[UserConfigModel]:
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT username FROM users WHERE sso_sub=?", (sso_sub,)
+                ).fetchone()
+                if not row:
+                    return None
+        return self.get_user(row["username"])
 
     def save_user(self, user: UserConfigModel) -> None:
         with self._lock:
             with self._connect() as conn:
                 conn.execute(
-                    "INSERT OR REPLACE INTO users(username, display_name, active, password_hash)"
-                    " VALUES (?,?,?,?)",
+                    "INSERT OR REPLACE INTO users(username, display_name, active, password_hash, sso_sub)"
+                    " VALUES (?,?,?,?,?)",
                     (
                         user.username,
                         user.display_name,
                         1 if user.active else 0,
                         user.password_hash,
+                        user.sso_sub,
                     ),
                 )
                 conn.execute(

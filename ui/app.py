@@ -292,22 +292,97 @@ is_multi_user = (
 if is_multi_user:
     st.session_state["multi_user_mode"] = True
     if "authz" not in st.session_state:
-        st.markdown("### 🔐 WorkerXY Multi-User Login")
-        username_input = st.text_input("Username", key="ui_login_username")
-        password_input = st.text_input("Password", type="password", key="ui_login_password")
-        if st.button("Log In"):
-            if username_input.strip():
-                from rbac import resolve_permissions, log_audit_resolution, verify_password
-                if not verify_password(username_input.strip(), password_input):
-                    st.error("❌ Invalid username or password.")
-                else:
-                    resolved_authz = resolve_permissions(username_input.strip())
-                    log_audit_resolution(resolved_authz)
-                    st.session_state["username"] = username_input.strip()
-                    st.session_state["authz"] = resolved_authz
+        from rbac import (
+            resolve_permissions,
+            log_audit_resolution,
+            verify_password,
+            load_sso_config,
+            is_keycloak_reachable,
+            build_auth_url,
+        )
+        from rbac.sso import exchange_code, validate_id_token, resolve_sso_user
+        from rbac import get_repository
+        import secrets as _secrets
+
+        sso_config = load_sso_config()
+
+        # ── Step 1: Handle OAuth callback inline ──────────────────────────────
+        # Keycloak redirects the browser back to the Streamlit URL with
+        # ?code=...&state=... appended. We catch that here, do the token
+        # exchange server-side (internal URL → Keycloak), then clear the params.
+        if sso_config:
+            _code_param  = st.query_params.get("code")
+            _state_param = st.query_params.get("state")
+
+            if _code_param and _state_param:
+                # CSRF: verify state matches what we stored before the redirect
+                _expected_state = st.session_state.get("sso_state")
+                if _expected_state and _expected_state != _state_param:
+                    st.error("❌ SSO state mismatch — possible CSRF. Please try again.")
+                    st.query_params.clear()
+                    st.stop()
+                try:
+                    _token_resp = exchange_code(sso_config, _code_param)
+                    _id_token   = _token_resp.get("id_token")
+                    if not _id_token:
+                        raise ValueError("No id_token received from Keycloak.")
+                    _claims   = validate_id_token(_id_token, sso_config)
+                    _repo     = get_repository()
+                    _sso_user = resolve_sso_user(_claims, sso_config, _repo)
+                    _authz    = resolve_permissions(_sso_user.username, repo=_repo)
+                    log_audit_resolution(_authz)
+                    st.session_state["username"] = _sso_user.username
+                    st.session_state["authz"]    = _authz
+                    st.session_state.pop("sso_state", None)
+                    st.query_params.clear()
                     st.rerun()
+                except Exception as _exc:
+                    logger.error(f"SSO callback processing failed: {_exc}", exc_info=True)
+                    st.error(f"❌ SSO Login Failed: {_exc}")
+                    st.query_params.clear()
+
+            # Surface any error redirected back from Keycloak itself
+            _kc_error = st.query_params.get("error")
+            if _kc_error:
+                _kc_error_desc = st.query_params.get("error_description", "")
+                st.error(f"❌ Keycloak Error: {_kc_error} — {_kc_error_desc}")
+                st.query_params.clear()
+
+        # ── Step 2: Render login form ─────────────────────────────────────────
+        st.markdown("### 🔐 WorkerXY Multi-User Login")
+
+        sso_available = bool(sso_config) and is_keycloak_reachable(sso_config)
+
+        col_local, col_sso = st.columns(2)
+
+        with col_local:
+            st.markdown("#### 🔑 Local Account")
+            username_input = st.text_input("Username", key="ui_login_username")
+            password_input = st.text_input("Password", type="password", key="ui_login_password")
+            if st.button("Log In (Local)", type="primary"):
+                if username_input.strip():
+                    if not verify_password(username_input.strip(), password_input):
+                        st.error("❌ Invalid username or password.")
+                    else:
+                        resolved_authz = resolve_permissions(username_input.strip())
+                        log_audit_resolution(resolved_authz)
+                        st.session_state["username"] = username_input.strip()
+                        st.session_state["authz"]    = resolved_authz
+                        st.rerun()
+                else:
+                    st.warning("Please enter a valid username.")
+
+        with col_sso:
+            st.markdown("#### 🌐 Single Sign-On (SSO)")
+            if sso_available:
+                _state_val = _secrets.token_urlsafe(16)
+                st.session_state["sso_state"] = _state_val
+                _auth_url = build_auth_url(sso_config, _state_val)
+                st.link_button("🌐 Login with Keycloak", url=_auth_url, use_container_width=True)
+                st.caption("Redirects to Keycloak. You will be returned here after login.")
             else:
-                st.warning("Please enter a valid username.")
+                st.info("⚠️ SSO unavailable — Keycloak not reachable or disabled.")
+
         st.stop()
     else:
         authz = st.session_state["authz"]
@@ -769,6 +844,16 @@ with st.sidebar:
         roles_str = ", ".join(active_authz.roles) if active_authz.roles else "viewer"
         badge_icon = "🔑 Admin" if active_authz.is_admin else f"👤 {active_authz.username} (`{roles_str}`)"
         st.info(f"Logged in as: **{badge_icon}**")
+        if st.session_state.get("multi_user_mode", False):
+            if st.button("🚪 Log Out", key="sidebar_logout_btn", use_container_width=True):
+                # Clear all user-bound session state
+                st.session_state.pop("authz", None)
+                st.session_state.pop("username", None)
+                st.session_state.pop("sso_state", None)
+                st.session_state.pop("agent_initialized", None)
+                st.session_state.pop("session_id", None)
+                st.query_params.clear()
+                st.rerun()
 
     st.markdown("---")
 

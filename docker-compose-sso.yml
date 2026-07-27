@@ -1,0 +1,33 @@
+# WorkerXY SSO Deployment — Docker Compose
+#
+# Starts Keycloak for SSO authentication.
+# Streamlit is assumed to already be running on the HOST at port 8501.
+#
+# Usage (local / LAN):
+#   docker compose -f docker-compose-sso.yml up -d
+#
+# Usage (remote / NAT — set your server's reachable IP or hostname):
+#   export WORKERXY_HOST=192.168.1.100
+#   docker compose -f docker-compose-sso.yml up -d
+#
+# Then export these before starting Streamlit:
+#   export WORKERXY_PUBLIC_URL=http://${WORKERXY_HOST}:8501
+#   export KC_PUBLIC_URL=http://${WORKERXY_HOST}:8090
+#   export KC_INTERNAL_URL=http://localhost:8090
+#
+# Port requirements for remote access:
+#   8501 — Streamlit UI  (must be reachable from user browsers)
+#   8090 — Keycloak      (must be reachable from user browsers)
+
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:latest
+    command: start-dev
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+      # Allow Keycloak to respond to any hostname (required for remote/NAT access)
+      KC_HOSTNAME_STRICT: "false"
+    ports:
+      - "8090:8080"
+    restart: unless-stopped

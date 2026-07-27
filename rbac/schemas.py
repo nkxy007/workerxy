@@ -23,6 +23,7 @@ class UserConfigModel(BaseModel):
     roles: List[str] = Field(default_factory=list)
     active: bool = True
     password_hash: Optional[str] = None  # bcrypt hash; None = no-password (bootstrap)
+    sso_sub: Optional[str] = None       # Keycloak / OIDC Subject Identifier (UUID)
 
 
 class RolesFileModel(BaseModel):
