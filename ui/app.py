@@ -529,11 +529,13 @@ def save_before_new_task():
 def add_skill_dialog(existing_name=None, existing_content=""):
     st.write("Create or edit a skill adhering to the AgentSkills.io specification.")
     
+    active_authz = st.session_state.get("authz")
+    from rbac.ownership import can_create_resources, can_edit_skill, get_skill_owner
+
     # Parse existing content
     frontmatter = {}
     markdown_body = ""
     if existing_content:
-        # Check if it has yaml frontmatter
         if existing_content.startswith("---\n"):
             parts = existing_content.split("---\n", 2)
             if len(parts) >= 3:
@@ -547,7 +549,18 @@ def add_skill_dialog(existing_name=None, existing_content=""):
                 markdown_body = existing_content
         else:
             markdown_body = existing_content
-            
+
+    # Check permission upfront
+    target_skill_dir = (SKILLS_DIR / existing_name) if existing_name else None
+    if existing_name and target_skill_dir:
+        if not can_edit_skill(target_skill_dir, frontmatter.get("metadata", {}), active_authz, system_skills_dir=DEFAULT_SKILLS_DIR):
+            st.error("⛔ Access Denied: You do not have permission to edit this skill.")
+            st.stop()
+    elif not existing_name:
+        if not can_create_resources(active_authz):
+            st.error("⛔ Access Denied: Your role does not have permission to create skills.")
+            st.stop()
+
     # Default values from frontmatter
     desc_val = frontmatter.get("description", "")
     license_val = frontmatter.get("license", "")
@@ -576,6 +589,11 @@ def add_skill_dialog(existing_name=None, existing_content=""):
         if not skill_name or not description or not skill_content:
             st.error("Name, Description, and Markdown Body are mandatory fields.")
         else:
+            # Determine owner (defaulting missing owner to 'admin')
+            current_user = active_authz.username if active_authz else "admin"
+            existing_owner = meta.get("owner")
+            skill_owner = existing_owner if existing_owner else (current_user if not existing_name else "admin")
+
             # Reconstruct frontmatter
             new_frontmatter = {
                 "name": skill_name,
@@ -586,13 +604,13 @@ def add_skill_dialog(existing_name=None, existing_content=""):
             if compatibility:
                 new_frontmatter["compatibility"] = compatibility
             
-            # always keep old metadata if exists, then update
             new_meta = meta.copy()
             if author:
                 new_meta["author"] = author
             if version:
                 new_meta["version"] = version
                 
+            new_meta["owner"] = skill_owner
             new_meta["last-updated"] = datetime.now().strftime("%Y-%m-%d")
             
             new_frontmatter["metadata"] = new_meta
@@ -613,10 +631,20 @@ def add_skill_dialog(existing_name=None, existing_content=""):
             st.rerun()
 
 @st.dialog("Subagent Editor")
-def add_subagent_dialog(existing_data=None):
+def add_subagent_dialog(existing_data=None, is_builtin=False):
     st.write("Create or edit a subagent")
     
-    if existing_data is None:
+    active_authz = st.session_state.get("authz")
+    from rbac.ownership import can_create_resources, can_edit_subagent, get_subagent_owner
+
+    if existing_data:
+        if not can_edit_subagent(existing_data, is_builtin, active_authz):
+            st.error("⛔ Access Denied: You do not have permission to edit this subagent.")
+            st.stop()
+    else:
+        if not can_create_resources(active_authz):
+            st.error("⛔ Access Denied: Your role does not have permission to create subagents.")
+            st.stop()
         existing_data = {}
         
     agent_name = st.text_input("Name", value=existing_data.get("name", ""), disabled=bool(existing_data.get("name")), help="e.g. finitech_agent")
@@ -642,8 +670,13 @@ def add_subagent_dialog(existing_data=None):
     
     if st.button("Save Subagent", width="stretch"):
         if agent_name:
+            current_user = active_authz.username if active_authz else "admin"
+            existing_owner = existing_data.get("owner")
+            sa_owner = existing_owner if existing_owner else (current_user if not existing_data.get("name") else "admin")
+
             subagent_data = {
                 "name": agent_name,
+                "owner": sa_owner,
                 "description": description,
                 "system_prompt": system_prompt,
                 "tool_filter": {
@@ -2165,13 +2198,18 @@ with tab6:
 with tab7:
     # Skills view
     st.markdown("### Agent Skills")
+    active_authz = st.session_state.get("authz")
+    from rbac.ownership import can_create_resources, can_edit_skill, get_skill_owner
     
     col1, col2 = st.columns([4, 1])
     with col1:
         st.caption("Manage skills conforming to the AgentSkills.io specification")
     with col2:
-        if st.button("➕ Add New Skill", width="stretch"):
-            add_skill_dialog()
+        if can_create_resources(active_authz):
+            if st.button("➕ Add New Skill", width="stretch"):
+                add_skill_dialog()
+        else:
+            st.button("➕ Add New Skill", width="stretch", disabled=True, help="Disabled for your role")
             
     st.markdown("---")
     
@@ -2199,11 +2237,26 @@ with tab7:
             skill_file = skill_dir / 'SKILL.md'
             if skill_file.exists():
                 is_enabled = get_skill_state(skill_dir.name)
-                
+                is_system_skill = (DEFAULT_SKILLS_DIR.exists() and (DEFAULT_SKILLS_DIR / skill_dir.name / 'SKILL.md').exists())
+
+                skill_meta = {}
+                try:
+                    raw_text = skill_file.read_text()
+                    if raw_text.startswith("---\n"):
+                        parts = raw_text.split("---\n", 2)
+                        if len(parts) >= 3:
+                            parsed_fm = yaml.safe_load(parts[1]) or {}
+                            skill_meta = parsed_fm.get("metadata", {})
+                except Exception:
+                    pass
+
+                owner_name = "System" if is_system_skill else get_skill_owner(skill_meta)
+                badge_label = f" [{owner_name}]"
+
                 # Use columns to align the expander and the toggle
                 header_col1, header_col2 = st.columns([4, 1])
                 with header_col1:
-                    expander_label = f"🛠️ {skill_dir.name}" + ("" if is_enabled else " (Disabled)")
+                    expander_label = f"🛠️ {skill_dir.name}{badge_label}" + ("" if is_enabled else " (Disabled)")
                     expander = st.expander(expander_label)
                 with header_col2:
                     new_state = st.toggle("Enable", value=is_enabled, key=f"toggle_skill_{skill_dir.name}")
@@ -2218,8 +2271,9 @@ with tab7:
                     try:
                         content = skill_file.read_text()
                         st.markdown(content)
-                        if st.button("✏️ Edit Skill", key=f"edit_skill_{skill_dir.name}"):
-                            add_skill_dialog(existing_name=skill_dir.name, existing_content=content)
+                        if can_edit_skill(skill_dir, skill_meta, active_authz, system_skills_dir=DEFAULT_SKILLS_DIR):
+                            if st.button("✏️ Edit Skill", key=f"edit_skill_{skill_dir.name}"):
+                                add_skill_dialog(existing_name=skill_dir.name, existing_content=content)
                     except Exception as e:
                         st.error(f"Error reading skill file: {e}")
             else:
@@ -2228,13 +2282,18 @@ with tab7:
 
 with tab8:
     st.markdown("### Subagents")
-    
+    active_authz = st.session_state.get("authz")
+    from rbac.ownership import can_create_resources, can_edit_subagent, get_subagent_owner
+
     col1, col2, col3 = st.columns([3, 1, 1])
     with col1:
         st.caption("Manage built-in and third-party subagents")
     with col2:
-        if st.button("➕ Add New Subagent", width="stretch"):
-            add_subagent_dialog()
+        if can_create_resources(active_authz):
+            if st.button("➕ Add New Subagent", width="stretch"):
+                add_subagent_dialog()
+        else:
+            st.button("➕ Add New Subagent", width="stretch", disabled=True, help="Disabled for your role")
     with col3:
         if st.button("🔄 Reload Main Agent", width="stretch"):
             with st.spinner("Reloading main agent..."):
@@ -2264,7 +2323,6 @@ with tab8:
         if isinstance(sa_dict, dict) and "name" in sa_dict:
             builtin_list.append(sa_dict)
             
-    active_authz = st.session_state.get("authz")
     if active_authz and not active_authz.is_admin:
         builtin_list = [sa for sa in builtin_list if sa["name"] in active_authz.allowed_subagents]
 
@@ -2276,7 +2334,7 @@ with tab8:
             is_enabled = get_subagent_state(sa_name)
             enabled_icon = "🟢" if is_enabled else "🔴"
             
-            with st.expander(f"{enabled_icon} {sa_name} (Built-in)"):
+            with st.expander(f"{enabled_icon} {sa_name} [Built-in]"):
                 st.markdown(f"**Description:** {sa.get('description', 'N/A')}")
                 prompt_preview = sa.get('system_prompt', '')
                 if len(prompt_preview) > 250:
@@ -2313,10 +2371,12 @@ with tab8:
                             agent_data = json.load(f)
                         
                         enabled_status = "🟢" if agent_data.get("enabled") else "🔴"
-                        with st.expander(f"{enabled_status} {agent_data.get('name', subagent_dir.name)}"):
+                        owner_name = get_subagent_owner(agent_data)
+                        with st.expander(f"{enabled_status} {agent_data.get('name', subagent_dir.name)} [Owner: {owner_name}]"):
                             st.json(agent_data)
-                            if st.button("✏️ Edit Subagent", key=f"edit_subagent_{subagent_dir.name}"):
-                                add_subagent_dialog(existing_data=agent_data)
+                            if can_edit_subagent(agent_data, is_builtin=False, authz=active_authz):
+                                if st.button("✏️ Edit Subagent", key=f"edit_subagent_{subagent_dir.name}"):
+                                    add_subagent_dialog(existing_data=agent_data, is_builtin=False)
                     except Exception as e:
                         with st.expander(f"⚠️ {subagent_dir.name} (Error)"):
                             st.error(f"Error reading agent.json: {e}")

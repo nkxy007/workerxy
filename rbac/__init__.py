@@ -25,6 +25,14 @@ from rbac.tokens import (
     get_server_secret_key,
 )
 
+from rbac.ownership import (
+    can_create_resources,
+    can_edit_skill,
+    can_edit_subagent,
+    get_skill_owner,
+    get_subagent_owner,
+)
+
 __all__ = [
     "AuthorizedResourceSet",
     "current_authz",
@@ -49,4 +57,9 @@ __all__ = [
     "generate_voice_token",
     "verify_voice_token",
     "get_server_secret_key",
+    "can_create_resources",
+    "can_edit_skill",
+    "can_edit_subagent",
+    "get_skill_owner",
+    "get_subagent_owner",
 ]
