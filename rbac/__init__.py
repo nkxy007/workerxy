@@ -19,6 +19,12 @@ from rbac.sso import (
     get_redirect_uri,
 )
 
+from rbac.tokens import (
+    generate_voice_token,
+    verify_voice_token,
+    get_server_secret_key,
+)
+
 __all__ = [
     "AuthorizedResourceSet",
     "current_authz",
@@ -40,4 +46,7 @@ __all__ = [
     "validate_id_token",
     "resolve_sso_user",
     "get_redirect_uri",
+    "generate_voice_token",
+    "verify_voice_token",
+    "get_server_secret_key",
 ]

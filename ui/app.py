@@ -1369,23 +1369,40 @@ with st.sidebar:
     # ── Live Voice Interface ──────────────────────────────────────────
     st.subheader("🎤 Live Voice Interface")
     st.caption("Real-time bidirectional voice chat powered by Gemini Live.")
-    try:
-        # st.context.headers["host"] contains the IP/hostname the browser used
-        # to reach Streamlit (e.g. "192.168.1.50:8501") — strip the port.
-        _raw_host = st.context.headers.get("host", "localhost")
-        _server_host = _raw_host.split(":")[0]
-    except Exception:
-        _server_host = "localhost"
-    voice_url = f"http://{_server_host}:8765?session={st.session_state.session_id}"
-    st.markdown(
-        f'<a href="{voice_url}" target="_blank" style="text-decoration:none;">'
-        '<button style="width:100%;padding:10px;border-radius:8px;border:none;'
-        'background:linear-gradient(135deg,#667eea,#764ba2);color:white;'
-        'font-weight:600;font-size:14px;cursor:pointer;">'
-        '🎙️ Open Voice Interface</button></a>',
-        unsafe_allow_html=True,
-    )
-    st.caption(f"Voice server: {_server_host}:8765 · Session: ...{st.session_state.session_id[-8:]}")
+
+    is_viewer_only = bool(active_authz and not active_authz.is_admin and "viewer" in active_authz.roles and len(active_authz.roles) == 1)
+
+    if is_viewer_only:
+        st.markdown(
+            '<button disabled style="width:100%;padding:10px;border-radius:8px;border:none;'
+            'background:#4a5568;color:#a0aec0;font-weight:600;font-size:14px;cursor:not-allowed;">'
+            '🎙️ Open Voice Interface (Disabled for Viewer Role)</button>',
+            unsafe_allow_html=True,
+        )
+        st.caption("⚠️ Voice interface is disabled for users with the Viewer role.")
+    else:
+        try:
+            _raw_host = st.context.headers.get("host", "localhost")
+            _server_host = _raw_host.split(":")[0]
+        except Exception:
+            _server_host = "localhost"
+
+        from rbac import generate_voice_token
+        _voice_token = generate_voice_token(
+            username=active_authz.username if active_authz else "local_admin",
+            session_id=st.session_state.session_id,
+            roles=active_authz.roles if active_authz else ["admin"],
+        )
+        voice_url = f"http://{_server_host}:8765?session={st.session_state.session_id}&token={_voice_token}"
+        st.markdown(
+            f'<a href="{voice_url}" target="_blank" style="text-decoration:none;">'
+            '<button style="width:100%;padding:10px;border-radius:8px;border:none;'
+            'background:linear-gradient(135deg,#667eea,#764ba2);color:white;'
+            'font-weight:600;font-size:14px;cursor:pointer;">'
+            '🎙️ Open Voice Interface</button></a>',
+            unsafe_allow_html=True,
+        )
+        st.caption(f"Voice server: {_server_host}:8765 · Session: ...{st.session_state.session_id[-8:]}")
 
     st.markdown("---")
 

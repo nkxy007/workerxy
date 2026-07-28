@@ -654,7 +654,44 @@ class OpenAILiveRelay:
 # aiohttp app factory & Handlers
 # ---------------------------------------------------------------------------
 
+def _authenticate_request(request: web.Request) -> tuple[bool, Optional[dict], str]:
+    """
+    Authenticate HTTP / WebSocket request using voice tokens.
+    Returns (is_authenticated, payload, error_message).
+    """
+    token = request.query.get("token")
+    if not token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            token = auth_header[7:].strip()
+
+    if not token:
+        return False, None, "Authentication required: missing token parameter."
+
+    from rbac import verify_voice_token
+    payload = verify_voice_token(token)
+    if not payload:
+        return False, None, "Authentication failed: invalid or expired token."
+
+    roles = payload.get("roles", [])
+    # Reject viewer role
+    if "viewer" in roles and len(roles) == 1:
+        return False, payload, "Access denied: Voice interface is disabled for Viewer role."
+
+    return True, payload, "OK"
+
+
 async def _serve_voice_html(request: web.Request) -> web.Response:
+    is_authed, payload, err_msg = _authenticate_request(request)
+    if not is_authed:
+        status_code = 403 if "Access denied" in err_msg else 401
+        return web.Response(
+            status=status_code,
+            body=f"<html><body style='font-family:sans-serif;background:#1a202c;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;'><div style='text-align:center;padding:2rem;background:#2d3748;border-radius:8px;'><h2>⛔ {err_msg}</h2><p>Please authenticate via WorkerXY UI first.</p></div></body></html>",
+            content_type="text/html",
+            charset="utf-8",
+        )
+
     html_path = _UI_DIR / "voice.html"
     if not html_path.exists():
         return web.Response(status=404, text="voice.html not found")
@@ -664,8 +701,14 @@ async def _serve_voice_html(request: web.Request) -> web.Response:
         charset="utf-8",
     )
 
+
 async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
     """Handle WebSocket connections from the voice chat UI."""
+    is_authed, payload, err_msg = _authenticate_request(request)
+    if not is_authed:
+        status_code = 403 if "Access denied" in err_msg else 401
+        return web.Response(status=status_code, text=f"WebSocket authentication error: {err_msg}")
+
     session_id = request.match_info["session_id"]
     agent_service = request.app["agent_service"]
     provider = request.query.get("provider", "gemini")
@@ -677,7 +720,7 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
 
     ws = web.WebSocketResponse(heartbeat=30)
     await ws.prepare(request)
-    logger.info(f"WS connected: session={session_id}, provider={provider}")
+    logger.info(f"WS connected: user={payload.get('username')}, session={session_id}, provider={provider}")
 
     # Check for existing persistent relay
     relay = _ACTIVE_RELAYS.get(session_id)
@@ -721,8 +764,14 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
 
     return ws
 
+
 async def _sync_handler(request: web.Request) -> web.Response:
     try:
+        is_authed, payload, err_msg = _authenticate_request(request)
+        if not is_authed:
+            status_code = 403 if "Access denied" in err_msg else 401
+            return web.json_response({"ok": False, "error": err_msg}, status=status_code)
+
         body = await request.json()
         session_id = body.get("session_id", "")
         text = body.get("text", "")
@@ -739,11 +788,18 @@ async def _sync_handler(request: web.Request) -> web.Response:
         logger.error(f"sync_to_session error: {e}", exc_info=True)
         return web.json_response({"ok": False, "error": str(e)}, status=500)
 
+
 async def _health_handler(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok", "ts": time.time()})
 
+
 async def _list_sessions_handler(request: web.Request) -> web.Response:
     try:
+        is_authed, payload, err_msg = _authenticate_request(request)
+        if not is_authed:
+            status_code = 403 if "Access denied" in err_msg else 401
+            return web.json_response({"error": err_msg}, status=status_code)
+
         agent_service = request.app["agent_service"]
         limit = int(request.query.get("limit", 20))
         if agent_service.session_manager.persistence_handler:
@@ -755,8 +811,14 @@ async def _list_sessions_handler(request: web.Request) -> web.Response:
         logger.error(f"list_sessions error: {e}", exc_info=True)
         return web.json_response({"error": str(e)}, status=500)
 
+
 async def _delete_session_handler(request: web.Request) -> web.Response:
     try:
+        is_authed, payload, err_msg = _authenticate_request(request)
+        if not is_authed:
+            status_code = 403 if "Access denied" in err_msg else 401
+            return web.json_response({"error": err_msg}, status=status_code)
+
         session_id = request.match_info["session_id"]
         agent_service = request.app["agent_service"]
         
