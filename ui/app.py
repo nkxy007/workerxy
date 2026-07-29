@@ -400,30 +400,7 @@ logger.info("Getting agent service...")
 agent_service = get_agent_service()
 logger.info(f"Agent service retrieved: {agent_service is not None}")
 
-# Initialize agent on first run
-if 'agent_initialized' not in st.session_state:
-    logger.info("First run - initializing agent")
-    with st.spinner(f"Initializing AI Agent for {authz.username}..."):
-        try:
-            logger.info("Calling agent_service.initialize()...")
-            run_async(agent_service.initialize(authz=authz))
-            st.session_state.agent_initialized = True
-            logger.info("Agent initialized successfully!")
-        except Exception as e:
-            logger.error(f"Failed to initialize agent: {str(e)}", exc_info=True)
-            st.error(f"Failed to initialize agent: {str(e)}")
-            st.stop()
-else:
-    logger.info("Agent already initialized")
-
-# Start voice WebSocket server (daemon — only runs once per process)
-start_voice_server(agent_service)
-
-# Start Automata background scheduler (daemon — only runs once per process)
-start_automata_manager(agent_service)
-
-
-# Initialize session state
+# Initialize session state variables
 if 'session_id' not in st.session_state:
     st.session_state.session_id = str(uuid.uuid4())
 if 'selected_model' not in st.session_state:
@@ -448,6 +425,33 @@ if 'uploaded_docs' not in st.session_state:
     st.session_state.uploaded_docs = []
 if 'uploaded_diagrams' not in st.session_state:
     st.session_state.uploaded_diagrams = []
+
+# Initialize agent on first run for this session
+if 'agent_initialized' not in st.session_state:
+    logger.info(f"First run - initializing agent for session {st.session_state.session_id}")
+    with st.spinner(f"Initializing AI Agent for {authz.username}..."):
+        try:
+            logger.info("Calling agent_service.get_agent_for_session()...")
+            run_async(agent_service.get_agent_for_session(
+                session_id=st.session_state.session_id,
+                authz=authz,
+                main_model=st.session_state.selected_model,
+                subagent_model=st.session_state.selected_subagent_model,
+            ))
+            st.session_state.agent_initialized = True
+            logger.info("Agent initialized successfully for session!")
+        except Exception as e:
+            logger.error(f"Failed to initialize agent: {str(e)}", exc_info=True)
+            st.error(f"Failed to initialize agent: {str(e)}")
+            st.stop()
+else:
+    logger.info("Agent already initialized")
+
+# Start voice WebSocket server (daemon — only runs once per process)
+start_voice_server(agent_service)
+
+# Start Automata background scheduler (daemon — only runs once per process)
+start_automata_manager(agent_service)
 if 'show_new_task_dialog' not in st.session_state:
     st.session_state.show_new_task_dialog = False
 if 'voice_helper' not in st.session_state:
@@ -1039,11 +1043,14 @@ with st.sidebar:
     if models_changed:
         with st.spinner("Re-initializing agent with new models..."):
             try:
-                run_async(agent_service.initialize(
+                run_async(agent_service.get_agent_for_session(
+                    session_id=st.session_state.session_id,
+                    authz=st.session_state.get("authz"),
                     main_model=st.session_state.selected_model,
                     subagent_model=st.session_state.selected_subagent_model,
                     llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
-                    llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None
+                    llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None,
+                    force_reload=True,
                 ))
                 st.success("Agent models updated!")
             except Exception as e:
@@ -1067,12 +1074,15 @@ with st.sidebar:
         if prompt_mode == "Default":
             with st.spinner("Re-initializing agent with Default System Prompt..."):
                 try:
-                    run_async(agent_service.initialize(
+                    run_async(agent_service.get_agent_for_session(
+                        session_id=st.session_state.session_id,
+                        authz=st.session_state.get("authz"),
                         custom_system_prompt=None,
                         main_model=st.session_state.selected_model,
                         subagent_model=st.session_state.selected_subagent_model,
                         llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
-                        llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None
+                        llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None,
+                        force_reload=True,
                     ))
                     st.success("Reverted to Default System Prompt!")
                 except Exception as e:
@@ -1111,12 +1121,15 @@ with st.sidebar:
             if st.button("🔄 Apply", use_container_width=True, type="primary"):
                 with st.spinner("Re-initializing agent with Custom System Prompt..."):
                     try:
-                        run_async(agent_service.initialize(
+                        run_async(agent_service.get_agent_for_session(
+                            session_id=st.session_state.session_id,
+                            authz=st.session_state.get("authz"),
                             custom_system_prompt=edited_prompt,
                             main_model=st.session_state.selected_model,
                             subagent_model=st.session_state.selected_subagent_model,
                             llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
-                            llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None
+                            llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None,
+                            force_reload=True,
                         ))
                         st.success("Applied Custom System Prompt!")
                     except Exception as e:
@@ -1180,11 +1193,14 @@ with st.sidebar:
             
         with st.spinner("Re-initializing agent with updated middleware..."):
             try:
-                run_async(agent_service.initialize(
+                run_async(agent_service.get_agent_for_session(
+                    session_id=st.session_state.session_id,
+                    authz=st.session_state.get("authz"),
                     main_model=st.session_state.selected_model,
                     subagent_model=st.session_state.selected_subagent_model,
                     llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
-                    llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None
+                    llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None,
+                    force_reload=True,
                 ))
                 st.success("Middleware updated!")
             except Exception as e:
@@ -1736,9 +1752,11 @@ with tab1:
                     try:
                         logger.info("About to call agent_service.stream_response()")
                         async for chunk in agent_service.stream_response(
-                            user_input,
-                            st.session_state.session_id,
-                            st.session_state.selected_model
+                            message=user_input,
+                            session_id=st.session_state.session_id,
+                            main_model=st.session_state.selected_model,
+                            subagent_model=st.session_state.selected_subagent_model,
+                            authz=st.session_state.get("authz"),
                         ):
                             chunk_count += 1
                             logger.info(f"UI received chunk #{chunk_count}, type: {chunk.get('type')}")
@@ -2262,9 +2280,15 @@ with tab7:
                     new_state = st.toggle("Enable", value=is_enabled, key=f"toggle_skill_{skill_dir.name}")
                     if new_state != is_enabled:
                         set_skill_state(skill_dir.name, new_state)
-                        # Reload the agent to apply the new skills
+                        # Reload the agent for this session to apply the new skills
                         if st.session_state.get('agent_service'):
-                            asyncio.run(st.session_state.agent_service.initialize())
+                            run_async(agent_service.get_agent_for_session(
+                                session_id=st.session_state.session_id,
+                                authz=active_authz,
+                                main_model=st.session_state.selected_model,
+                                subagent_model=st.session_state.selected_subagent_model,
+                                force_reload=True,
+                            ))
                         st.rerun()
 
                 with expander:
@@ -2298,11 +2322,14 @@ with tab8:
         if st.button("🔄 Reload Main Agent", width="stretch"):
             with st.spinner("Reloading main agent..."):
                 try:
-                    run_async(agent_service.initialize(
+                    run_async(agent_service.get_agent_for_session(
+                        session_id=st.session_state.session_id,
+                        authz=active_authz,
                         main_model=st.session_state.selected_model,
                         subagent_model=st.session_state.selected_subagent_model,
                         llm_proxy_base_url=st.session_state.get('proxy_base_url') or None,
-                        llm_proxy_ssl_verify=False if st.session_state.get('proxy_no_verify') else None
+                        llm_proxy_ssl_verify=False if st.session_state.get('proxy_no_verify') else None,
+                        force_reload=True,
                     ))
                     st.success("Main agent reloaded successfully!")
                 except Exception as e:

@@ -703,35 +703,49 @@ async def create_network_agent(
         lan_subagent as LAN_subagent,
         cloud_computing_subagent,
     )
+    import copy
     from utils.subagent_control import get_subagent_state
 
-    # Inject tools and skills into subagents
-    knowledge_acquisition_subagent["tools"] = [search_internet, user_clarification_and_action_tool]
-    LAN_subagent["tools"] = lan_tools + [search_internet, user_clarification_and_action_tool]
-    LAN_subagent["skills"] = get_network_skills(authz=authz)
-    cloud_computing_subagent["tools"] = cloud_tools + [search_internet, user_clarification_and_action_tool]
+    # Deep copy subagent definitions to ensure 100% session/multi-user isolation
+    # and prevent mutating shared Python module memory.
+    _knowledge_acquisition_subagent = copy.deepcopy(knowledge_acquisition_subagent)
+    _LAN_subagent = copy.deepcopy(LAN_subagent)
+    _cloud_computing_subagent = copy.deepcopy(cloud_computing_subagent)
+    _nms_browser_agent = copy.deepcopy(nms_browser_agent)
+    _net_lab_agent = copy.deepcopy(net_lab_agent)
+    _service_desk_agent = copy.deepcopy(service_desk_agent)
+    _ticket_scout_agent = copy.deepcopy(ticket_scout_agent)
+    _automata_agent = copy.deepcopy(automata_agent)
+    _fgs_agent = copy.deepcopy(fgs_agent)
+    _episodic_memory_agent = copy.deepcopy(episodic_memory_agent)
 
-    net_lab_agent["tools"] = lab_tools + [search_internet, user_clarification_and_action_tool]
-    service_desk_agent["tools"] = servicenow_tools + [user_clarification_and_action_tool]
-    ticket_scout_agent["tools"] = jira_tools + [user_clarification_and_action_tool]
-    automata_agent["tools"] = automata_tool_list
+    # Inject tools and skills into subagent copies
+    _knowledge_acquisition_subagent["tools"] = [search_internet, user_clarification_and_action_tool]
+    _LAN_subagent["tools"] = lan_tools + [search_internet, user_clarification_and_action_tool]
+    _LAN_subagent["skills"] = get_network_skills(authz=authz)
+    _cloud_computing_subagent["tools"] = cloud_tools + [search_internet, user_clarification_and_action_tool]
+
+    _net_lab_agent["tools"] = lab_tools + [search_internet, user_clarification_and_action_tool]
+    _service_desk_agent["tools"] = servicenow_tools + [user_clarification_and_action_tool]
+    _ticket_scout_agent["tools"] = jira_tools + [user_clarification_and_action_tool]
+    _automata_agent["tools"] = automata_tool_list
 
     # Episodic memory tools — all 7 go exclusively to episodic_memory_agent
     memory_tools = filter_tools_by_category(tools, 'memory')
-    episodic_memory_agent["tools"] = memory_tools
+    _episodic_memory_agent["tools"] = memory_tools
     logger.info(f"episodic_memory_agent built with {len(memory_tools)} memory tools")
 
     builtin_dict_subagents = [
-        LAN_subagent,
-        knowledge_acquisition_subagent,
-        cloud_computing_subagent,
-        nms_browser_agent,
-        net_lab_agent,
-        service_desk_agent,
-        ticket_scout_agent,
-        automata_agent,
-        fgs_agent,
-        episodic_memory_agent,
+        _LAN_subagent,
+        _knowledge_acquisition_subagent,
+        _cloud_computing_subagent,
+        _nms_browser_agent,
+        _net_lab_agent,
+        _service_desk_agent,
+        _ticket_scout_agent,
+        _automata_agent,
+        _fgs_agent,
+        _episodic_memory_agent,
     ]
 
     subagents = []

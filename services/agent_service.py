@@ -64,6 +64,8 @@ class AgentService:
         if not self._initialized:
             logger.info("Initializing AgentService singleton")
             self.agent = None
+            self._agent_instances: Dict[str, Any] = {}
+            self._agent_configs: Dict[str, dict] = {}
             self.file_handler = FileHandler()
             self.session_persistence = SessionPersistence()
             self.session_manager = SessionManager(
@@ -125,12 +127,6 @@ class AgentService:
 
         if mcp_server_urls:
             self.mcp_server_urls = mcp_server_urls
-        if main_model:
-            self.default_main_model = main_model
-        if subagent_model:
-            self.default_subagent_model = subagent_model
-        if design_model:
-            self.default_design_model = design_model
         if custom_system_prompt is not None:
             self.custom_system_prompt = custom_system_prompt
         # Store router settings
@@ -210,6 +206,74 @@ class AgentService:
         set_user_clarification_callback(self._clarification_callback)
         logger.info("Agent initialization complete")
 
+    async def get_agent_for_session(
+        self,
+        session_id: str,
+        authz: Optional[Any] = None,
+        main_model: Optional[str] = None,
+        subagent_model: Optional[str] = None,
+        design_model: Optional[str] = None,
+        llm_proxy_base_url: Optional[str] = None,
+        llm_proxy_ssl_verify: Optional[bool] = None,
+        custom_system_prompt: Optional[str] = None,
+        force_reload: bool = False,
+    ) -> Any:
+        """
+        Retrieve or lazily create a session-isolated agent instance.
+        Guarantees model selection and RBAC authorization isolation per user session.
+        """
+        target_main_model = main_model or self.default_main_model
+        target_subagent_model = subagent_model or self.default_subagent_model
+        target_design_model = design_model or self.default_design_model
+
+        user_key = authz.username if authz and hasattr(authz, "username") else "anonymous"
+        roles_key = tuple(sorted(authz.roles)) if (authz and hasattr(authz, "roles") and authz.roles) else ()
+
+        config_key = {
+            "main_model": target_main_model,
+            "subagent_model": target_subagent_model,
+            "design_model": target_design_model,
+            "user": user_key,
+            "roles": roles_key,
+            "custom_prompt": custom_system_prompt or self.custom_system_prompt,
+        }
+
+        if (
+            not force_reload
+            and session_id in self._agent_instances
+            and self._agent_configs.get(session_id) == config_key
+        ):
+            return self._agent_instances[session_id]
+
+        logger.info(
+            f"Building session-isolated agent instance: session='{session_id}', user='{user_key}', "
+            f"main_model='{target_main_model}', subagent_model='{target_subagent_model}'"
+        )
+
+        agent_instance = await create_network_agent(
+            mcp_server_urls=self.mcp_server_urls,
+            main_model_name=target_main_model,
+            subagent_model_name=target_subagent_model,
+            design_model_name=target_design_model,
+            custom_system_prompt=custom_system_prompt or self.custom_system_prompt,
+            extra_tools=self.a2a_tools,
+            llm_proxy_base_url=llm_proxy_base_url,
+            llm_proxy_ssl_verify=llm_proxy_ssl_verify,
+            router_enabled=self.router_enabled,
+            routing_bias=self.routing_bias,
+            intelligent_analyzer=self.intelligent_analyzer,
+            analyzer_model=self.analyzer_model,
+            intelligent_evaluator=self.intelligent_evaluator,
+            evaluator_model=self.evaluator_model,
+            history_feedback=self.history_feedback,
+            authz=authz,
+        )
+
+        self._agent_instances[session_id] = agent_instance
+        self._agent_configs[session_id] = config_key
+        self.agent = agent_instance
+        return agent_instance
+
     def _clarification_callback(self, question: str, intention: str = "") -> str:
         """
         Callback for handling clarification requests from agent.
@@ -222,11 +286,7 @@ class AgentService:
         Returns:
             User's response
         """
-        # This will be replaced by UI integration
-        # For now, queue the question and wait for response
-        # In UI mode, this will be handled asynchronously
         print(f"[AgentService] Clarification requested: {question}")
-        # Return placeholder - will be replaced by actual UI mechanism
         return "Please provide clarification through the UI."
 
     async def stream_response(
@@ -234,14 +294,20 @@ class AgentService:
         message: str,
         session_id: str,
         main_model: Optional[str] = None,
+        subagent_model: Optional[str] = None,
+        design_model: Optional[str] = None,
+        authz: Optional[Any] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """
-        Stream agent response for a user message.
+        Stream agent response for a user message with session-isolated model and RBAC.
 
         Args:
             message: User message
             session_id: Session identifier
             main_model: Optional model override for this request
+            subagent_model: Optional subagent model override
+            design_model: Optional design model override
+            authz: AuthorizedResourceSet for the request user
 
         Yields:
             Dict chunks from agent stream with metadata
@@ -251,9 +317,13 @@ class AgentService:
         logger.info(f"Stream response started for session {session_id}")
         logger.debug(f"Message: {message[:100]}...")
 
-        if not self.agent:
-            logger.error("AgentService not initialized!")
-            raise RuntimeError("AgentService not initialized. Call initialize() first.")
+        target_agent = await self.get_agent_for_session(
+            session_id=session_id,
+            authz=authz,
+            main_model=main_model,
+            subagent_model=subagent_model,
+            design_model=design_model,
+        )
 
         # Ensure session exists
         if not self.session_manager.session_exists(session_id):
@@ -280,8 +350,8 @@ class AgentService:
 
         try:
             logger.info("=== ENTERING TRY BLOCK ===")
-            logger.info(f"Agent object: {self.agent}")
-            logger.info(f"Agent type: {type(self.agent)}")
+            logger.info(f"Agent object: {target_agent}")
+            logger.info(f"Agent type: {type(target_agent)}")
             logger.info("About to call agent.astream()...")
 
             # Stream agent response
@@ -299,7 +369,7 @@ class AgentService:
             tool_tracker = MonitorabilityToolTracker()
             _tracking_token = start_router_model_tracking()
 
-            async for chunk in self.agent.astream(agent_input, config={"callbacks": [tool_tracker]}):
+            async for chunk in target_agent.astream(agent_input, config={"callbacks": [tool_tracker]}):
                 logger.info(f"=== INSIDE ASYNC FOR LOOP - Got first chunk! ===")
                 chunk_count += 1
                 logger.debug(f"Received chunk #{chunk_count}: {type(chunk)}")
@@ -392,7 +462,7 @@ class AgentService:
                     
                     # Collect dynamically selected models via ContextVar tracker
                     _used_models = stop_router_model_tracking(_tracking_token)
-                    recorded_model = ", ".join(_used_models) if _used_models else self.default_main_model
+                    recorded_model = ", ".join(_used_models) if _used_models else (main_model or self._agent_configs.get(session_id, {}).get("main_model") or self.default_main_model)
                     logger.info(f"[MONITORABILITY] Recording model(s): {recorded_model}")
                     
                     from monitorability.accuracy_recorder import get_recorder, _extract_confidence
@@ -659,7 +729,7 @@ class AgentService:
 
     def clear_session(self, session_id: str):
         """
-        Clear session data.
+        Clear session data and evict cached agent instance.
 
         Args:
             session_id: Session identifier
@@ -669,6 +739,24 @@ class AgentService:
 
         # Clear uploaded files
         self.file_handler.clear_session_files(session_id)
+
+        # Evict cached agent instance
+        self._agent_instances.pop(session_id, None)
+        self._agent_configs.pop(session_id, None)
+
+    async def delete_saved_session(self, session_id: str) -> bool:
+        """
+        Delete a session from disk and memory.
+
+        Args:
+            session_id: Session identifier
+
+        Returns:
+            True if successful
+        """
+        self._agent_instances.pop(session_id, None)
+        self._agent_configs.pop(session_id, None)
+        return self.session_manager.delete_from_disk(session_id)
 
     def get_available_models(self) -> List[str]:
         """
