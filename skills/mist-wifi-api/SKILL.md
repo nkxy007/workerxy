@@ -97,8 +97,11 @@ The login endpoint `/api/v1/login` is further rate-limited after 3 failures.
 
 ## Common Call Examples
 
-See [references/common-endpoints.md](references/common-endpoints.md) for ready-to-use
-call patterns covering: self/org info, sites, WLANs, APs, clients, and stats.
+call patterns covering: self/org info, sites, WLANs, APs, clients, and stats search the internet documentation
+
+---
+## customer specific parameters
+check in the network-facts-and-procedures skills
 
 ---
 
