@@ -16,7 +16,9 @@ KNOWN_TOOL_CATEGORIES = {
 KNOWN_LOCAL_TOOLS = {
     "cap_tools_search": "search_internet",
     "cap_tools_clarification": "user_clarification_and_action_tool",
-    "cap_tools_gui_navigator": "navigate_the_gui"
+    "cap_tools_gui_navigator": "navigate_the_gui",
+    "cap_voice": "live_voice_interface",
+    "cap_subagent_creator": "create_custom_subagents",
 }
 
 

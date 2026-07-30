@@ -1311,7 +1311,9 @@ with st.sidebar:
         st.session_state.history_feedback = history_feedback
         with st.spinner("Re-initializing agent with updated router settings..."):
             try:
-                run_async(agent_service.initialize(
+                run_async(agent_service.get_agent_for_session(
+                    session_id=st.session_state.session_id,
+                    authz=st.session_state.get("authz"),
                     main_model=st.session_state.selected_model,
                     subagent_model=st.session_state.selected_subagent_model,
                     llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
@@ -1323,6 +1325,7 @@ with st.sidebar:
                     intelligent_evaluator=intelligent_evaluator,
                     evaluator_model=evaluator_model or None,
                     history_feedback=history_feedback,
+                    force_reload=True,
                 ))
                 st.success("Router settings updated!")
             except Exception as e:
@@ -1419,16 +1422,21 @@ with st.sidebar:
     st.subheader("🎤 Live Voice Interface")
     st.caption("Real-time bidirectional voice chat powered by Gemini Live.")
 
-    is_viewer_only = bool(active_authz and not active_authz.is_admin and "viewer" in active_authz.roles and len(active_authz.roles) == 1)
+    has_voice_cap = bool(
+        active_authz is None
+        or active_authz.is_admin
+        or "*" in active_authz.capability_ids
+        or "cap_voice" in active_authz.capability_ids
+    )
 
-    if is_viewer_only:
+    if not has_voice_cap:
         st.markdown(
             '<button disabled style="width:100%;padding:10px;border-radius:8px;border:none;'
             'background:#4a5568;color:#a0aec0;font-weight:600;font-size:14px;cursor:not-allowed;">'
-            '🎙️ Open Voice Interface (Disabled for Viewer Role)</button>',
+            '🎙️ Open Voice Interface (Disabled: Requires cap_voice)</button>',
             unsafe_allow_html=True,
         )
-        st.caption("⚠️ Voice interface is disabled for users with the Viewer role.")
+        st.caption("⚠️ Voice interface is disabled for accounts without the 'cap_voice' capability.")
     else:
         try:
             _raw_host = st.context.headers.get("host", "localhost")
@@ -1626,13 +1634,32 @@ with st.sidebar:
 # Main content area
 st.title("WorkerXY - CoworkerX Workspace")
 
-# Create main tabs
-tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10, tab11 = st.tabs([
-    "💬 Chat", "⏱️ Automata", "📦 Artifacts", "📡 Stream Logs",
-    "⚠️ Errors", "🤖 A2A Agents", "🛠️ Skills", "🤖 Subagents", "🔌 MCP Servers", "📊 Monitorability", "🔬 FGS Evaluator"
-])
+# Create main tabs dynamically based on RBAC role
+active_authz = st.session_state.get("authz")
+is_admin_user = bool(active_authz and (active_authz.is_admin or "admin" in active_authz.roles))
 
-with tab1:
+tab_titles = [
+    "💬 Chat", "⏱️ Automata", "📦 Artifacts", "📡 Stream Logs",
+    "⚠️ Errors", "🤖 A2A Agents", "🛠️ Skills", "🤖 Subagents", "🔌 MCP Servers", "📊 Monitorability"
+]
+if is_admin_user:
+    tab_titles.append("🔬 FGS Evaluator")
+
+main_tabs = st.tabs(tab_titles)
+
+tab_chat = main_tabs[0]
+tab_automata = main_tabs[1]
+tab_artifacts = main_tabs[2]
+tab_logs = main_tabs[3]
+tab_errors = main_tabs[4]
+tab_a2a = main_tabs[5]
+tab_skills = main_tabs[6]
+tab_subagents = main_tabs[7]
+tab_mcp = main_tabs[8]
+tab_monitorability = main_tabs[9]
+tab_fgs = main_tabs[10] if is_admin_user else None
+
+with tab_chat:
     # Chat interface
     st.markdown("### Conversation")
 
@@ -1756,6 +1783,15 @@ with tab1:
                             session_id=st.session_state.session_id,
                             main_model=st.session_state.selected_model,
                             subagent_model=st.session_state.selected_subagent_model,
+                            llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.get('proxy_enabled') else None,
+                            llm_proxy_ssl_verify=False if (st.session_state.get('proxy_enabled') and st.session_state.get('proxy_no_verify')) else None,
+                            router_enabled=st.session_state.get('router_enabled', False),
+                            routing_bias=st.session_state.get('routing_bias') if st.session_state.get('routing_bias') != "balanced" else None,
+                            intelligent_analyzer=st.session_state.get('intelligent_analyzer', False),
+                            analyzer_model=st.session_state.get('analyzer_model') or None,
+                            intelligent_evaluator=st.session_state.get('intelligent_evaluator', False),
+                            evaluator_model=st.session_state.get('evaluator_model') or None,
+                            history_feedback=st.session_state.get('history_feedback', False),
                             authz=st.session_state.get("authz"),
                         ):
                             chunk_count += 1
@@ -1812,7 +1848,7 @@ with tab1:
         logger.info("About to rerun Streamlit")
         st.rerun()
 
-with tab2:
+with tab_automata:
     # Automata — Scheduled Background Tasks
     st.markdown("### ⏱️ Automata — Scheduled Tasks")
     st.caption(
@@ -2059,7 +2095,7 @@ with tab2:
                 else:
                     st.caption("🗒️ No execution logs yet — logs appear after the first run.")
 
-with tab3:
+with tab_artifacts:
     # Artifacts view
     st.markdown("### Generated Artifacts")
 
@@ -2092,7 +2128,7 @@ with tab3:
                             key=f"download_btn_{idx}"
                         )
 
-with tab4:
+with tab_logs:
     # Stream logs
     st.markdown("### Processing Stream Logs")
 
@@ -2114,7 +2150,7 @@ with tab4:
             </div>
             """, unsafe_allow_html=True)
 
-with tab5:
+with tab_errors:
     # Errors view
     st.markdown("### Error Logs")
 
@@ -2133,7 +2169,7 @@ with tab5:
                 with st.expander("Details"):
                     st.code(error_traceback)
 
-with tab6:
+with tab_a2a:
     # A2A Agents view
     st.markdown("### Agent-to-Agent Network")
     
@@ -2213,7 +2249,7 @@ with tab6:
                     else:
                         st.error("❌ Unavailable")
 
-with tab7:
+with tab_skills:
     # Skills view
     st.markdown("### Agent Skills")
     active_authz = st.session_state.get("authz")
@@ -2304,20 +2340,20 @@ with tab7:
                 with st.expander(f"🛠️ {skill_dir.name} (Incomplete)"):
                     st.warning(f"Missing SKILL.md in {skill_dir}")
 
-with tab8:
+with tab_subagents:
     st.markdown("### Subagents")
     active_authz = st.session_state.get("authz")
-    from rbac.ownership import can_create_resources, can_edit_subagent, get_subagent_owner
+    from rbac.ownership import can_create_resources, can_create_subagent, can_edit_subagent, get_subagent_owner
 
     col1, col2, col3 = st.columns([3, 1, 1])
     with col1:
         st.caption("Manage built-in and third-party subagents")
     with col2:
-        if can_create_resources(active_authz):
+        if can_create_subagent(active_authz):
             if st.button("➕ Add New Subagent", width="stretch"):
                 add_subagent_dialog()
         else:
-            st.button("➕ Add New Subagent", width="stretch", disabled=True, help="Disabled for your role")
+            st.button("➕ Add New Subagent", width="stretch", disabled=True, help="Requires 'cap_subagent_creator' capability")
     with col3:
         if st.button("🔄 Reload Main Agent", width="stretch"):
             with st.spinner("Reloading main agent..."):
@@ -2433,7 +2469,7 @@ if uploaded_files['documents'] or uploaded_files['diagrams']:
             for diagram in uploaded_files['diagrams']:
                 st.caption(f"• {diagram.get('filename', 'Unknown')}")
 
-with tab9:
+with tab_mcp:
     st.markdown("### 🔌 MCP Servers")
     st.caption("Manage available MCP tool servers. Changes are saved to your user overrides.")
     
@@ -2513,7 +2549,7 @@ with tab9:
                     st.rerun()
 
 
-with tab10:
+with tab_monitorability:
     from monitorability.monitorability_config import monitorability_enabled
     st.markdown("### 📊 Monitorability")
     active_authz = st.session_state.get("authz")
@@ -3158,7 +3194,7 @@ Evaluate based on the objective stated. If you cannot determine a grade confiden
                                      for k, v in SCORING_WEIGHTS.items())
                     )
 
-with tab11:
+def render_fgs_evaluator_tab():
     st.markdown("## 🔬 Fault Generator System — Campaign Control")
     st.caption("Red-team / Blue-team evaluation loop for the WorkerXY NOC agent.")
 
@@ -3612,3 +3648,8 @@ with tab11:
 
     except Exception as fgs_hist_err:
         st.caption(f"Campaign history unavailable: {fgs_hist_err}")
+
+
+if tab_fgs:
+    with tab_fgs:
+        render_fgs_evaluator_tab()

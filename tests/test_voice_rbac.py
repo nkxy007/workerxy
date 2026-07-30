@@ -83,6 +83,7 @@ def test_voice_server_authenticate_request_missing_token():
 
 
 def test_voice_server_authenticate_request_viewer_rejected(tmp_config_dir, monkeypatch):
+    monkeypatch.setattr("rbac.tokens._DEFAULT_CONFIG_DIR", tmp_config_dir)
     token = generate_voice_token(
         username="viewer_user",
         session_id="sess-000",
@@ -93,15 +94,14 @@ def test_voice_server_authenticate_request_viewer_rejected(tmp_config_dir, monke
     mock_request.query = {"token": token}
     mock_request.headers = {}
 
-    with pytest.MonkeyPatch.context() as m:
-        m.setattr("rbac.tokens._DEFAULT_CONFIG_DIR", tmp_config_dir)
-        is_authed, payload, err = _authenticate_request(mock_request)
-        assert is_authed is False
-        assert "access denied" in err.lower()
-        assert "viewer" in err.lower()
+    is_authed, payload, err = _authenticate_request(mock_request)
+    assert is_authed is False
+    assert "access denied" in err.lower()
+    assert "viewer" in err.lower()
 
 
 def test_voice_server_authenticate_request_engineer_accepted(tmp_config_dir, monkeypatch):
+    monkeypatch.setattr("rbac.tokens._DEFAULT_CONFIG_DIR", tmp_config_dir)
     token = generate_voice_token(
         username="engineer_user",
         session_id="sess-111",
@@ -112,8 +112,6 @@ def test_voice_server_authenticate_request_engineer_accepted(tmp_config_dir, mon
     mock_request.query = {"token": token}
     mock_request.headers = {}
 
-    with pytest.MonkeyPatch.context() as m:
-        m.setattr("rbac.tokens._DEFAULT_CONFIG_DIR", tmp_config_dir)
-        is_authed, payload, err = _authenticate_request(mock_request)
-        assert is_authed is True
-        assert payload["username"] == "engineer_user"
+    is_authed, payload, err = _authenticate_request(mock_request)
+    assert is_authed is True
+    assert payload["username"] == "engineer_user"

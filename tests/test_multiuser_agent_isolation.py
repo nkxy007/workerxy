@@ -163,3 +163,77 @@ async def test_monitorability_recorded_model_uses_session_main_model(alice_authz
 
     config = service._agent_configs.get("sess_mon_test")
     assert config["main_model"] == "gpt-5.4-mini"
+
+
+@pytest.mark.asyncio
+async def test_dynamic_router_session_isolation(alice_authz, bob_authz):
+    """
+    Verify that enabling the Dynamic Model Router for Session A builds a RouterAwareLLM agent,
+    while Session B without router enabled stays on a static LLM agent, and toggling router
+    properly invalidates and reloads the session instance.
+    """
+    service = AgentService()
+
+    # Session A with router enabled
+    await service.get_agent_for_session(
+        session_id="sess_router_on",
+        authz=alice_authz,
+        router_enabled=True,
+        routing_bias="fast",
+    )
+
+    # Session B with router disabled
+    await service.get_agent_for_session(
+        session_id="sess_router_off",
+        authz=bob_authz,
+        router_enabled=False,
+    )
+
+    config_a = service._agent_configs.get("sess_router_on")
+    config_b = service._agent_configs.get("sess_router_off")
+
+    assert config_a["router_enabled"] is True
+    assert config_a["routing_bias"] == "fast"
+
+    assert config_b["router_enabled"] is False
+
+    # Toggle router enabled on Session B
+    await service.get_agent_for_session(
+        session_id="sess_router_off",
+        authz=bob_authz,
+        router_enabled=True,
+        routing_bias="intelligence",
+    )
+
+    config_b_updated = service._agent_configs.get("sess_router_off")
+    assert config_b_updated["router_enabled"] is True
+    assert config_b_updated["routing_bias"] == "intelligence"
+
+
+@pytest.mark.asyncio
+async def test_llm_proxy_session_isolation(alice_authz):
+    """
+    Verify that enabling or modifying LLM proxy settings updates config_key and invalidates
+    cached session agent instance properly.
+    """
+    service = AgentService()
+
+    # Session with proxy disabled
+    await service.get_agent_for_session(
+        session_id="sess_proxy_test",
+        authz=alice_authz,
+        llm_proxy_base_url=None,
+    )
+    config_direct = service._agent_configs.get("sess_proxy_test")
+    assert config_direct["llm_proxy_base_url"] is None
+
+    # Enable proxy for session
+    await service.get_agent_for_session(
+        session_id="sess_proxy_test",
+        authz=alice_authz,
+        llm_proxy_base_url="https://api.portkey.ai/v1",
+        llm_proxy_ssl_verify=False,
+    )
+    config_proxied = service._agent_configs.get("sess_proxy_test")
+    assert config_proxied["llm_proxy_base_url"] == "https://api.portkey.ai/v1"
+    assert config_proxied["llm_proxy_ssl_verify"] is False

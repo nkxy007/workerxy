@@ -668,14 +668,24 @@ def _authenticate_request(request: web.Request) -> tuple[bool, Optional[dict], s
     if not token:
         return False, None, "Authentication required: missing token parameter."
 
-    from rbac import verify_voice_token
+    from rbac import verify_voice_token, resolve_permissions
     payload = verify_voice_token(token)
     if not payload:
         return False, None, "Authentication failed: invalid or expired token."
 
     roles = payload.get("roles", [])
-    # Reject viewer role
-    if "viewer" in roles and len(roles) == 1:
+    username = payload.get("username") or payload.get("sub")
+    
+    has_voice_cap = False
+    if username:
+        authz = resolve_permissions(username)
+        if authz.is_admin or "*" in authz.capability_ids or "cap_voice" in authz.capability_ids:
+            has_voice_cap = True
+
+    if any(r for r in roles if r != "viewer") or "admin" in roles:
+        has_voice_cap = True
+
+    if not has_voice_cap:
         return False, payload, "Access denied: Voice interface is disabled for Viewer role."
 
     return True, payload, "OK"

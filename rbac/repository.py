@@ -57,7 +57,9 @@ DEFAULT_ROLES_DATA = {
         "cap_subagent_ticket_scout_agent",
         "cap_subagent_episodic_memory_agent",
         "cap_subagent_knowledge_acquisition_subagent",
-        "cap_skill_*"
+        "cap_skill_*",
+        "cap_voice",
+        "cap_subagent_creator"
       ]
     },
     {
@@ -68,7 +70,9 @@ DEFAULT_ROLES_DATA = {
       "capabilities": [
         "cap_tools_lab",
         "cap_mcp_eve-ng",
-        "cap_subagent_net_lab_agent"
+        "cap_subagent_net_lab_agent",
+        "cap_voice",
+        "cap_subagent_creator"
       ]
     },
     {
@@ -78,7 +82,9 @@ DEFAULT_ROLES_DATA = {
       "device_scopes": ["cloud-*"],
       "capabilities": [
         "cap_tools_cloud",
-        "cap_subagent_cloud_computing_subagent"
+        "cap_subagent_cloud_computing_subagent",
+        "cap_voice",
+        "cap_subagent_creator"
       ]
     },
     {

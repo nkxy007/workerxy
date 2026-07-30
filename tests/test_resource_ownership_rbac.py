@@ -7,6 +7,7 @@ import pytest
 from rbac.models import AuthorizedResourceSet
 from rbac.ownership import (
     can_create_resources,
+    can_create_subagent,
     can_edit_skill,
     can_edit_subagent,
     get_skill_owner,
@@ -76,6 +77,26 @@ def test_can_create_resources(viewer_authz, alice_authz, admin_authz):
     assert can_create_resources(viewer_authz) is False
     assert can_create_resources(alice_authz) is True
     assert can_create_resources(admin_authz) is True
+
+
+def test_can_create_subagent(viewer_authz, admin_authz):
+    assert can_create_subagent(viewer_authz) is False
+
+    alice_with_cap = AuthorizedResourceSet(
+        username="alice",
+        roles=["noc_engineer"],
+        capability_ids={"cap_subagent_creator"},
+        is_admin=False,
+    )
+    alice_without_cap = AuthorizedResourceSet(
+        username="alice",
+        roles=["noc_engineer"],
+        capability_ids={"cap_tools_lan"},
+        is_admin=False,
+    )
+    assert can_create_subagent(alice_with_cap) is True
+    assert can_create_subagent(alice_without_cap) is False
+    assert can_create_subagent(admin_authz) is True
 
 
 # ── Skill Editing Permissions ──────────────────────────────────────────────────

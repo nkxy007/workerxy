@@ -216,6 +216,13 @@ class AgentService:
         llm_proxy_base_url: Optional[str] = None,
         llm_proxy_ssl_verify: Optional[bool] = None,
         custom_system_prompt: Optional[str] = None,
+        router_enabled: Optional[bool] = None,
+        routing_bias: Optional[str] = None,
+        intelligent_analyzer: Optional[bool] = None,
+        analyzer_model: Optional[str] = None,
+        intelligent_evaluator: Optional[bool] = None,
+        evaluator_model: Optional[str] = None,
+        history_feedback: Optional[bool] = None,
         force_reload: bool = False,
     ) -> Any:
         """
@@ -226,6 +233,14 @@ class AgentService:
         target_subagent_model = subagent_model or self.default_subagent_model
         target_design_model = design_model or self.default_design_model
 
+        target_router_enabled = router_enabled if router_enabled is not None else self.router_enabled
+        target_routing_bias = routing_bias if routing_bias is not None else self.routing_bias
+        target_intelligent_analyzer = intelligent_analyzer if intelligent_analyzer is not None else self.intelligent_analyzer
+        target_analyzer_model = analyzer_model if analyzer_model is not None else self.analyzer_model
+        target_intelligent_evaluator = intelligent_evaluator if intelligent_evaluator is not None else self.intelligent_evaluator
+        target_evaluator_model = evaluator_model if evaluator_model is not None else self.evaluator_model
+        target_history_feedback = history_feedback if history_feedback is not None else self.history_feedback
+
         user_key = authz.username if authz and hasattr(authz, "username") else "anonymous"
         roles_key = tuple(sorted(authz.roles)) if (authz and hasattr(authz, "roles") and authz.roles) else ()
 
@@ -233,9 +248,18 @@ class AgentService:
             "main_model": target_main_model,
             "subagent_model": target_subagent_model,
             "design_model": target_design_model,
+            "llm_proxy_base_url": llm_proxy_base_url,
+            "llm_proxy_ssl_verify": llm_proxy_ssl_verify,
             "user": user_key,
             "roles": roles_key,
             "custom_prompt": custom_system_prompt or self.custom_system_prompt,
+            "router_enabled": target_router_enabled,
+            "routing_bias": target_routing_bias,
+            "intelligent_analyzer": target_intelligent_analyzer,
+            "analyzer_model": target_analyzer_model,
+            "intelligent_evaluator": target_intelligent_evaluator,
+            "evaluator_model": target_evaluator_model,
+            "history_feedback": target_history_feedback,
         }
 
         if (
@@ -247,7 +271,8 @@ class AgentService:
 
         logger.info(
             f"Building session-isolated agent instance: session='{session_id}', user='{user_key}', "
-            f"main_model='{target_main_model}', subagent_model='{target_subagent_model}'"
+            f"main_model='{target_main_model}', subagent_model='{target_subagent_model}', "
+            f"router_enabled={target_router_enabled}"
         )
 
         agent_instance = await create_network_agent(
@@ -259,13 +284,13 @@ class AgentService:
             extra_tools=self.a2a_tools,
             llm_proxy_base_url=llm_proxy_base_url,
             llm_proxy_ssl_verify=llm_proxy_ssl_verify,
-            router_enabled=self.router_enabled,
-            routing_bias=self.routing_bias,
-            intelligent_analyzer=self.intelligent_analyzer,
-            analyzer_model=self.analyzer_model,
-            intelligent_evaluator=self.intelligent_evaluator,
-            evaluator_model=self.evaluator_model,
-            history_feedback=self.history_feedback,
+            router_enabled=target_router_enabled,
+            routing_bias=target_routing_bias,
+            intelligent_analyzer=target_intelligent_analyzer,
+            analyzer_model=target_analyzer_model,
+            intelligent_evaluator=target_intelligent_evaluator,
+            evaluator_model=target_evaluator_model,
+            history_feedback=target_history_feedback,
             authz=authz,
         )
 
@@ -296,6 +321,15 @@ class AgentService:
         main_model: Optional[str] = None,
         subagent_model: Optional[str] = None,
         design_model: Optional[str] = None,
+        llm_proxy_base_url: Optional[str] = None,
+        llm_proxy_ssl_verify: Optional[bool] = None,
+        router_enabled: Optional[bool] = None,
+        routing_bias: Optional[str] = None,
+        intelligent_analyzer: Optional[bool] = None,
+        analyzer_model: Optional[str] = None,
+        intelligent_evaluator: Optional[bool] = None,
+        evaluator_model: Optional[str] = None,
+        history_feedback: Optional[bool] = None,
         authz: Optional[Any] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """
@@ -323,6 +357,15 @@ class AgentService:
             main_model=main_model,
             subagent_model=subagent_model,
             design_model=design_model,
+            llm_proxy_base_url=llm_proxy_base_url,
+            llm_proxy_ssl_verify=llm_proxy_ssl_verify,
+            router_enabled=router_enabled,
+            routing_bias=routing_bias,
+            intelligent_analyzer=intelligent_analyzer,
+            analyzer_model=analyzer_model,
+            intelligent_evaluator=intelligent_evaluator,
+            evaluator_model=evaluator_model,
+            history_feedback=history_feedback,
         )
 
         # Ensure session exists

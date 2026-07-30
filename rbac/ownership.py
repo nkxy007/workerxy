@@ -28,6 +28,17 @@ def can_create_resources(authz: Optional[AuthorizedResourceSet]) -> bool:
     return True
 
 
+def can_create_subagent(authz: Optional[AuthorizedResourceSet]) -> bool:
+    """
+    Check if a user can create new custom subagents.
+    Requires admin privileges, wildcard '*' capability, or explicit 'cap_subagent_creator' capability.
+    """
+    if authz is None or authz.is_admin:
+        return True
+
+    return "*" in authz.capability_ids or "cap_subagent_creator" in authz.capability_ids
+
+
 def get_skill_owner(skill_metadata: dict) -> str:
     """
     Extract owner from skill metadata.
