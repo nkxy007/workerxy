@@ -74,7 +74,7 @@ groq_model = LLMFactory.get_llm(model_name="openai/gpt-oss-120b", api_key=get_cr
 
 # DeepSeek Models
 deepseek_4_high_model = LLMFactory.get_llm(model_name="deepseek-v4-pro", api_key=get_credential("DEEPSEEK_API_KEY"), reasoning_effort="high")
-deepseek_4_flash_model = LLMFactory.get_llm(model_name="deepseek-v4-flash", api_key=get_credential("DEEPSEEK_API_KEY"))
+deepseek_4_flash_model = LLMFactory.get_llm(model_name="deepseek-v4-flash", api_key=get_credential("DEEPSEEK_API_KEY"), reasoning_effort="medium")
 deepseek_4_medium_model = LLMFactory.get_llm(model_name="deepseek-v4-pro", api_key=get_credential("DEEPSEEK_API_KEY"), reasoning_effort="medium")
 
 # New Added Models
