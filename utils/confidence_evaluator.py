@@ -86,17 +86,32 @@ reason (string explaining why).
 Respond only with valid JSON, no markdown."""
 
     def __init__(self, registry: ModelRegistry, evaluator_model: Optional[str] = None):
+        from utils.llm_provider import LLMFactory
+        llm_instance = None
+        model_name = None
+
         if evaluator_model:
             model_entry = registry.get_model(evaluator_model)
-            if not model_entry:
-                logger.warning(f"[ROUTER] Evaluator model {evaluator_model} not found, falling back to fast tier default.")
-                model_entry = registry.get_models_by_tier("fast")[0]
-        else:
-            model_entry = registry.get_models_by_tier("fast")[0]
+            if model_entry:
+                llm_instance = model_entry.get_llm()
+                model_name = model_entry.name
+            elif "__" in evaluator_model or evaluator_model.startswith(("airgap", "ollama", "proxied-", "cerebras_")):
+                try:
+                    llm_instance = LLMFactory.get_llm(evaluator_model)
+                    model_name = evaluator_model
+                except Exception as e:
+                    logger.warning(f"[ROUTER] Dynamic resolution for evaluator model '{evaluator_model}' failed: {e}")
 
-        self._llm = model_entry.get_llm().with_structured_output(EvaluationResult)
+        if not llm_instance:
+            if evaluator_model:
+                logger.warning(f"[ROUTER] Evaluator model {evaluator_model} not found in registry, falling back to fast tier default.")
+            model_entry = registry.get_models_by_tier("fast")[0]
+            llm_instance = model_entry.get_llm()
+            model_name = model_entry.name
+
+        self._llm = llm_instance.with_structured_output(EvaluationResult)
         self._fallback = HeuristicEvaluator()
-        self._model_name = model_entry.name
+        self._model_name = model_name
 
     def evaluate(self, request: str, response: str, current_tier: str) -> EvaluationResult:
         try:

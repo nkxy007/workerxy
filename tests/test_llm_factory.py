@@ -55,3 +55,16 @@ def test_get_embeddings_routing():
     # Default fallback to OpenAI
     default_emb = LLMFactory.get_embeddings("unknown-prefix-model")
     assert isinstance(default_emb, OpenAIEmbeddings)
+
+
+def test_get_embeddings_key_resolution(monkeypatch):
+    from utils.credentials_helper import get_helper
+    helper = get_helper()
+    helper._credentials["OPENAI_KEY"] = "sk-test-openai-embeddings-key"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_KEY", raising=False)
+
+    openai_emb = LLMFactory.get_embeddings("text-embedding-3-small")
+    assert isinstance(openai_emb, OpenAIEmbeddings)
+    assert openai_emb.openai_api_key.get_secret_value() == "sk-test-openai-embeddings-key"
+

@@ -251,7 +251,21 @@ async def create_cli_agent(
     skill_learning_middleware = SkillLearningMiddleware(str(skills_prompt_middleware.skills_dir))
 
     # Determine the model instance for the association engine
-    main_model = AVAILABLE_MODELS.get(main_model_name, thinking_model_mini)
+    from utils.llm_provider import LLMFactory
+    main_model = AVAILABLE_MODELS.get(main_model_name)
+    if not main_model and "__" in main_model_name:
+        try:
+            parts = main_model_name.split("__")
+            actual_model = parts[1].strip()
+            effort = parts[2].strip() if len(parts) > 2 else None
+            kwargs = {}
+            if effort:
+                kwargs["reasoning_effort"] = effort
+            main_model = LLMFactory.get_llm(model_name=actual_model, **kwargs)
+        except Exception:
+            main_model = None
+    if not main_model:
+        main_model = thinking_model_mini
 
     # Wrap agent with middleware
     wrapped_agent = WrappedAgent(base_agent, [

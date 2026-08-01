@@ -154,12 +154,20 @@ class CredentialsHelper:
     def get_credential(self, key: str, default: Optional[str] = None) -> Optional[str]:
         """Retrieves a credential by key, checking cache, then os.environ."""
         val = self._credentials.get(key) or os.environ.get(key)
-        if not val and key in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"]:
-            # Check common aliases
+        if not val:
             aliases = {
                 "OPENAI_API_KEY": "OPENAI_KEY",
+                "OPENAI_KEY": "OPENAI_API_KEY",
                 "ANTHROPIC_API_KEY": "ANTHROPIC_KEY",
-                "GOOGLE_API_KEY": "GEMINI_KEY"
+                "ANTHROPIC_KEY": "ANTHROPIC_API_KEY",
+                "GOOGLE_API_KEY": "GEMINI_KEY",
+                "GEMINI_KEY": "GOOGLE_API_KEY",
+                "DEEPSEEK_API_KEY": "DEEPSEEK_KEY",
+                "DEEPSEEK_KEY": "DEEPSEEK_API_KEY",
+                "XAI_API_KEY": "XAI_KEY",
+                "XAI_KEY": "XAI_API_KEY",
+                "GROQ_API_KEY": "GROQ_KEY",
+                "GROQ_KEY": "GROQ_API_KEY",
             }
             alias = aliases.get(key)
             if alias:

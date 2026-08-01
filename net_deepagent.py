@@ -636,9 +636,52 @@ async def create_network_agent(
 
     # Get models
     def _resolve_model(m_name: str, fallback):
+        if not m_name:
+            return fallback
+
         model = AVAILABLE_MODELS.get(m_name)
         if model:
             return model
+
+        # Check double-underscore dynamic format: provider__model[__effort]
+        if "__" in m_name:
+            parts = m_name.split("__")
+            raw_provider = parts[0].strip().lower()
+            actual_model = parts[1].strip()
+            effort = parts[2].strip() if len(parts) > 2 else None
+
+            provider_key_map = {
+                "openai": ("openai", "OPENAI_KEY"),
+                "anthropic": ("anthropic", "ANTHROPIC_KEY"),
+                "google": ("google_genai", "GEMINI_KEY"),
+                "google_genai": ("google_genai", "GEMINI_KEY"),
+                "gemini": ("google_genai", "GEMINI_KEY"),
+                "deepseek": ("deepseek", "DEEPSEEK_API_KEY"),
+                "xai": ("xai", "XAI_API_KEY"),
+                "groq": ("groq", "GROQ_KEY"),
+                "airgap": ("airgap", "AIRGAP_API_KEY"),
+                "cerebras": ("cerebras", "CEREBRAS_API_KEY"),
+                "proxied": ("llm_proxy", "LLM_PROXY_API_KEY"),
+            }
+
+            if raw_provider in provider_key_map:
+                prov_type, cred_env = provider_key_map[raw_provider]
+                api_key = get_credential(cred_env) if cred_env else None
+                kwargs = {}
+                if api_key:
+                    kwargs["api_key"] = api_key
+                if effort:
+                    kwargs["reasoning_effort"] = effort
+                    if prov_type in ("openai", "xai"):
+                        kwargs["reasoning"] = {"effort": effort}
+                
+                try:
+                    resolved = LLMFactory.get_llm(model_name=actual_model, **kwargs)
+                    logger.info(f"Dynamically resolved model '{m_name}' -> provider='{prov_type}', model='{actual_model}', effort='{effort}'")
+                    return resolved
+                except Exception as e:
+                    logger.error(f"Failed to dynamically resolve model '{m_name}': {e}")
+
         if m_name.startswith("airgap"):
             return LLMFactory.get_llm(model_name=m_name, api_key=get_credential("AIRGAP_API_KEY"))
         elif m_name.startswith("ollama"):
@@ -652,7 +695,11 @@ async def create_network_agent(
             return LLMFactory.get_llm(model_name=m_name, **extra)
         elif m_name.startswith("cerebras_"):
             return LLMFactory.get_llm(model_name=m_name)
-        
+
+        logger.warning(
+            f"Model name '{m_name}' could not be found in AVAILABLE_MODELS or resolved via dynamic pattern (<provider>__<model>[__<effort>]). "
+            f"Falling back to default model."
+        )
         return fallback
 
     if router_enabled:

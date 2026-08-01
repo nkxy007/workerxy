@@ -98,20 +98,32 @@ Respond only with valid JSON, no markdown."""
         :param registry: The ModelRegistry instance.
         :param analyzer_model: Override the model used for analysis. Defaults to the first 'fast' tier model.
         """
+        from utils.llm_provider import LLMFactory
+        llm_instance = None
+        model_name = None
+
         if analyzer_model:
             model_entry = registry.get_model(analyzer_model)
-            if not model_entry:
-                logger.warning(f"[ROUTER] Analyzer model {analyzer_model} not found in registry, falling back to fast tier default.")
-                model_entry = registry.get_models_by_tier("fast")[0]
-        else:
-            model_entry = registry.get_models_by_tier("fast")[0]
+            if model_entry:
+                llm_instance = model_entry.get_llm()
+                model_name = model_entry.name
+            elif "__" in analyzer_model or analyzer_model.startswith(("airgap", "ollama", "proxied-", "cerebras_")):
+                try:
+                    llm_instance = LLMFactory.get_llm(analyzer_model)
+                    model_name = analyzer_model
+                except Exception as e:
+                    logger.warning(f"[ROUTER] Dynamic resolution for analyzer model '{analyzer_model}' failed: {e}")
 
-        # Use structured output mapping to our Pydantic-like dataclass
-        # Note: LangChain's with_structured_output works with dataclasses in recent versions,
-        # but if it fails we might need pydantic. CapabilityRequirement is a dataclass.
-        self._llm = model_entry.get_llm().with_structured_output(CapabilityRequirement)
+        if not llm_instance:
+            if analyzer_model:
+                logger.warning(f"[ROUTER] Analyzer model {analyzer_model} not found in registry, falling back to fast tier default.")
+            model_entry = registry.get_models_by_tier("fast")[0]
+            llm_instance = model_entry.get_llm()
+            model_name = model_entry.name
+
+        self._llm = llm_instance.with_structured_output(CapabilityRequirement)
         self._fallback = HeuristicAnalyzer()
-        self._model_name = model_entry.name
+        self._model_name = model_name
 
     def analyze(self, message: str, context: dict) -> CapabilityRequirement:
         try:

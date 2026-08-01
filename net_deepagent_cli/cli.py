@@ -41,6 +41,7 @@ async def run_cli():
     from net_deepagent import AVAILABLE_MODELS
     model_hints = (
         f"Available standard models: {', '.join(AVAILABLE_MODELS.keys())}. "
+        "Dynamic pattern: '<provider>__<model>[__<effort>]' (e.g. 'deepseek__deepseek-v4-flash__medium'). "
         "Dynamic prefixes: 'airgap-*', 'ollama-*', 'proxied-<model>'. "
         "Use --llm-proxy-base-url and optionally --llm-proxy-no-verify for proxied-* models."
     )
