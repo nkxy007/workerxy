@@ -26,6 +26,9 @@ logger = logging.getLogger(__name__)
 # Add parent directory to path for imports
 sys.path.append(str(Path(__file__).parent.parent))
 
+# Shared trace store (written by AgentService and TUI TaskManager)
+from services.trace_db import get_trace_db as _get_trace_db
+
 # Initialize credentials early so aliases are loaded
 from utils.credentials_helper import get_helper
 get_helper(use_vault=False)
@@ -1643,6 +1646,7 @@ tab_titles = [
     "⚠️ Errors", "🤖 A2A Agents", "🛠️ Skills", "🤖 Subagents", "🔌 MCP Servers", "📊 Monitorability"
 ]
 if is_admin_user:
+    tab_titles.append("🔍 Execution Traces")
     tab_titles.append("🔬 FGS Evaluator")
 
 main_tabs = st.tabs(tab_titles)
@@ -1657,7 +1661,8 @@ tab_skills = main_tabs[6]
 tab_subagents = main_tabs[7]
 tab_mcp = main_tabs[8]
 tab_monitorability = main_tabs[9]
-tab_fgs = main_tabs[10] if is_admin_user else None
+tab_traces = main_tabs[10] if is_admin_user else None
+tab_fgs = main_tabs[11] if is_admin_user else None
 
 with tab_chat:
     # Chat interface
@@ -3653,3 +3658,145 @@ def render_fgs_evaluator_tab():
 if tab_fgs:
     with tab_fgs:
         render_fgs_evaluator_tab()
+
+
+# ─── Execution Traces Tab (Admin only) ───────────────────────────────────────
+def render_execution_traces_tab():
+    """Display per-node execution traces from TraceDB for tasks run via UI or TUI."""
+    import datetime as _dt
+
+    st.markdown("### 🔍 Execution Traces")
+    st.caption(
+        "Per-node execution graph for all tasks run from this UI or the TUI. "
+        "Each trace shows the full LangGraph node tree with token usage and payloads."
+    )
+
+    try:
+        trace_db = _get_trace_db()
+        traces = run_async(trace_db.list_traces(limit=50))
+    except Exception as e:
+        st.error(f"Failed to load traces: {e}")
+        return
+
+    if not traces:
+        st.info(
+            "No execution traces found yet. "
+            "Run a task from the Chat tab or TUI to generate traces."
+        )
+        return
+
+    # ── Trace list / selector ─────────────────────────────────────────────────
+    def _fmt_ts(ts: float) -> str:
+        try:
+            return _dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return str(ts)
+
+    trace_labels = [
+        f"{t.get('task_name', 'Unnamed')} [{t.get('status', '?')}]  —  "
+        f"{_fmt_ts(t.get('start_time', 0))}  (src: {t.get('source', '?')})"
+        for t in traces
+    ]
+    selected_idx = st.selectbox(
+        "Select a trace",
+        range(len(traces)),
+        format_func=lambda i: trace_labels[i],
+        key="trace_selector",
+    )
+    selected_trace_meta = traces[selected_idx]
+    trace_id = selected_trace_meta["trace_id"]
+
+    # ── Load full trace with spans ────────────────────────────────────────────
+    try:
+        trace_data = run_async(trace_db.get_trace(trace_id))
+    except Exception as e:
+        st.error(f"Failed to load trace details: {e}")
+        return
+
+    if not trace_data:
+        st.warning("Trace not found.")
+        return
+
+    # ── Summary metrics ───────────────────────────────────────────────────────
+    status_icon = {"done": "✅", "error": "❌", "running": "⏳", "cancelled": "⛔"}.get(
+        trace_data.get("status", ""), "○"
+    )
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Status", f"{status_icon} {trace_data.get('status', '?')}")
+    c2.metric("Spans", trace_data.get("total_spans", 0))
+    dur = trace_data.get("duration_seconds")
+    c3.metric("Duration", f"{dur:.2f}s" if dur else "—")
+    c4.metric("Total Tokens", trace_data.get("total_tokens", 0))
+
+    col_a, col_b = st.columns(2)
+    with col_a:
+        st.markdown(f"**Source**: `{trace_data.get('source', '?')}`")
+        st.markdown(f"**Session**: `{trace_data.get('session_id', '?')}`")
+    with col_b:
+        st.markdown(f"**Started**: `{_fmt_ts(trace_data.get('start_time', 0))}`")
+        if trace_data.get("end_time"):
+            st.markdown(f"**Finished**: `{_fmt_ts(trace_data['end_time'])}`")
+
+    if trace_data.get("task_input"):
+        with st.expander("📝 Task Input", expanded=True):
+            st.code(trace_data["task_input"], language="text")
+
+    if trace_data.get("error_message"):
+        st.error(f"**Task Error**: {trace_data['error_message']}")
+
+    # ── Span tree ─────────────────────────────────────────────────────────────
+    spans = trace_data.get("spans", [])
+    if not spans:
+        st.info("No execution spans recorded for this trace.")
+        return
+
+    st.markdown(f"#### Execution Spans ({len(spans)} nodes)")
+
+    # Build parent→children map for tree display
+    children_map: dict = {}
+    root_spans = []
+    for sp in spans:
+        parent = sp.get("parent_span_id")
+        if parent:
+            children_map.setdefault(parent, []).append(sp)
+        else:
+            root_spans.append(sp)
+
+    def render_span(sp: dict, depth: int = 0) -> None:
+        indent = "　" * depth
+        status_i = {"done": "✅", "error": "❌", "running": "⏳"}.get(sp.get("status", ""), "○")
+        kind_badge = "🔧" if sp.get("kind") == "tool" else "🤖"
+        dur_s = sp.get("duration_seconds")
+        dur_str = f"{dur_s:.2f}s" if dur_s else ""
+        tokens = sp.get("total_tokens", 0)
+        label = (
+            f"{indent}{kind_badge} {status_i} **{sp['name']}** "
+            f"({sp.get('kind', '?')})  {dur_str}  {f'| {tokens} tok' if tokens else ''}"
+        )
+        with st.expander(label, expanded=(depth == 0)):
+            c1, c2 = st.columns(2)
+            c1.markdown(f"**Model**: `{sp.get('model') or '—'}`")
+            c2.markdown(f"**Agent**: `{sp.get('agent_name') or '—'}`")
+            tok_c1, tok_c2, tok_c3 = st.columns(3)
+            tok_c1.metric("Prompt tokens", sp.get("prompt_tokens", 0))
+            tok_c2.metric("Completion tokens", sp.get("completion_tokens", 0))
+            tok_c3.metric("Cost (USD)", f"${sp.get('cost_usd', 0.0):.6f}")
+            if sp.get("input_payload"):
+                st.markdown("**Input payload:**")
+                st.code(sp["input_payload"][:600], language="text")
+            if sp.get("output_payload"):
+                st.markdown("**Output payload:**")
+                st.code(sp["output_payload"][:600], language="text")
+            if sp.get("error_message"):
+                st.error(f"Error: {sp['error_message']}")
+            # Recursively render children
+            for child in children_map.get(sp["span_id"], []):
+                render_span(child, depth + 1)
+
+    for root_sp in root_spans:
+        render_span(root_sp)
+
+
+if tab_traces:
+    with tab_traces:
+        render_execution_traces_tab()

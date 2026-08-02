@@ -60,9 +60,10 @@ class TraceListener:
     async def _on_task_started(self, e: TaskStarted) -> None:
         await self.initialize_db()
         self.active_trace_id = e.task_id
+        session_id = e.session_id if e.session_id else e.source or "tui_session"
         await self.db.save_trace(
             trace_id=e.task_id,
-            session_id="tui_session",
+            session_id=session_id,
             task_input=e.user_input,
             source=e.source,
             status="running",

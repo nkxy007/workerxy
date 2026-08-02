@@ -97,6 +97,12 @@ class AgentService:
             self._automata_thread = None          # daemon thread hosting the loop
 
             AgentService._initialized = True
+
+            # Start the EventBus trace listener so every UI task is persisted to TraceDB
+            from services.trace_listener import get_trace_listener
+            self._trace_listener = get_trace_listener()
+            self._trace_listener.start()
+
             logger.info("AgentService initialized successfully")
 
     async def initialize(
@@ -395,90 +401,71 @@ class AgentService:
             logger.info("=== ENTERING TRY BLOCK ===")
             logger.info(f"Agent object: {target_agent}")
             logger.info(f"Agent type: {type(target_agent)}")
-            logger.info("About to call agent.astream()...")
-
-            # Stream agent response
-            full_response = ""
-            chunk_count = 0
+            logger.info("About to call agent.astream_events() with EventBus telemetry...")
 
             # Prepare the input with FULL conversation history for context continuity
             agent_input = {"messages": conversation_history}
             logger.info(f"📨 Sending {len(conversation_history)} messages to agent (with full context)")
-            logger.debug(f"Agent input structure: {[{k: type(v).__name__} for k, v in agent_input.items()]}")
-            logger.info("=== CALLING agent.astream() NOW ===")
-            
+
             from monitorability.callbacks import MonitorabilityToolTracker
             from utils.model_router import start_router_model_tracking, stop_router_model_tracking
             tool_tracker = MonitorabilityToolTracker()
             _tracking_token = start_router_model_tracking()
 
-            async for chunk in target_agent.astream(agent_input, config={"callbacks": [tool_tracker]}):
-                logger.info(f"=== INSIDE ASYNC FOR LOOP - Got first chunk! ===")
-                chunk_count += 1
-                logger.debug(f"Received chunk #{chunk_count}: {type(chunk)}")
-                # Process different chunk types
-                chunk_type = None
-                content = None
-                metadata = {}
+            # Build a task name for the trace (truncate long messages)
+            task_name = (message[:35] + "...") if len(message) > 35 else message
+            task_id = f"ui-{session_id}-{int(start_time)}"
 
-                # Model response
-                if "messages" in chunk.get("model", ""):
-                    chunk_type = "model"
-                    msg = chunk["model"]["messages"][-1]
-                    content_raw = msg.content if hasattr(msg, 'content') else str(msg)
-                    if isinstance(content_raw, list):
-                        content = "".join([
-                            block.get("text", "") if isinstance(block, dict) and block.get("type") == "text" 
-                            else str(block) if isinstance(block, str) else ""
-                            for block in content_raw
-                        ])
-                    else:
-                        content = str(content_raw)
+            full_response = ""
+            chunk_count = 0
+
+            async for chunk in self._stream_events_to_bus(
+                agent=target_agent,
+                agent_input=agent_input,
+                task_id=task_id,
+                task_name=task_name,
+                session_id=session_id,
+                user_input=message,
+                tool_tracker=tool_tracker,
+            ):
+                chunk_count += 1
+                chunk_type = chunk.get("type")
+                content = chunk.get("content", "")
+                metadata = chunk.get("metadata", {})
+
+                # Stream log entries (preserve existing behaviour)
+                if chunk_type == "model" and content:
                     full_response += content
                     logger.debug(f"Model response chunk: {content[:50]}...")
-
-                    # Log model response
                     self.session_manager.add_stream_log(
-                        session_id,
-                        "Model Response",
+                        session_id, "Model Response",
                         f"Generated: {content[:50]}...",
                         {"chunk_size": len(content)}
                     )
-                    
-                    if hasattr(msg, "tool_calls") and msg.tool_calls:
-                        for tc in msg.tool_calls:
-                            self.session_manager.add_stream_log(
-                                session_id,
-                                "Tool Intent",
-                                f"Calling {tc['name']}",
-                                {"tool": tc["name"], "args": tc.get("args", {})}
-                            )
-
-                # Tool call
-                elif "messages" in chunk.get("tools", ""):
-                    chunk_type = "tool"
-                    msg = chunk["tools"]["messages"][-1]
-                    tool_name = getattr(msg, 'name', 'unknown')
-                    content = str(msg)
+                elif chunk_type == "tool":
+                    tool_name = metadata.get("tool_name", "unknown")
                     logger.info(f"Tool call: {tool_name}")
-
-                    # Log tool call
                     self.session_manager.add_stream_log(
-                        session_id,
-                        "Tool Call",
+                        session_id, "Tool Call",
                         f"Executing: {tool_name}",
                         {"tool": tool_name}
                     )
+                elif chunk_type == "tool_intent":
+                    # Synthetic intent hints from on_chat_model_end tool_calls
+                    tool_name = metadata.get("tool_name", "unknown")
+                    self.session_manager.add_stream_log(
+                        session_id, "Tool Intent",
+                        f"Calling {tool_name}",
+                        {"tool": tool_name}
+                    )
+                    continue  # don't yield synthetic intents to Streamlit
 
-                    metadata["tool_name"] = tool_name
-
-                # Yield processed chunk
                 logger.debug(f"Yielding chunk type: {chunk_type}")
                 yield {
                     "type": chunk_type,
                     "content": content,
                     "metadata": metadata,
-                    "raw_chunk": chunk,
+                    "raw_chunk": chunk.get("raw_chunk"),
                     "session_id": session_id,
                 }
 
@@ -572,7 +559,201 @@ class AgentService:
                 "session_id": session_id,
             }
 
+    @staticmethod
+    def _is_relevant_node(kind: str, name: str) -> bool:
+        """Filter which astream_events nodes are emitted to the EventBus (matches TUI TaskManager logic)."""
+        if "tool" in kind or "chat_model" in kind:
+            return True
+        if name == "LangGraph":
+            return True
+        name_lower = name.lower()
+        if any(x in name_lower for x in ["middleware", "before_", "after_", "log_", "announce_"]):
+            return False
+        if name_lower == "model":
+            return False
+        return True
+
+    async def _stream_events_to_bus(
+        self,
+        agent,
+        agent_input: dict,
+        task_id: str,
+        task_name: str,
+        session_id: str,
+        user_input: str,
+        tool_tracker=None,
+    ):
+        """
+        Runs agent.astream_events(), publishes per-node EventBus telemetry for TraceDB,
+        and yields coarse {type, content, metadata} dicts for the Streamlit chat renderer.
+
+        Mirrors TaskManager._execute_agent_run() logic but adapted for the sync/async
+        generator pattern used by AgentService.stream_response().
+        """
+        from services.event_bus import get_event_bus
+        from net_deepagent_cli.tui.events.event_types import (
+            TaskStarted, TaskCompleted, TaskFailed,
+            AgentStarted, AgentFinished, AgentFailed, TaskStageChanged,
+        )
+
+        bus = get_event_bus()
+        accepted_node_ids: set = set()
+        full_response = ""
+        total_tokens = 0
+
+        await bus.publish(TaskStarted(
+            task_id=task_id,
+            task_name=task_name,
+            source="streamlit_ui",
+            user_input=user_input,
+            session_id=session_id,
+        ))
+
+        config = {}
+        if tool_tracker is not None:
+            config["callbacks"] = [tool_tracker]
+
+        try:
+            async for event in agent.astream_events(agent_input, version="v2", config=config):
+                kind = event["event"]
+                run_id = event["run_id"]
+                name = event["name"]
+
+                # ── Coarse chunk extraction for Streamlit rendering ──────────────
+                if kind == "on_chat_model_stream":
+                    # Token-level streaming — extract text for progressive rendering
+                    data = event.get("data", {})
+                    chunk_msg = data.get("chunk")
+                    if chunk_msg is not None:
+                        content_raw = getattr(chunk_msg, "content", None)
+                        if isinstance(content_raw, str) and content_raw:
+                            yield {"type": "model", "content": content_raw, "metadata": {}}
+                        elif isinstance(content_raw, list):
+                            text = "".join(
+                                b.get("text", "") for b in content_raw
+                                if isinstance(b, dict) and b.get("type") == "text"
+                            )
+                            if text:
+                                yield {"type": "model", "content": text, "metadata": {}}
+
+                elif kind == "on_chat_model_end":
+                    # Emit tool-intent hints so session_manager can log them
+                    data = event.get("data", {})
+                    out = data.get("output")
+                    if out and hasattr(out, "tool_calls") and out.tool_calls:
+                        for tc in out.tool_calls:
+                            yield {"type": "tool_intent", "content": None,
+                                   "metadata": {"tool_name": tc.get("name", "unknown")}}
+
+                elif kind == "on_tool_end":
+                    # Emit a coarse tool chunk so the UI can show "🔧 Using tool: X"
+                    data = event.get("data", {})
+                    yield {
+                        "type": "tool",
+                        "content": str(data.get("output", "")),
+                        "metadata": {"tool_name": name},
+                    }
+
+                # ── EventBus telemetry (node filtering matches TUI) ──────────────
+                if not self._is_relevant_node(kind, name):
+                    continue
+                if kind.endswith("_start"):
+                    accepted_node_ids.add(run_id)
+                elif run_id not in accepted_node_ids:
+                    continue
+
+                parent_ids = event.get("parent_ids", [])
+                ui_parent_id = next(
+                    (pid for pid in reversed(parent_ids) if pid in accepted_node_ids), None
+                )
+
+                if kind in ("on_chain_start", "on_tool_start", "on_chat_model_start"):
+                    node_kind = "tool_call" if kind == "on_tool_start" else "agent_call"
+                    node_task_id = task_id if ui_parent_id is None else None
+
+                    metadata = event.get("metadata", {})
+                    data = event.get("data", {})
+                    data_meta = data.get("metadata", {}) if isinstance(data, dict) else {}
+                    inv_params = data.get("invocation_params", {}) if isinstance(data, dict) else {}
+
+                    model_name = (
+                        data_meta.get("ls_model_name")
+                        or inv_params.get("model_name")
+                        or inv_params.get("model")
+                        or (name if kind == "on_chat_model_start" else None)
+                    )
+                    agent_type = (
+                        metadata.get("langgraph_node")
+                        or metadata.get("agent_type")
+                        or (name if kind == "on_chain_start" else None)
+                    )
+                    raw_input_str = str(data["input"]) if isinstance(data, dict) and "input" in data else None
+
+                    if kind == "on_chat_model_start":
+                        await bus.publish(TaskStageChanged(task_id=task_id, stage="Thinking (LLM)"))
+                    elif kind == "on_tool_start":
+                        await bus.publish(TaskStageChanged(task_id=task_id, stage=f"Tool: {name}"))
+
+                    await bus.publish(AgentStarted(
+                        node_id=run_id,
+                        label=name,
+                        parent_id=ui_parent_id,
+                        task_id=node_task_id,
+                        kind=node_kind,
+                        model=model_name,
+                        agent_type=agent_type,
+                        raw_input=raw_input_str,
+                    ))
+
+                elif kind in ("on_chain_end", "on_tool_end", "on_chat_model_end"):
+                    data = event.get("data", {})
+                    out = data.get("output", "")
+                    prompt_tokens = 0
+                    comp_tokens = 0
+
+                    if kind == "on_chat_model_end":
+                        if hasattr(out, "usage_metadata") and isinstance(out.usage_metadata, dict):
+                            usage = out.usage_metadata
+                            prompt_tokens = usage.get("input_tokens", 0)
+                            comp_tokens = usage.get("output_tokens", 0)
+                            total_tokens += usage.get("total_tokens", 0)
+                        elif hasattr(out, "response_metadata") and isinstance(out.response_metadata, dict):
+                            usage = out.response_metadata.get("token_usage", {})
+                            prompt_tokens = usage.get("prompt_tokens", 0)
+                            comp_tokens = usage.get("completion_tokens", 0)
+                            total_tokens += usage.get("total_tokens", 0)
+
+                    elif kind == "on_chain_end" and ui_parent_id is None:
+                        if isinstance(out, dict) and "messages" in out:
+                            msgs = list(out["messages"])
+                            last = msgs[-1] if msgs else None
+                            if last:
+                                full_response = getattr(last, "content", str(last))
+
+                    await bus.publish(AgentFinished(
+                        node_id=run_id,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=comp_tokens,
+                        raw_output=str(out) if out is not None else None,
+                    ))
+
+                elif kind in ("on_chain_error", "on_tool_error", "on_chat_model_error"):
+                    error_msg = str(event.get("data", {}).get("error", "Unknown error"))
+                    await bus.publish(AgentFailed(node_id=run_id, error=error_msg))
+
+            await bus.publish(TaskCompleted(
+                task_id=task_id,
+                total_tokens=total_tokens,
+                estimated_cost=0.0,
+                final_output=full_response,
+            ))
+
+        except Exception as e:
+            await bus.publish(TaskFailed(task_id=task_id, error=str(e)))
+            raise
+
     def _extract_artifacts(self, session_id: str, response: str):
+
         """
         Extract artifacts from response (code blocks, configs, etc.).
 

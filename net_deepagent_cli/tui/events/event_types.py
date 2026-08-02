@@ -21,8 +21,9 @@ class _BaseEvent:
 class TaskStarted(_BaseEvent):
     task_id: str = ""
     task_name: str = ""
-    source: str = "deep_agent"   # "deep_agent" | "automata"
+    source: str = "deep_agent"   # "deep_agent" | "automata" | "streamlit_ui"
     user_input: str = ""
+    session_id: str = ""         # Streamlit session_id or "tui_session" for TUI tasks
 
 
 @dataclass
