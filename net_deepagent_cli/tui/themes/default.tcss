@@ -1,0 +1,329 @@
+/*
+ * WorkerXY TUI — Refreshed Theme
+ * Brighter, more visible version for SSH terminals
+ * Palette:
+ *   Base bg:    #1a1f2e  (dark navy)
+ *   Surface:    #242938  (panel bg — visibly distinct from base)
+ *   Border:     #4a5568  (clear, visible border)
+ *   Accent:     #63b3ed  (bright blue)
+ *   Running:    #f6ad55  (amber)
+ *   Done:       #68d391  (emerald)
+ *   Error:      #fc8181  (coral)
+ *   Pending:    #718096  (grey)
+ *   Paused:     #b794f4  (purple)
+ *   Text dim:   #a0aec0
+ *   Text bright:#e2e8f0
+ *   Input bg:   #2d3748  (clearly different, lighter)
+ *   Input border accent: #63b3ed
+ */
+
+/* ─── Root ────────────────────────────────────────────────────────────────── */
+
+Screen {
+    background: #1a1f2e;
+    color: #e2e8f0;
+    layout: vertical;
+}
+
+DashboardScreen {
+    layout: vertical;
+    background: #1a1f2e;
+}
+
+/* ─── Status Bar ──────────────────────────────────────────────────────────── */
+
+#status-bar {
+    height: 1;
+    background: #2d3748;
+    border-bottom: tall #4a5568;
+    layout: horizontal;
+    align: left middle;
+    padding: 0 1;
+}
+
+#status-bar Label {
+    color: #a0aec0;
+    margin: 0 1;
+}
+
+/* ─── Main Grid ───────────────────────────────────────────────────────────── */
+
+#main-grid {
+    layout: horizontal;
+    height: 1fr;
+}
+
+#left-pane,
+#right-pane {
+    layout: vertical;
+    width: 1fr;
+    height: 1fr;
+}
+
+#conversation-panel {
+    height: 1fr;
+}
+
+#tasks-panel {
+    height: 2fr;
+}
+
+#graph-panel {
+    height: 3fr;
+}
+
+/* ─── Panel Shared ────────────────────────────────────────────────────────── */
+
+#conversation-panel {
+    border: tall #4a5568;
+    border-title-color: #63b3ed;
+    background: #242938;
+}
+
+#graph-panel {
+    border: tall #4a5568;
+    border-title-color: #68d391;
+    background: #1a1f2e;
+}
+
+#graph-panel:focus {
+    border: tall #63b3ed;
+    border-title-color: #63b3ed;
+}
+
+#tasks-panel {
+    border: tall #4a5568;
+    border-title-color: #63b3ed;
+    background: #242938;
+}
+
+
+
+/* ─── Conversation log ────────────────────────────────────────────────────── */
+
+#conversation-log {
+    background: #242938;
+    color: #e2e8f0;
+    scrollbar-color: #4a5568;
+    scrollbar-color-active: #63b3ed;
+}
+
+/* ─── Graph view ──────────────────────────────────────────────────────────── */
+
+#graph-view {
+    background: #1a1f2e;
+    scrollbar-color: #4a5568;
+    scrollbar-color-active: #63b3ed;
+}
+
+/* ─── Node status colors ──────────────────────────────────────────────────── */
+
+.node-running { border: tall #f6ad55; color: #f6ad55; }
+.node-done    { border: tall #68d391; color: #68d391; }
+.node-error   { border: tall #fc8181; color: #fc8181; }
+.node-pending { border: tall #718096; color: #718096; }
+.node-paused  { border: tall #b794f4; color: #b794f4; }
+.node-cancelled { border: tall #718096; color: #718096; text-style: strike; }
+
+/* ─── Tasks table ──────────────────────────────────────────────────────── */
+
+#branding-art {
+    height: 2;
+    content-align: center middle;
+    margin-bottom: 1;
+}
+
+#tasks-table {
+    background: #242938;
+    color: #e2e8f0;
+    scrollbar-color: #4a5568;
+}
+
+DataTable {
+    background: #242938;
+    color: #e2e8f0;
+}
+
+DataTable > .datatable--header {
+    background: #1a1f2e;
+    color: #63b3ed;
+    text-style: bold;
+}
+
+DataTable > .datatable--cursor {
+    background: #2c4a6e;
+    color: #e2e8f0;
+}
+
+DataTable > .datatable--even-row {
+    background: #242938;
+}
+
+DataTable > .datatable--odd-row {
+    background: #1e2433;
+}
+
+/* ─── Log view ────────────────────────────────────────────────────────────── */
+
+#log-view {
+    background: #242938;
+    scrollbar-color: #4a5568;
+    scrollbar-color-active: #f6ad55;
+}
+
+/* ─── Focus Highlight — active panel gets a bright blue border ──────────── */
+
+RichLog:focus {
+    border: solid #58a6ff;
+}
+
+DataTable:focus {
+    border: solid #58a6ff;
+}
+
+/* ─── Command Bar ─────────────────────────────────────────────────────────── */
+
+#command-bar {
+    height: 3;
+    background: #2d3748;
+    border-top: tall #63b3ed;
+    layout: horizontal;
+    align: left middle;
+    padding: 0 1;
+}
+
+#command-prompt {
+    color: #63b3ed;
+    width: auto;
+}
+
+#command-input {
+    background: #1a1f2e;
+    color: #e2e8f0;
+    border: tall #4a5568;
+    width: 1fr;
+}
+
+#command-input:focus {
+    border: tall #63b3ed;
+    background: #242938;
+}
+
+/* ─── Footer ──────────────────────────────────────────────────────────────── */
+
+#footer-bar {
+    height: 1;
+    background: #1a1f2e;
+    border-top: tall #4a5568;
+    layout: horizontal;
+    align: left middle;
+    padding: 0 1;
+    color: #718096;
+}
+
+/* ─── Scrollbars ──────────────────────────────────────────────────────────── */
+
+ScrollBar { background: #1a1f2e; }
+ScrollBar > .scrollbar--bar { color: #4a5568; }
+ScrollBar > .scrollbar--bar:hover { color: #63b3ed; }
+
+/* ─── Command Palette Overlay ─────────────────────────────────────────────── */
+
+#palette-overlay {
+    background: #2d3748;
+    border: tall #63b3ed;
+    height: auto;
+    max-height: 20;
+    width: 60%;
+    offset: 20% 0;
+    layer: overlay;
+}
+
+#palette-list {
+    background: #2d3748;
+    scrollbar-color: #4a5568;
+}
+
+ListView > ListItem {
+    background: #2d3748;
+    color: #e2e8f0;
+    padding: 0 1;
+}
+
+ListView > ListItem.--highlight {
+    background: #2c4a6e;
+    color: #63b3ed;
+}
+
+/* ─── Node Inspector Modal ────────────────────────────────────────────────── */
+
+#node-inspector,
+#task-inspector,
+#session-list-modal {
+    background: #2d3748;
+    border: tall #63b3ed;
+    width: 80%;
+    height: 80%;
+    offset: 10% 10%;
+    layer: overlay;
+    padding: 1 2;
+}
+
+#inspector-content {
+    background: #2d3748;
+    color: #e2e8f0;
+    scrollbar-color: #4a5568;
+}
+
+/* ─── Approval Gate Modal ─────────────────────────────────────────────────── */
+
+#approval-gate {
+    background: #2a1515;
+    border: tall #fc8181;
+    width: 70%;
+    height: auto;
+    max-height: 25;
+    offset: 15% 20%;
+    layer: overlay;
+    padding: 1 2;
+}
+
+#approval-title {
+    color: #fc8181;
+    text-style: bold;
+}
+
+.approval-btn-approve {
+    background: #1a3a2a;
+    color: #68d391;
+    border: tall #68d391;
+}
+
+.approval-btn-deny {
+    background: #2a1515;
+    color: #fc8181;
+    border: tall #fc8181;
+}
+
+.approval-btn-edit {
+    background: #2a2210;
+    color: #f6ad55;
+    border: tall #f6ad55;
+}
+
+/* ─── Buttons ─────────────────────────────────────────────────────────────── */
+
+Button {
+    background: #2d3748;
+    color: #e2e8f0;
+    border: tall #4a5568;
+}
+
+Button:focus {
+    border: tall #63b3ed;
+    background: #2c4a6e;
+}
+
+Button:hover {
+    background: #3a4a5c;
+}
