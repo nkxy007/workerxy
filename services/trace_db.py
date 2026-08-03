@@ -1,92 +1,199 @@
 """
-WorkerXY — Async Trace Database Store (`workerxy_traces.db`)
-Provides persistent SQLite storage for execution traces, spans (graph nodes), and telemetry.
-Fully schema-compatible with workerxy_monitor.
+WorkerXY — Trace Database Store (workerxy_traces.db)
+
+ARCHITECTURE: Single-writer, multi-reader.
+
+  WRITES — A daemon thread (_TraceWriter) owns the only sqlite3 write
+  connection.  Callers enqueue jobs (SQL + params, or a callable) via a
+  thread-safe queue.Queue and return immediately.  No asyncio event loop
+  involved, no aiosqlite, no locking possible.
+
+  READS — synchronous sqlite3 with WAL mode (concurrent reads are safe).
+  Read methods are declared `async def` so existing TUI code can still
+  `await db.list_traces()` / `await db.get_trace()` without changes.
+  They contain no `await` internally — they just return the result.
+
+This design eliminates:
+  • SQLite "database is locked" (single writer, serialised queue)
+  • "Event loop is closed" / "coroutine ignored GeneratorExit"
+    (no aiosqlite background threads tied to any event loop)
+  • Multi-user Streamlit contention (all sessions share one writer thread)
 """
 from __future__ import annotations
 
 import json
 import logging
+import queue
+import sqlite3
+import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-import aiosqlite
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 logger = logging.getLogger("workerxy.services.trace_db")
 
 _DEFAULT_DB_DIR = Path.home() / ".workerxy_monitor" / "db"
 _DEFAULT_DB_PATH = _DEFAULT_DB_DIR / "workerxy_traces.db"
 
+_SCHEMA_SQL = """
+PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
+PRAGMA busy_timeout=5000;
 
+CREATE TABLE IF NOT EXISTS traces (
+    trace_id         TEXT PRIMARY KEY,
+    session_id       TEXT NOT NULL,
+    task_input       TEXT,
+    task_output      TEXT,
+    error_message    TEXT,
+    source           TEXT DEFAULT 'workerxy',
+    status           TEXT NOT NULL,
+    start_time       REAL NOT NULL,
+    end_time         REAL,
+    duration_seconds REAL,
+    total_spans      INTEGER DEFAULT 0,
+    total_tokens     INTEGER DEFAULT 0,
+    total_cost_usd   REAL DEFAULT 0.0,
+    error_count      INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS spans (
+    span_id           TEXT PRIMARY KEY,
+    trace_id          TEXT NOT NULL,
+    parent_span_id    TEXT,
+    name              TEXT NOT NULL,
+    kind              TEXT NOT NULL,
+    agent_name        TEXT,
+    model             TEXT,
+    status            TEXT NOT NULL,
+    start_time        REAL NOT NULL,
+    end_time          REAL,
+    duration_seconds  REAL,
+    prompt_tokens     INTEGER DEFAULT 0,
+    completion_tokens INTEGER DEFAULT 0,
+    total_tokens      INTEGER DEFAULT 0,
+    cost_usd          REAL DEFAULT 0.0,
+    input_payload     TEXT,
+    output_payload    TEXT,
+    error_message     TEXT,
+    metadata_json     TEXT,
+    FOREIGN KEY(trace_id) REFERENCES traces(trace_id)
+);
+
+CREATE TABLE IF NOT EXISTS evaluations (
+    score_id        TEXT PRIMARY KEY,
+    trace_id        TEXT NOT NULL,
+    span_id         TEXT,
+    metric_name     TEXT NOT NULL,
+    score           REAL NOT NULL,
+    evaluator_name  TEXT DEFAULT 'llm-judge',
+    evaluator_model TEXT,
+    rationale       TEXT,
+    timestamp       REAL NOT NULL,
+    metadata_json   TEXT,
+    FOREIGN KEY(trace_id) REFERENCES traces(trace_id)
+);
+"""
+
+# Type alias for writer jobs
+_Job = Union[Tuple[str, tuple], Callable[[sqlite3.Connection], None]]
+
+
+# ─── Single-writer background thread ─────────────────────────────────────────
+
+class _TraceWriter:
+    """
+    Daemon thread that owns the only write connection to SQLite.
+
+    Callers enqueue jobs via put() and return immediately (fire-and-forget).
+    Each job is either:
+      • (sql: str, params: tuple)  — executed directly
+      • callable(conn)             — for multi-step read-then-write operations
+                                     (e.g. finish_span needs start_time first)
+    """
+
+    def __init__(self, db_path: Path) -> None:
+        self._q: queue.Queue[Optional[_Job]] = queue.Queue()
+        self._db_path = db_path
+        self._ready = threading.Event()
+        self._t = threading.Thread(
+            target=self._run, daemon=True, name="workerxy-trace-writer"
+        )
+        self._t.start()
+        # Wait for schema creation before returning (max 5s)
+        if not self._ready.wait(timeout=5):
+            logger.warning("[TraceWriter] schema init timed out — DB may not be ready")
+
+    def _run(self) -> None:
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self._db_path), check_same_thread=False, timeout=30)
+        conn.executescript(_SCHEMA_SQL)
+        try:
+            conn.execute("ALTER TABLE traces ADD COLUMN error_message TEXT;")
+        except sqlite3.OperationalError:
+            pass  # column already exists
+        conn.commit()
+        logger.debug(f"[TraceWriter] ready at {self._db_path}")
+        self._ready.set()
+
+        while True:
+            job = self._q.get()
+            if job is None:          # sentinel — stop the thread
+                conn.close()
+                break
+            try:
+                if callable(job):
+                    job(conn)        # multi-step callable (does its own commit)
+                else:
+                    sql, params = job
+                    conn.execute(sql, params)
+                    conn.commit()
+            except Exception as exc:
+                logger.error(f"[TraceWriter] write error: {exc}", exc_info=True)
+
+    def put(self, job: _Job) -> None:
+        """Enqueue a write job.  Thread-safe.  Never blocks.  Never raises."""
+        self._q.put(job)
+
+    def flush(self, timeout: float = 10.0) -> None:
+        """Block until all currently enqueued write jobs have been processed."""
+        # Enqueue a sentinel marker function and wait for it to execute
+        done_evt = threading.Event()
+        def _marker(conn):
+            done_evt.set()
+        self._q.put(_marker)
+        done_evt.wait(timeout=timeout)
+
+    def stop(self) -> None:
+        """Signal the writer thread to drain and exit cleanly."""
+        self._q.put(None)
+
+
+# ─── TraceDB ──────────────────────────────────────────────────────────────────
 
 class TraceDB:
-    """Async SQLite database manager for traces and execution spans."""
+    """
+    Trace store backed by a synchronous single-writer thread.
+
+    Write methods  — synchronous, fire-and-forget (queue.put, returns in < 1µs).
+    Read  methods  — declared async def for TUI backward compatibility
+                     (TUI uses `await db.get_trace()`), but implemented with
+                     synchronous sqlite3 so they are safe on any event loop.
+    """
 
     def __init__(self, db_path: Optional[Path | str] = None) -> None:
         self.db_path = Path(db_path) if db_path else _DEFAULT_DB_PATH
+        self._writer = _get_writer(self.db_path)
 
     async def initialize(self) -> None:
-        """Create database directory and table schemas if not already created."""
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        async with aiosqlite.connect(self.db_path) as conn:
-            await conn.executescript("""
-                CREATE TABLE IF NOT EXISTS traces (
-                    trace_id         TEXT PRIMARY KEY,
-                    session_id       TEXT NOT NULL,
-                    task_input       TEXT,
-                    task_output      TEXT,
-                    source           TEXT DEFAULT 'workerxy',
-                    status           TEXT NOT NULL,
-                    start_time       REAL NOT NULL,
-                    end_time         REAL,
-                    duration_seconds REAL,
-                    total_spans      INTEGER DEFAULT 0,
-                    total_tokens     INTEGER DEFAULT 0,
-                    total_cost_usd   REAL DEFAULT 0.0,
-                    error_count      INTEGER DEFAULT 0
-                );
+        """No-op: schema is guaranteed by _TraceWriter.__init__."""
+        pass
 
-                CREATE TABLE IF NOT EXISTS spans (
-                    span_id           TEXT PRIMARY KEY,
-                    trace_id          TEXT NOT NULL,
-                    parent_span_id    TEXT,
-                    name              TEXT NOT NULL,
-                    kind              TEXT NOT NULL,
-                    agent_name        TEXT,
-                    model             TEXT,
-                    status            TEXT NOT NULL,
-                    start_time        REAL NOT NULL,
-                    end_time          REAL,
-                    duration_seconds  REAL,
-                    prompt_tokens     INTEGER DEFAULT 0,
-                    completion_tokens INTEGER DEFAULT 0,
-                    total_tokens      INTEGER DEFAULT 0,
-                    cost_usd          REAL DEFAULT 0.0,
-                    input_payload     TEXT,
-                    output_payload    TEXT,
-                    error_message     TEXT,
-                    metadata_json     TEXT,
-                    FOREIGN KEY(trace_id) REFERENCES traces(trace_id)
-                );
+    def flush(self, timeout: float = 10.0) -> None:
+        """Flush any pending background writes to disk."""
+        self._writer.flush(timeout=timeout)
 
-                CREATE TABLE IF NOT EXISTS evaluations (
-                    score_id        TEXT PRIMARY KEY,
-                    trace_id        TEXT NOT NULL,
-                    span_id         TEXT,
-                    metric_name     TEXT NOT NULL,
-                    score           REAL NOT NULL,
-                    evaluator_name  TEXT DEFAULT 'llm-judge',
-                    evaluator_model TEXT,
-                    rationale       TEXT,
-                    timestamp       REAL NOT NULL,
-                    metadata_json   TEXT,
-                    FOREIGN KEY(trace_id) REFERENCES traces(trace_id)
-                );
-            """)
-            await conn.commit()
-        logger.debug(f"[TraceDB] Initialized database at {self.db_path}")
-
-    # ── Write Operations ──────────────────────────────────────────────────────
+    # ── Write Operations (fire-and-forget to single writer queue) ─────────────
 
     async def save_trace(
         self,
@@ -97,24 +204,21 @@ class TraceDB:
         status: str = "running",
         start_time: Optional[float] = None,
     ) -> None:
-        """Create or update high-level trace record."""
-        now = time.time()
-        start = start_time if start_time is not None else now
-        async with aiosqlite.connect(self.db_path) as conn:
-            await conn.execute(
-                """
-                INSERT INTO traces
-                    (trace_id, session_id, task_input, task_output, source, status,
-                     start_time, end_time, duration_seconds, total_spans, total_tokens,
-                     total_cost_usd, error_count)
-                VALUES (?, ?, ?, NULL, ?, ?, ?, NULL, NULL, 0, 0, 0.0, 0)
-                ON CONFLICT(trace_id) DO UPDATE SET
-                    task_input=excluded.task_input,
-                    status=excluded.status
-                """,
-                (trace_id, session_id, task_input, source, status, start),
-            )
-            await conn.commit()
+        """Create or upsert a trace record. Returns immediately."""
+        start = start_time if start_time is not None else time.time()
+        self._writer.put((
+            """
+            INSERT INTO traces
+                (trace_id, session_id, task_input, task_output, source, status,
+                 start_time, end_time, duration_seconds, total_spans, total_tokens,
+                 total_cost_usd, error_count)
+            VALUES (?, ?, ?, NULL, ?, ?, ?, NULL, NULL, 0, 0, 0.0, 0)
+            ON CONFLICT(trace_id) DO UPDATE SET
+                task_input = excluded.task_input,
+                status     = excluded.status
+            """,
+            (trace_id, session_id, task_input, source, status, start),
+        ))
 
     async def save_span(
         self,
@@ -130,44 +234,38 @@ class TraceDB:
         input_payload: Optional[Any] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Create or update span record."""
-        now = time.time()
-        start = start_time if start_time is not None else now
-        input_str = json.dumps(input_payload) if isinstance(input_payload, (dict, list)) else (str(input_payload) if input_payload is not None else None)
+        """Create or upsert a span record. Returns immediately."""
+        start = start_time if start_time is not None else time.time()
+        input_str = (
+            json.dumps(input_payload)
+            if isinstance(input_payload, (dict, list))
+            else (str(input_payload) if input_payload is not None else None)
+        )
         meta_str = json.dumps(metadata) if metadata else None
 
-        async with aiosqlite.connect(self.db_path) as conn:
-            await conn.execute(
+        def _job(conn: sqlite3.Connection) -> None:
+            conn.execute(
                 """
                 INSERT INTO spans
-                    (span_id, trace_id, parent_span_id, name, kind, agent_name, model,
-                     status, start_time, end_time, duration_seconds, prompt_tokens,
-                     completion_tokens, total_tokens, cost_usd, input_payload,
-                     output_payload, error_message, metadata_json)
+                    (span_id, trace_id, parent_span_id, name, kind, agent_name,
+                     model, status, start_time, end_time, duration_seconds,
+                     prompt_tokens, completion_tokens, total_tokens, cost_usd,
+                     input_payload, output_payload, error_message, metadata_json)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, 0, 0, 0.0, ?, NULL, NULL, ?)
                 ON CONFLICT(span_id) DO UPDATE SET
-                    status=excluded.status,
-                    model=COALESCE(excluded.model, spans.model),
-                    agent_name=COALESCE(excluded.agent_name, spans.agent_name),
-                    input_payload=COALESCE(excluded.input_payload, spans.input_payload),
-                    metadata_json=COALESCE(excluded.metadata_json, spans.metadata_json)
+                    status       = excluded.status,
+                    model        = COALESCE(excluded.model,       spans.model),
+                    agent_name   = COALESCE(excluded.agent_name,  spans.agent_name),
+                    input_payload= COALESCE(excluded.input_payload, spans.input_payload),
+                    metadata_json= COALESCE(excluded.metadata_json, spans.metadata_json)
                 """,
-                (
-                    span_id,
-                    trace_id,
-                    parent_span_id,
-                    name,
-                    kind,
-                    agent_name,
-                    model,
-                    status,
-                    start,
-                    input_str,
-                    meta_str,
-                ),
+                (span_id, trace_id, parent_span_id, name, kind, agent_name,
+                 model, status, start, input_str, meta_str),
             )
-            await conn.commit()
-            await self._update_trace_totals(conn, trace_id)
+            conn.commit()
+            _update_trace_totals(conn, trace_id)
+
+        self._writer.put(_job)
 
     async def finish_span(
         self,
@@ -181,49 +279,43 @@ class TraceDB:
         cost_usd: float = 0.0,
         end_time: Optional[float] = None,
     ) -> None:
-        """Complete a span record with final metrics, outputs, or error info."""
-        now = time.time()
-        end = end_time if end_time is not None else now
-        output_str = json.dumps(output_payload) if isinstance(output_payload, (dict, list)) else (str(output_payload) if output_payload is not None else None)
+        """Finalise a span with metrics and output. Returns immediately."""
+        end = end_time if end_time is not None else time.time()
+        output_str = (
+            json.dumps(output_payload)
+            if isinstance(output_payload, (dict, list))
+            else (str(output_payload) if output_payload is not None else None)
+        )
         total_tokens = prompt_tokens + completion_tokens
 
-        async with aiosqlite.connect(self.db_path) as conn:
-            # Fetch start_time to calculate duration
-            async with conn.execute("SELECT start_time FROM spans WHERE span_id = ?", (span_id,)) as cursor:
-                row = await cursor.fetchone()
-                start_time = row[0] if row else end
-
-            duration = max(0.0, end - start_time)
-
-            await conn.execute(
+        def _job(conn: sqlite3.Connection) -> None:
+            # Read start_time (writer thread — no locking issue, single connection)
+            row = conn.execute(
+                "SELECT start_time FROM spans WHERE span_id = ?", (span_id,)
+            ).fetchone()
+            start_t = row[0] if row else end
+            duration = max(0.0, end - start_t)
+            conn.execute(
                 """
                 UPDATE spans SET
-                    status = ?,
-                    end_time = ?,
-                    duration_seconds = ?,
-                    prompt_tokens = ?,
+                    status            = ?,
+                    end_time          = ?,
+                    duration_seconds  = ?,
+                    prompt_tokens     = ?,
                     completion_tokens = ?,
-                    total_tokens = ?,
-                    cost_usd = ?,
-                    output_payload = COALESCE(?, output_payload),
-                    error_message = ?
+                    total_tokens      = ?,
+                    cost_usd          = ?,
+                    output_payload    = COALESCE(?, output_payload),
+                    error_message     = ?
                 WHERE span_id = ?
                 """,
-                (
-                    status,
-                    end,
-                    duration,
-                    prompt_tokens,
-                    completion_tokens,
-                    total_tokens,
-                    cost_usd,
-                    output_str,
-                    error_message,
-                    span_id,
-                ),
+                (status, end, duration, prompt_tokens, completion_tokens,
+                 total_tokens, cost_usd, output_str, error_message, span_id),
             )
-            await conn.commit()
-            await self._update_trace_totals(conn, trace_id)
+            conn.commit()
+            _update_trace_totals(conn, trace_id)
+
+        self._writer.put(_job)
 
     async def finish_trace(
         self,
@@ -233,97 +325,120 @@ class TraceDB:
         error_message: Optional[str] = None,
         end_time: Optional[float] = None,
     ) -> None:
-        """Mark a trace as completed, cancelled, or failed and compute total stats."""
-        now = time.time()
-        end = end_time if end_time is not None else now
+        """Mark a trace as completed/failed. Returns immediately."""
+        end = end_time if end_time is not None else time.time()
 
-        async with aiosqlite.connect(self.db_path) as conn:
-            async with conn.execute("SELECT start_time FROM traces WHERE trace_id = ?", (trace_id,)) as cursor:
-                row = await cursor.fetchone()
-                start_time = row[0] if row else end
-
-            duration = max(0.0, end - start_time)
-
-            await conn.execute(
+        def _job(conn: sqlite3.Connection) -> None:
+            row = conn.execute(
+                "SELECT start_time FROM traces WHERE trace_id = ?", (trace_id,)
+            ).fetchone()
+            start_t = row[0] if row else end
+            duration = max(0.0, end - start_t)
+            conn.execute(
                 """
                 UPDATE traces SET
-                    status = ?,
-                    end_time = ?,
+                    status           = ?,
+                    end_time         = ?,
                     duration_seconds = ?,
-                    task_output = COALESCE(?, task_output)
+                    task_output      = COALESCE(?, task_output),
+                    error_message    = COALESCE(?, error_message)
                 WHERE trace_id = ?
                 """,
-                (status, end, duration, task_output, trace_id),
+                (status, end, duration, task_output, error_message, trace_id),
             )
-            await conn.commit()
-            await self._update_trace_totals(conn, trace_id)
+            conn.commit()
+            _update_trace_totals(conn, trace_id)
 
-    async def _update_trace_totals(self, conn: aiosqlite.Connection, trace_id: str) -> None:
-        """Recalculate total_spans, total_tokens, total_cost_usd, and error_count for a trace."""
-        async with conn.execute(
-            """
-            SELECT
-                COUNT(*),
-                COALESCE(SUM(total_tokens), 0),
-                COALESCE(SUM(cost_usd), 0.0),
-                SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END)
-            FROM spans WHERE trace_id = ?
-            """,
-            (trace_id,),
-        ) as cursor:
-            row = await cursor.fetchone()
-            if row:
-                count, tokens, cost, errors = row
-                await conn.execute(
-                    """
-                    UPDATE traces SET
-                        total_spans = ?,
-                        total_tokens = ?,
-                        total_cost_usd = ?,
-                        error_count = ?
-                    WHERE trace_id = ?
-                    """,
-                    (count, tokens, cost, errors or 0, trace_id),
-                )
-                await conn.commit()
+        self._writer.put(_job)
 
     # ── Read Operations ───────────────────────────────────────────────────────
+    # Declared async def for TUI backward compat (TaskManager does `await db.get_trace()`).
+    # Implemented with synchronous sqlite3 — safe on any event loop, no aiosqlite.
 
     async def get_trace(self, trace_id: str) -> Optional[Dict[str, Any]]:
         """Fetch a full trace by ID including all spans."""
-        async with aiosqlite.connect(self.db_path) as conn:
-            conn.row_factory = aiosqlite.Row
-            async with conn.execute("SELECT * FROM traces WHERE trace_id = ?", (trace_id,)) as cursor:
-                row = await cursor.fetchone()
-                if not row:
-                    return None
-                trace = dict(row)
-
-            async with conn.execute(
-                "SELECT * FROM spans WHERE trace_id = ? ORDER BY start_time ASC", (trace_id,)
-            ) as cursor:
-                span_rows = await cursor.fetchall()
-                trace["spans"] = [dict(s) for s in span_rows]
-
+        self.flush()
+        conn = sqlite3.connect(str(self.db_path), timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            row = conn.execute(
+                "SELECT * FROM traces WHERE trace_id = ?", (trace_id,)
+            ).fetchone()
+            if not row:
+                return None
+            trace = dict(row)
+            span_rows = conn.execute(
+                "SELECT * FROM spans WHERE trace_id = ? ORDER BY start_time ASC",
+                (trace_id,),
+            ).fetchall()
+            trace["spans"] = [dict(s) for s in span_rows]
             return trace
+        finally:
+            conn.close()
 
-    async def list_traces(self, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
-        """List summary trace records ordered by start_time descending."""
-        async with aiosqlite.connect(self.db_path) as conn:
-            conn.row_factory = aiosqlite.Row
-            async with conn.execute(
-                "SELECT * FROM traces ORDER BY start_time DESC LIMIT ? OFFSET ?", (limit, offset)
-            ) as cursor:
-                rows = await cursor.fetchall()
-                return [dict(r) for r in rows]
+    async def list_traces(
+        self, limit: int = 50, offset: int = 0
+    ) -> List[Dict[str, Any]]:
+        """List summary trace records ordered by start_time DESC."""
+        self.flush()
+        conn = sqlite3.connect(str(self.db_path), timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                "SELECT * FROM traces ORDER BY start_time DESC LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
 
 
-# Process-level singleton instance
-_instance: Optional[TraceDB] = None
+# ─── Module-level helpers ─────────────────────────────────────────────────────
+
+def _update_trace_totals(conn: sqlite3.Connection, trace_id: str) -> None:
+    """Recalculate trace aggregate metrics.  Called inside the writer thread."""
+    row = conn.execute(
+        """
+        SELECT
+            COUNT(*),
+            COALESCE(SUM(total_tokens), 0),
+            COALESCE(SUM(cost_usd), 0.0),
+            SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END)
+        FROM spans WHERE trace_id = ?
+        """,
+        (trace_id,),
+    ).fetchone()
+    if row:
+        count, tokens, cost, errors = row
+        conn.execute(
+            """
+            UPDATE traces SET
+                total_spans    = ?,
+                total_tokens   = ?,
+                total_cost_usd = ?,
+                error_count    = ?
+            WHERE trace_id = ?
+            """,
+            (count, tokens, cost, errors or 0, trace_id),
+        )
+        conn.commit()
+
+
+# ─── Process-level singletons ─────────────────────────────────────────────────
+
+_writers: Dict[Path, _TraceWriter] = {}
+_db_singleton: Optional[TraceDB] = None
+
+
+def _get_writer(db_path: Path) -> _TraceWriter:
+    resolved = db_path.resolve()
+    if resolved not in _writers:
+        _writers[resolved] = _TraceWriter(resolved)
+    return _writers[resolved]
 
 
 def get_trace_db(db_path: Optional[Path | str] = None) -> TraceDB:
-    global _instance
-    if _instance is None or db_path is not None:
-        _instance = TraceDB(db_path)
-    return _instance
+    global _db_singleton
+    if _db_singleton is None or db_path is not None:
+        _db_singleton = TraceDB(db_path)
+    return _db_singleton

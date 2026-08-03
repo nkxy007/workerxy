@@ -1,7 +1,17 @@
 """
 WorkerXY — EventBus Telemetry & Persistence Listener
-Subscribes to EventBus execution events and asynchronously writes full traces,
-spans, tool payloads, and token metrics to TraceDB.
+
+Subscribes to EventBus execution events and writes traces/spans to TraceDB.
+
+DESIGN NOTE:
+  All handlers are `async def` so the EventBus can schedule them as tasks via
+  create_task().  However, they no longer `await` any DB operation — TraceDB
+  write methods are synchronous fire-and-forget (queue.put).  This means each
+  handler completes in < 1µs, long before any event loop could close around it.
+
+  Result: no "Event loop is closed" / "coroutine ignored GeneratorExit" errors
+  regardless of whether the caller is the Textual TUI or Streamlit's ephemeral
+  run_async() loops.
 """
 from __future__ import annotations
 
@@ -51,14 +61,11 @@ class TraceListener:
         self._subscribed = True
         logger.debug("[TraceListener] Subscribed to EventBus telemetry events.")
 
-    async def initialize_db(self) -> None:
-        """Ensure database schema is created."""
-        await self.db.initialize()
-
     # ── Event Handlers ────────────────────────────────────────────────────────
+    # All methods are `async def` for EventBus compatibility but contain NO
+    # `await` calls — TraceDB.save_*/finish_* are synchronous fire-and-forget.
 
     async def _on_task_started(self, e: TaskStarted) -> None:
-        await self.initialize_db()
         self.active_trace_id = e.task_id
         session_id = e.session_id if e.session_id else e.source or "tui_session"
         await self.db.save_trace(
@@ -103,7 +110,6 @@ class TraceListener:
         trace_id = e.task_id or self.active_trace_id or "default_trace"
         self._node_trace_map[e.node_id] = trace_id
         kind = "tool" if e.kind == "tool_call" else "agent"
-
         await self.db.save_span(
             span_id=e.node_id,
             trace_id=trace_id,
@@ -119,7 +125,9 @@ class TraceListener:
         )
 
     async def _on_agent_finished(self, e: AgentFinished) -> None:
-        trace_id = self._node_trace_map.get(e.node_id, self.active_trace_id or "default_trace")
+        trace_id = self._node_trace_map.get(
+            e.node_id, self.active_trace_id or "default_trace"
+        )
         await self.db.finish_span(
             span_id=e.node_id,
             trace_id=trace_id,
@@ -132,7 +140,9 @@ class TraceListener:
         )
 
     async def _on_agent_failed(self, e: AgentFailed) -> None:
-        trace_id = self._node_trace_map.get(e.node_id, self.active_trace_id or "default_trace")
+        trace_id = self._node_trace_map.get(
+            e.node_id, self.active_trace_id or "default_trace"
+        )
         await self.db.finish_span(
             span_id=e.node_id,
             trace_id=trace_id,
@@ -144,7 +154,6 @@ class TraceListener:
     async def _on_tool_started(self, e: ToolStarted) -> None:
         trace_id = e.task_id or self.active_trace_id or "default_trace"
         self._node_trace_map[e.node_id] = trace_id
-
         await self.db.save_span(
             span_id=e.node_id,
             trace_id=trace_id,
@@ -157,7 +166,9 @@ class TraceListener:
         )
 
     async def _on_tool_completed(self, e: ToolCompleted) -> None:
-        trace_id = self._node_trace_map.get(e.node_id, self.active_trace_id or "default_trace")
+        trace_id = self._node_trace_map.get(
+            e.node_id, self.active_trace_id or "default_trace"
+        )
         await self.db.finish_span(
             span_id=e.node_id,
             trace_id=trace_id,
@@ -167,7 +178,9 @@ class TraceListener:
         )
 
     async def _on_tool_failed(self, e: ToolFailed) -> None:
-        trace_id = self._node_trace_map.get(e.node_id, self.active_trace_id or "default_trace")
+        trace_id = self._node_trace_map.get(
+            e.node_id, self.active_trace_id or "default_trace"
+        )
         await self.db.finish_span(
             span_id=e.node_id,
             trace_id=trace_id,

@@ -747,9 +747,13 @@ class AgentService:
                 estimated_cost=0.0,
                 final_output=full_response,
             ))
+            # Yield to the event loop so any in-flight EventBus handler tasks
+            # (TraceListener etc.) can execute before the Streamlit loop closes.
+            await asyncio.sleep(0)
 
         except Exception as e:
             await bus.publish(TaskFailed(task_id=task_id, error=str(e)))
+            await asyncio.sleep(0)   # same yield for error path
             raise
 
     def _extract_artifacts(self, session_id: str, response: str):
