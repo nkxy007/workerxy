@@ -16,7 +16,7 @@ filterwarnings("ignore", category=UserWarning)
 
 def main():
     valid_commands = ["cli", "headless", "discord", "slack", "ui", "mcp", "skill", "diagnose", "vault", "init",
-                      "start-cli", "start-headless", "start-gui", "start-all"]
+                      "start-cli", "start-headless", "start-gui", "start-all", "tui"]
                       
     if len(sys.argv) == 2 and sys.argv[1] in ("--version", "-v", "-V"):
         try:
@@ -28,13 +28,32 @@ def main():
         
     if len(sys.argv) < 2 or sys.argv[1] not in valid_commands:
         print(f"Usage: workerxy {{{','.join(valid_commands)}}} [options]")
+        print()
+        print("  tui          Launch the next-gen Textual UI (workerxy tui)")
+        print("  cli          Launch the standard interactive CLI")
+        print("  headless     Run as a headless agent (Discord/Slack/RabbitMQ)")
+        print("  ui           Launch the Streamlit web dashboard")
         sys.exit(1)
 
     command = sys.argv.pop(1)  # Remove the subcommand so existing parsers work cleanly
 
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-    if command == "cli":
+    if command == "tui":
+        try:
+            from net_deepagent_cli.tui.app import WorkerXYApp
+            app = WorkerXYApp()
+            app.run()
+        except ImportError as e:
+            print(
+                f"\n[tui] Textual is not installed.\n"
+                f"Run: conda run -n test_langchain_env pip install -e '.[tui]'\n"
+                f"Error: {e}"
+            )
+            sys.exit(1)
+        except KeyboardInterrupt:
+            logger.info("TUI stopped by user.")
+    elif command == "cli":
         from net_deepagent_cli.cli import main as cli_main
         cli_main()
     elif command == "init":

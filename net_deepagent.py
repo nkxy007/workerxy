@@ -867,7 +867,9 @@ async def create_network_agent(
             middleware=[log_before_calling_model, log_after_model, announce_tool_call, fallback_middleware] + (custom_middlewares or []),
         )
         
-        # Expose the raw LLM so the automata manager can bypass tool-calling when parsing schedules
+        # increase recursion limit (with_config returns a new object — must be re-assigned)
+        net_deep_agent = net_deep_agent.with_config({"recursion_limit": 250})
+        # Expose the raw LLM after wrapping so callers can access it
         net_deep_agent.raw_llm = main_model
         
         logger.info(f"Deep agent created successfully! Type: {type(net_deep_agent)}")

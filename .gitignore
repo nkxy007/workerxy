@@ -1,7 +1,40 @@
+# Credentials & Keys
 *creds.jso*
-__pycache*
-*_old.py
+*.key
+*.pem
 
-# uv
+# Python Bytecode & Cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*_old.py
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Package & Build Artifacts
+*.egg-info/
+build/
+dist/
+.python-version
+
+# Local Databases & Scratch Storage
+*.sqlite
+*.db
+*.sqlite3
+default.sqlite
+scratch/
+demos/
+test_docs/
+.skill_backups/
+
+# Temporary Test Scripts
+test_keys.py
+test_norm.py
+test_prompt.py
+test_script.py
+
+# Package Managers
 .venv/
 uv.lock

@@ -87,6 +87,12 @@ async def run_cli():
     bias_group.add_argument("--intelligence", action="store_true", help="Routing Bias: Prioritize the most capable model, disregarding cost")
     bias_group.add_argument("--reliability", action="store_true", help="Routing Bias: Prioritize models with highest uptime SLA")
     
+    parser.add_argument(
+        "--tui-enhanced",
+        action="store_true",
+        help="Launch the next-gen Textual UI instead of the standard interactive CLI.",
+    )
+
     args = parser.parse_args()
     
     # Determine routing bias
@@ -169,10 +175,31 @@ async def run_cli():
         )
         
         ui.print_message("Agent initialized successfully.", role="system")
-        
-        
-        # Step 2: Run interactive loop
-        await interactive_loop(agent, args, ui)
+
+        # Step 2: Run interactive loop OR next-gen TUI
+        if getattr(args, "tui_enhanced", False):
+            # Launch Textual TUI — agent feeds events through the shared EventBus
+            from net_deepagent_cli.tui.app import WorkerXYApp
+            from services.event_bus import get_event_bus
+            from net_deepagent_cli.tui.events.event_types import UserMessageReceived
+            from net_deepagent_cli.tui.services.ui_state import get_ui_state
+
+            # Pre-populate conversation with system status
+            bus = get_event_bus()
+
+            # Initialize Automata Manager for background task scheduling
+            from net_deepagent_cli.automata import AutomataManager
+            from tools_helpers.automata_tools import set_automata_manager
+            
+            automata_manager = AutomataManager(ui.agent_name, agent)
+            automata_manager.start()
+            set_automata_manager(automata_manager)
+
+            tui_app = WorkerXYApp(agent=agent, automata_manager=automata_manager)
+            await tui_app.run_async(mouse=False)
+        else:
+            # Standard interactive loop (unchanged)
+            await interactive_loop(agent, args, ui)
         
     except Exception as e:
         ui.print_message(f"Failed to start agent: {str(e)}", role="error")

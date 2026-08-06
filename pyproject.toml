@@ -58,6 +58,10 @@ eval = [
     "trulens-core",
     "trulens-providers-openai",
 ]
+tui = [
+    "textual>=1.0.0",
+    "networkx>=3.0",
+]
 
 [project.scripts]
 workerxy = "net_deepagent_cli.entrypoint:main"

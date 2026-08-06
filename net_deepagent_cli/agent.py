@@ -121,6 +121,13 @@ class WrappedAgent:
         async for chunk in self.base_agent.astream(state, **kwargs):
             yield chunk
 
+    async def astream_events(self, input_data: Dict[str, Any], version: str, **kwargs):
+        state = input_data.copy()
+        for middleware in self.middlewares:
+            state = await middleware(state)
+        async for event in self.base_agent.astream_events(state, version=version, **kwargs):
+            yield event
+
     async def ainvoke(self, input_data: Dict[str, Any], **kwargs):
         state = input_data.copy()
         for middleware in self.middlewares:

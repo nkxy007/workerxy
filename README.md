@@ -18,7 +18,7 @@ WorkerXY is a high-performance, agentic AI system designed to streamline network
 2. **Agent-to-Agent (A2A)**: Dynamically attach specialist agents at runtime via `/agents`.
 3. **A2A v1.0 Compliant Server**: Launch a full HTTP+JSON/REST server in headless mode to serve other agents as a service provider.
 4. **Third-Party Plugins**: Define custom subagents declaratively in JSON files for runtime extensibility. ([Plugin Guide](file:///workerxy/documentation/PLUGINS.md))
-5. **Streaming TUI**: Real-time token-streaming cockpit with rich formatting.
+5. **Streaming TUI**: Real-time token-streaming cockpit with rich formatting. ([Enhanced TUI Guide](net_deepagent_cli/tui/README.md))
 6. **Security Guardrails**: Mandatory approval for sensitive ops like shell/code execution.
 7. **Tool Announcements**: Real-time console feedback with human-readable descriptions for every tool call.
 
