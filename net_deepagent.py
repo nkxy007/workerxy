@@ -802,17 +802,6 @@ async def create_network_agent(
     _episodic_memory_agent["tools"] = memory_tools
     logger.info(f"episodic_memory_agent built with {len(memory_tools)} memory tools")
 
-    # --- Inject network-facts-and-procedures skill into all built-in subagents ---
-    # This org-specific skill (provisioned by `workerxy init`) contains network topology facts,
-    # runbooks, procedures, and access details needed by every subagent.
-    facts_skill_path = _get_facts_skill_path()
-    facts_skills = [facts_skill_path] if facts_skill_path else []
-    for sa in builtin_dict_subagents:
-        existing = sa.get("skills", [])
-        sa["skills"] = list(dict.fromkeys(existing + facts_skills))  # deduplicated, preserves order
-    if facts_skills:
-        logger.info(f"Injected network-facts-and-procedures into {len(builtin_dict_subagents)} built-in subagents")
-
     builtin_dict_subagents = [
         _LAN_subagent,
         _knowledge_acquisition_subagent,
@@ -825,6 +814,17 @@ async def create_network_agent(
         _fgs_agent,
         _episodic_memory_agent,
     ]
+
+    # --- Inject network-facts-and-procedures skill into all built-in subagents ---
+    # This org-specific skill (provisioned by `workerxy init`) contains network topology facts,
+    # runbooks, procedures, and access details needed by every subagent.
+    facts_skill_path = _get_facts_skill_path()
+    facts_skills = [facts_skill_path] if facts_skill_path else []
+    for sa in builtin_dict_subagents:
+        existing = sa.get("skills", [])
+        sa["skills"] = list(dict.fromkeys(existing + facts_skills))  # deduplicated, preserves order
+    if facts_skills:
+        logger.info(f"Injected network-facts-and-procedures into {len(builtin_dict_subagents)} built-in subagents")
 
     subagents = []
     if not authz or authz.is_admin or "design_interpretor" in authz.allowed_compiled_subagents:
