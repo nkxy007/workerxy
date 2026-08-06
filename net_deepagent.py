@@ -253,6 +253,26 @@ async def navigate_the_gui(url:str, question: str, browse_instruction:str="") ->
     return real_answer
 
 
+
+def _get_facts_skill_path() -> Optional[str]:
+    """Return the absolute path to the network-facts-and-procedures skill
+    provisioned by initializer.py in user configuration space, or None if not found.
+
+    This skill is org-specific (contains network topology facts, runbooks, IP ranges, etc.)
+    and lives exclusively at ~/.net-deepagent/net-agent/skills/network-facts-and-procedures/.
+    It is NOT part of the shared code repository.
+    """
+    skill_dir = Path.home() / ".net-deepagent" / "net-agent" / "skills" / "network-facts-and-procedures"
+    skill_md = skill_dir / "SKILL.md"
+    if skill_dir.is_dir() and skill_md.exists():
+        logger.info(f"[skills] network-facts-and-procedures found at {skill_dir}")
+        return str(skill_dir.absolute()) + "/"
+    logger.warning(
+        "[skills] network-facts-and-procedures not found — run 'workerxy init' to provision it"
+    )
+    return None
+
+
 def get_network_skills(skills_dir: Optional[str] = None, authz: Optional[Any] = None) -> List[str]:
     """Dynamically discover network-related skills by name matching and RBAC capability grants.
     
@@ -782,6 +802,17 @@ async def create_network_agent(
     _episodic_memory_agent["tools"] = memory_tools
     logger.info(f"episodic_memory_agent built with {len(memory_tools)} memory tools")
 
+    # --- Inject network-facts-and-procedures skill into all built-in subagents ---
+    # This org-specific skill (provisioned by `workerxy init`) contains network topology facts,
+    # runbooks, procedures, and access details needed by every subagent.
+    facts_skill_path = _get_facts_skill_path()
+    facts_skills = [facts_skill_path] if facts_skill_path else []
+    for sa in builtin_dict_subagents:
+        existing = sa.get("skills", [])
+        sa["skills"] = list(dict.fromkeys(existing + facts_skills))  # deduplicated, preserves order
+    if facts_skills:
+        logger.info(f"Injected network-facts-and-procedures into {len(builtin_dict_subagents)} built-in subagents")
+
     builtin_dict_subagents = [
         _LAN_subagent,
         _knowledge_acquisition_subagent,
@@ -828,6 +859,11 @@ async def create_network_agent(
             sa for sa in _third_party_subagents
             if sa.get("name") in authz.allowed_subagents or f"cap_third_party_{sa.get('name')}" in authz.capability_ids
         ]
+    # Inject network-facts-and-procedures into third-party subagents too
+    for sa in _third_party_subagents:
+        if isinstance(sa, dict):
+            existing = sa.get("skills", [])
+            sa["skills"] = list(dict.fromkeys(existing + facts_skills))
     subagents.extend(_third_party_subagents)
     logger.info(f"Loaded {len(_third_party_subagents)} third-party plugin subagent(s)")
 
