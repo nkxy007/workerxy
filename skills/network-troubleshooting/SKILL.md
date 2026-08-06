@@ -1,6 +1,6 @@
 ---
 name: network-troubleshooting
-description: Systematic methodology for diagnosing and resolving TCP/IP network connectivity issues, including physical layer problems, routing issues, DNS failures, application-layer problems, and performance degradation. Use when troubleshooting network outages, connectivity failures, slow performance, or any IP networking issues.
+description: Systematic methodology for diagnosing and resolving TCP/IP network connectivity issues, including physical layer problems, routing issues, LAN issues, TCP/IP layer 1 to layer 7 issues, DNS failures, application-layer problems, and performance degradation. Use when troubleshooting network outages, connectivity failures, slow performance, or any IP networking issues.Commands in this document are for referrence in every situation find appropriate command for the device you are troubleshooting.
 license: Apache-2.0
 metadata:
   author: network-troubleshooting-skill
@@ -30,7 +30,7 @@ Use this skill when:
 
 ### Core Principles
 
-1. **Follow a Structured Approach**: Use systematic methods (top-down, bottom-up, divide-and-conquer, or follow-the-path)
+1. **Follow a Structured Approach**: Use systematic methods (top-down, bottom-up, divide-and-conquer(best), or follow-the-path)
 2. **Document Everything**: Record symptoms, tests performed, results, and changes made
 3. **Start Simple**: Check basics first (cables, power, configuration) before complex issues
 4. **One Change at a Time**: Make incremental changes and test after each
@@ -144,8 +144,9 @@ Capture and analyze network packets.
 tcpdump -i eth0 -n host 10.1.1.1
 tcpdump -i eth0 port 80 -w capture.pcap
 ```
+if capture is done on device (cisco using Embedded packet capture, Juniper has its own way, palo alto has its own way, check for appropriate commands to do packet capture on that device, ...). it will very much help you to resolve the issue quickly. don't just dump traffic on device and download it, you can do it remotely using ssh.
 
-### Network Device Commands (Cisco)
+### Some Useful Network Device Commands (Cisco)
 
 ```
 show ip interface brief      # Interface status and IP addresses
@@ -158,6 +159,8 @@ show processes cpu          # CPU utilization
 show memory                 # Memory usage
 show ip access-lists        # Access control lists
 show ip nat translations    # NAT translations
+show spanning-tree
+show interface trunk
 ```
 
 ## Troubleshooting Approaches
@@ -289,6 +292,7 @@ Verify configuration on devices in path
 5. Check for routing loops
 6. Test with extended ping specifying source interface
 7. Verify ip classless is configured (if using default route)
+8. for public Ip verify originating provider via looking glass or whois websites.
 
 **Common Causes:**
 - Incorrect IP configuration
@@ -296,6 +300,7 @@ Verify configuration on devices in path
 - Routing protocol issues
 - Routing loops
 - ACL blocking traffic
+- routing via the wrong path
 
 ### Transport Layer (Layer 4) Issues
 
@@ -608,11 +613,8 @@ Lessons Learned: [What was learned]
 
 ## Additional Resources
 
-For detailed protocol-specific information, refer to:
-- `references/TCP-IP-PROTOCOLS.md` - Detailed TCP/IP protocol information
-- `references/COMMON-ISSUES.md` - Database of common issues and solutions
-- `references/VENDOR-SPECIFIC.md` - Vendor-specific commands and procedures
-- `scripts/network-test.sh` - Automated network testing script
+For detailed protocol-specific information, refer to Internet
+- Vendor-specific commands and procedures, refer to vendor documentation
 
 ## When to Escalate
 
