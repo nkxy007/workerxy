@@ -154,7 +154,7 @@ def search_internet(query: str, confidence: Optional[float] = None) -> str:
     logger.info(f"Searching the internet for: {query}")
     if confidence:
         logger.info(f"Confidence level encountered that triggered the use of this tool: {confidence}")
-    response = thinking_model.invoke(
+    response = gpt_5_4_mini_model.invoke(
         [HumanMessage(content=f"Search the internet for: {query}")],
         tools=[{"type":"web_search"}])
     result = f"Search results for '{query}' are: {response.content}"
