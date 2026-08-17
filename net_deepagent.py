@@ -157,7 +157,7 @@ def search_internet(query: str, confidence: Optional[float] = None) -> str:
     response = gpt_5_4_mini_model.invoke(
         [HumanMessage(content=f"Search the internet for: {query}")],
         tools=[{"type":"web_search"}])
-    result = f"Search results for '{query}' are: {response.content}"
+    result = f"Search results for '{query}' are: {response.content[1].get("text","")}"
     logger.debug(f"Local tool search_internet output: {result}")
     return result
 
