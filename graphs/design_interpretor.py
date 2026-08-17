@@ -10,7 +10,8 @@ from typing import Annotated, List, Optional, TypedDict
 import operator
 from pydantic import BaseModel, Field
 from langgraph.graph import START, END, StateGraph
-from langchain_core.messages import AnyMessage, HumanMessage, AIMessage, SystemMessage
+from langchain_core.messages import AnyMessage, HumanMessage, AIMessage, SystemMessage, ToolMessage
+from langchain_core.tools import tool
 from utils.ai_helper import AIHelper, get_models_config
 
 # ---------------------------------------------------------------------------
@@ -67,10 +68,32 @@ class DesignDocumentInfo(BaseModel):
     summary: str = Field(description="High-level summary of the design document content", default="")
 
 # ---------------------------------------------------------------------------
+# Table of Contents models  (ToC-aware document branch)
+# ---------------------------------------------------------------------------
+
+class ToCEntry(BaseModel):
+    """A single entry in the Table of Contents."""
+    chapter_title: str = Field(description="Chapter or subchapter title as it appears in the ToC")
+    page_number: Optional[int] = Field(description="Printed page number from the ToC (1-based)", default=None)
+    pdf_page_index: Optional[int] = Field(description="0-based PDF page index (derived from page_number)", default=None)
+    is_subchapter: bool = Field(description="True if this is a sub-section / subchapter", default=False)
+
+class TableOfContents(BaseModel):
+    """The Table of Contents extracted from the first pages of a PDF."""
+    found: bool = Field(description="True if a Table of Contents page was found", default=False)
+    has_page_numbers: bool = Field(description="True if ToC entries include printed page numbers", default=False)
+    entries: List[ToCEntry] = Field(description="List of chapter / subchapter entries", default=[])
+    toc_pdf_page: int = Field(description="0-based PDF page index where the ToC was found", default=0)
+
+# ---------------------------------------------------------------------------
 # Model used by the RAG extraction step in the document branch.
 # Override by setting the RAG_LLM environment variable, falls back to config.
 _config = get_models_config()
 RAG_LLM: str = os.environ.get("RAG_LLM", _config.get("rag_llm_image", "gpt-5-mini"))
+
+# ToC-aware reader constants
+TOC_SCAN_PAGES: int = 10      # Max PDF pages to scan when looking for a Table of Contents
+MAX_TOC_ITERATIONS: int = 10  # Max ReAct loop iterations in read_design_document_with_toc
 
 # ---------------------------------------------------------------------------
 # Comprehensive search topics for RAG-based document extraction
@@ -155,6 +178,9 @@ class InterpretorState(TypedDict):
     # Document branch
     document_path: Optional[str]
     document_result: Optional[DesignDocumentInfo]
+    # ToC-aware document branch
+    toc: Optional[TableOfContents]
+    matched_chapters: Optional[List[ToCEntry]]
     # Shared
     error: Optional[str]
     fresh_run: Optional[bool]
@@ -272,7 +298,7 @@ def route_by_input_type(state: InterpretorState) -> str:
     if state.get("cached_result_found"):
         return END
     if state.get("document_path"):
-        return "read_design_document"
+        return "read_table_of_contents"
     return "extract_context"
 
 # ---------------------------------------------------------------------------
@@ -576,6 +602,426 @@ def read_design_document(state: InterpretorState, config: RunnableConfig) -> dic
     }
 
 # ---------------------------------------------------------------------------
+# ToC-aware document branch: prompts, tool, and nodes
+# ---------------------------------------------------------------------------
+
+_TOC_EXTRACTION_SYSTEM_PROMPT = """\
+You are reading the first pages of a technical PDF design document.
+Find the Table of Contents if it exists. Extract every chapter and subchapter title together
+with its printed page number.
+- Set has_page_numbers=False if none of the entries carry a page number.
+- Return found=False if there is no Table of Contents at all.
+- Mark is_subchapter=True for subordinate entries (e.g. '3.1 IP Addressing').
+"""
+
+_CHAPTER_MAPPING_SYSTEM_PROMPT = """\
+You are given a Table of Contents from a PDF network design document and a user request.
+Identify which chapters or subchapters are most likely to contain information relevant to
+the user's request.
+- Return the exact chapter titles as they appear in the ToC.
+- If the user wants a full extraction of all network design data, select all technical chapters.
+- Skip chapters that are clearly non-technical: legal notices, revision history, glossary,
+  acronym lists, document history, index.
+- If unsure about a chapter, include it — over-reading is better than missing data.
+"""
+
+
+@tool
+def browse_document_chapter(
+    pdf_path: str,
+    chapter_title: str,
+    page_number: int,
+    pages_to_read: int = 6,
+    page_offset: int = 0,
+) -> str:
+    """Read a specific chapter from a PDF design document by page number.
+
+    Use this tool to navigate directly to a chapter using its Table of Contents page
+    number instead of reading the entire document. Returns the raw text of the chapter
+    pages. Call this tool once per relevant chapter or subchapter.
+
+    Args:
+        pdf_path:      Absolute path to the PDF file.
+        chapter_title: The chapter title from the Table of Contents (used for logging).
+        page_number:   The printed page number from the ToC (1-based, as printed in the doc).
+        pages_to_read: Number of pages to read starting from page_number (default 6).
+        page_offset:   Adjustment if PDF indices are shifted vs printed numbers
+                       (default 0; try +1 or -1 if pages look wrong).
+    Returns:
+        str: Extracted text with '--- Page N (Chapter: ...) ---' markers.
+    """
+    from langchain_community.document_loaders import PyPDFLoader
+
+    if not os.path.exists(pdf_path):
+        return f"Error: Document not found at '{pdf_path}'."
+    try:
+        loader = PyPDFLoader(pdf_path)
+        documents = loader.load()
+        # Convert 1-based printed page number to 0-based PDF index
+        pdf_index = max(0, page_number - 1 + page_offset)
+        end_index = min(pdf_index + pages_to_read, len(documents))
+        pages = documents[pdf_index:end_index]
+        if not pages:
+            return (
+                f"No pages found at PDF index {pdf_index} "
+                f"(page_number={page_number}, offset={page_offset}). "
+                f"Document has {len(documents)} pages."
+            )
+        parts = [
+            f"--- Page {pdf_index + i + 1} (Chapter: {chapter_title}) ---\n{page.page_content}"
+            for i, page in enumerate(pages)
+        ]
+        print(
+            f"[browse_chapter] '{chapter_title}' pg {page_number}: "
+            f"read {len(pages)} pages (PDF idx {pdf_index}–{end_index - 1})."
+        )
+        return "\n\n".join(parts)
+    except Exception as e:
+        return f"Error reading chapter '{chapter_title}' at page {page_number}: {e}"
+
+
+def read_table_of_contents(state: InterpretorState, config: RunnableConfig) -> dict:
+    """Scan the first TOC_SCAN_PAGES of the PDF to find and extract the Table of Contents.
+
+    If a usable ToC (found=True, has_page_numbers=True, >=2 entries) is found it is stored
+    in state['toc'] and routing proceeds to map_query_to_chapters.
+    If no usable ToC is found the state is unchanged and routing falls back to the existing
+    read_design_document node (RAG / page-by-page).
+    """
+    doc_path = state.get("document_path")
+    if not doc_path or not os.path.exists(doc_path):
+        return {
+            "error": f"Document not found: {doc_path}",
+            "messages": [AIMessage(content=f"Error: Document path '{doc_path}' not found.")],
+        }
+
+    configurable = config.get("configurable", {})
+    api_key = configurable.get("api_key") or os.environ.get("OPENAI_API_KEY")
+
+    from langchain_community.document_loaders import PyPDFLoader
+    from langchain_openai import ChatOpenAI
+
+    print(f"[ToC] Scanning first {TOC_SCAN_PAGES} pages of: {doc_path}")
+    loader = PyPDFLoader(doc_path)
+    documents = loader.load()
+
+    scan_pages = documents[:TOC_SCAN_PAGES]
+    first_pages_text = "\n\n".join(
+        f"=== PDF Page {i + 1} ===\n{page.page_content}"
+        for i, page in enumerate(scan_pages)
+    )
+
+    try:
+        toc_llm = ChatOpenAI(model=RAG_LLM, api_key=api_key)
+        toc_chain = toc_llm.with_structured_output(TableOfContents)
+        toc_result: TableOfContents = toc_chain.invoke([
+            SystemMessage(content=_TOC_EXTRACTION_SYSTEM_PROMPT),
+            HumanMessage(content=f"Here are the first pages of the document:\n\n{first_pages_text}"),
+        ])
+    except Exception as e:
+        print(f"[ToC] LLM extraction failed ({e}), falling back to RAG/page-by-page.")
+        return {}  # No toc in state → route_after_toc sends to read_design_document
+
+    usable = (
+        toc_result.found
+        and toc_result.has_page_numbers
+        and len(toc_result.entries) >= 2
+    )
+
+    if usable:
+        print(f"[ToC] Found usable ToC with {len(toc_result.entries)} entries.")
+        return {
+            "toc": toc_result,
+            "messages": [
+                AIMessage(content=(
+                    f"[ToC] Table of Contents detected with {len(toc_result.entries)} chapters. "
+                    "Will navigate by chapter."
+                ))
+            ],
+        }
+
+    reason = (
+        "not found" if not toc_result.found
+        else ("no page numbers" if not toc_result.has_page_numbers
+              else "fewer than 2 entries")
+    )
+    print(f"[ToC] No usable ToC ({reason}), falling back to RAG/page-by-page.")
+    return {}  # No toc → fallback
+
+
+def route_after_toc(state: InterpretorState) -> str:
+    """Conditional router after read_table_of_contents.
+
+    Routes to map_query_to_chapters when a usable ToC was found,
+    otherwise falls back to the existing RAG / page-by-page read_design_document node.
+    """
+    if state.get("error"):
+        return END
+    if state.get("toc"):
+        return "map_query_to_chapters"
+    return "read_design_document"
+
+
+class _ChapterMatch(BaseModel):
+    """Structured output for chapter-to-query mapping."""
+    matched_chapter_titles: List[str] = Field(
+        description=(
+            "List of chapter/subchapter titles from the ToC that are relevant to the "
+            "user's request. Include all technical chapters for a full extraction."
+        )
+    )
+
+
+def map_query_to_chapters(state: InterpretorState, config: RunnableConfig) -> dict:
+    """Map the user's request to specific ToC chapters.
+
+    Asks the LLM which chapters/subchapters in the Table of Contents are relevant to
+    what the user wants to extract. If at least one chapter matches, writes
+    state['matched_chapters'] for the ReAct reader. If nothing matches, falls back
+    to RAG / page-by-page.
+    """
+    toc: TableOfContents = state.get("toc")
+    if not toc:
+        return {}
+
+    configurable = config.get("configurable", {})
+    api_key = configurable.get("api_key") or os.environ.get("OPENAI_API_KEY")
+
+    # Use the original user message as the request description
+    user_request = "Extract all network design information from this document."
+    for msg in state.get("messages", []):
+        if isinstance(msg, HumanMessage):
+            user_request = str(msg.content)
+            break
+
+    toc_text = "\n".join(
+        f"{'  ' if entry.is_subchapter else ''}{entry.chapter_title} (page {entry.page_number})"
+        for entry in toc.entries
+    )
+
+    from langchain_openai import ChatOpenAI
+
+    try:
+        mapping_llm = ChatOpenAI(model=RAG_LLM, api_key=api_key)
+        mapping_chain = mapping_llm.with_structured_output(_ChapterMatch)
+        match_result: _ChapterMatch = mapping_chain.invoke([
+            SystemMessage(content=_CHAPTER_MAPPING_SYSTEM_PROMPT),
+            HumanMessage(content=(
+                f"User request: {user_request}\n\n"
+                f"Table of Contents:\n{toc_text}\n\n"
+                "Which chapters should be read?"
+            )),
+        ])
+        matched_titles = set(match_result.matched_chapter_titles)
+    except Exception as e:
+        print(f"[ToC] Chapter mapping failed ({e}), falling back to RAG/page-by-page.")
+        return {}
+
+    matched = [e for e in toc.entries if e.chapter_title in matched_titles]
+
+    if not matched:
+        print("[ToC] No chapters matched the query, falling back to RAG/page-by-page.")
+        return {}
+
+    print(f"[ToC] Mapped query to {len(matched)} chapters: {[e.chapter_title for e in matched]}")
+    return {
+        "matched_chapters": matched,
+        "messages": [
+            AIMessage(content=(
+                f"[ToC] Mapped request to {len(matched)} chapters: "
+                f"{', '.join(e.chapter_title for e in matched)}"
+            ))
+        ],
+    }
+
+
+def route_after_mapping(state: InterpretorState) -> str:
+    """Conditional router after map_query_to_chapters.
+
+    Routes to the ToC-guided ReAct reader when chapters were matched,
+    otherwise falls back to the existing RAG / page-by-page read_design_document node.
+    """
+    if state.get("error"):
+        return END
+    if state.get("matched_chapters"):
+        return "read_design_document_with_toc"
+    return "read_design_document"
+
+
+def read_design_document_with_toc(state: InterpretorState, config: RunnableConfig) -> dict:
+    """ReAct agent loop that reads design document chapters via browse_document_chapter.
+
+    Activates when a usable ToC exists AND at least one chapter was mapped to the user's
+    request. The LLM iteratively calls browse_document_chapter for each matched chapter
+    (and may follow cross-references to others). After all chapters are read it runs the
+    same trustcall structured extractor used by the fallback path to produce
+    DesignDocumentInfo.
+    """
+    doc_path = state.get("document_path")
+    toc: TableOfContents = state.get("toc")
+    matched_chapters: list = state.get("matched_chapters", [])
+
+    if not doc_path or not os.path.exists(doc_path):
+        return {
+            "error": f"Document not found: {doc_path}",
+            "messages": [AIMessage(content=f"Error: Document path '{doc_path}' not found.")],
+        }
+
+    configurable = config.get("configurable", {})
+    api_key = configurable.get("api_key") or os.environ.get("OPENAI_API_KEY")
+
+    from langchain_openai import ChatOpenAI
+    from trustcall import create_extractor
+
+    # ── Build system prompt ────────────────────────────────────────────────────
+    chapters_text = "\n".join(
+        f"  - {ch.chapter_title} (page {ch.page_number})" for ch in matched_chapters
+    )
+    full_toc_text = (
+        "\n".join(
+            f"{'  ' if ch.is_subchapter else ''}{ch.chapter_title} — page {ch.page_number}"
+            for ch in toc.entries
+        )
+        if toc else ""
+    )
+
+    system_prompt = (
+        f"You are reading a network design document at: {doc_path}\n\n"
+        f"Full Table of Contents:\n{full_toc_text}\n\n"
+        "The following chapters have been identified as relevant to the user's request:\n"
+        f"{chapters_text}\n\n"
+        "Instructions:\n"
+        "- Use the browse_document_chapter tool to read each relevant chapter in order.\n"
+        "- Read every chapter listed above.\n"
+        "- If you find cross-references to other chapters while reading (e.g. 'see Chapter 5'),"
+        " call the tool for those chapters too.\n"
+        "- Do NOT re-read a chapter or page range you have already read.\n"
+        "- Prioritise: device inventory, hostnames, IP addressing, VLANs, routing protocols,"
+        " management services, physical links.\n"
+        "- Skip clearly non-technical chapters (legal, revision history, glossary, index).\n"
+        "- When you have read all relevant chapters, stop calling tools."
+    )
+
+    llm = ChatOpenAI(model=RAG_LLM, api_key=api_key)
+    llm_with_tools = llm.bind_tools([browse_document_chapter])
+
+    messages = [
+        SystemMessage(content=system_prompt),
+        HumanMessage(content=(
+            f"Please read all relevant chapters from {doc_path} using "
+            "the browse_document_chapter tool. Start with the matched chapters "
+            "listed in the system prompt."
+        )),
+    ]
+
+    read_page_starts: set = set()  # guard: skip already-read page anchors
+    iterations = 0
+
+    # ── ReAct loop ─────────────────────────────────────────────────────────────
+    while iterations < MAX_TOC_ITERATIONS:
+        iterations += 1
+        print(f"[ToC ReAct] Iteration {iterations}/{MAX_TOC_ITERATIONS}...")
+
+        response = llm_with_tools.invoke(messages)
+        messages.append(response)
+
+        tool_calls = getattr(response, "tool_calls", None)
+        if not tool_calls:
+            print(f"[ToC ReAct] LLM finished after {iterations} iterations.")
+            break
+
+        for tc in tool_calls:
+            if tc["name"] != "browse_document_chapter":
+                continue
+            args = tc["args"]
+            page_num = args.get("page_number", 0)
+            chapter_title = args.get("chapter_title", "?")
+
+            if page_num in read_page_starts:
+                tool_content = (
+                    f"[Skipped] Chapter '{chapter_title}' at page {page_num} "
+                    "was already read."
+                )
+                print(f"[ToC ReAct] Skipping already-read page {page_num} ({chapter_title}).")
+            else:
+                read_page_starts.add(page_num)
+                tool_content = browse_document_chapter.invoke(args)
+
+            messages.append(ToolMessage(
+                content=tool_content,
+                tool_call_id=tc["id"],
+            ))
+
+    print(
+        f"[ToC ReAct] Complete. {len(read_page_starts)} unique chapter starts read "
+        f"over {iterations} iterations."
+    )
+
+    # ── Structured extraction from gathered chapter texts ──────────────────────
+    chapter_texts = [
+        msg.content
+        for msg in messages
+        if isinstance(msg, ToolMessage) and not msg.content.startswith("[Skipped]")
+    ]
+    combined_text = "\n\n---\n\n".join(chapter_texts)
+
+    llm_extractor = ChatOpenAI(model=RAG_LLM, api_key=api_key)
+    schema_extractor = create_extractor(
+        llm_extractor,
+        tools=[DesignDocumentInfo],
+        tool_choice="DesignDocumentInfo",
+    )
+
+    try:
+        resp = schema_extractor.invoke({
+            "messages": [HumanMessage(
+                f"Extract all network design details from the following chapter excerpts "
+                f"of a design document.\n\n{combined_text}"
+            )]
+        })
+        if resp.get("responses") and isinstance(resp["responses"][0], DesignDocumentInfo):
+            doc_result = resp["responses"][0]
+        else:
+            doc_result = DesignDocumentInfo(
+                summary=f"Partial extraction from {os.path.basename(doc_path)} (ToC-guided)"
+            )
+    except Exception as e:
+        print(f"[ToC ReAct] Structured extraction failed: {e}")
+        doc_result = DesignDocumentInfo(
+            summary=f"Extraction error for {os.path.basename(doc_path)}: {e}"
+        )
+
+    # ── Cache (same location as read_design_document fallback) ─────────────────
+    basename = os.path.basename(doc_path)
+    cache_dir = os.path.expanduser("~/.net-deepagent/design")
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_path = os.path.join(cache_dir, f"{basename}.json")
+    try:
+        with open(cache_path, "w") as f:
+            json.dump(doc_result.model_dump(), f, indent=2)
+    except Exception as cache_err:
+        print(f"Failed to save cache to {cache_path}: {cache_err}")
+
+    summary_msg = (
+        f"Design Document Analysis Complete "
+        f"(ToC-guided, {len(read_page_starts)} chapters read).\n"
+        f"Site: {doc_result.site_name or 'Unknown'} | "
+        f"Location: {doc_result.location or 'N/A'}\n"
+        f"Devices: {len(doc_result.devices)}, "
+        f"Links: {len(doc_result.links)}, "
+        f"Protocols: {len(doc_result.protocols)}\n"
+        f"Routing protocols: {', '.join(doc_result.routing_protocols or []) or 'N/A'}\n"
+        f"VLANs: {doc_result.vlans or 'N/A'}\n"
+        f"Summary: {doc_result.summary}"
+    )
+    print(summary_msg)
+    return {
+        "document_result": doc_result,
+        "messages": [AIMessage(content=summary_msg)],
+    }
+
+
+# ---------------------------------------------------------------------------
 # Build the Graph
 # ---------------------------------------------------------------------------
 
@@ -589,27 +1035,51 @@ workflow.add_node("extract_context", extract_context)
 workflow.add_node("interpret_image", interpret_image)
 workflow.add_node("parse_structured_data", parse_structured_data)
 
-# Document branch node
-workflow.add_node("read_design_document", read_design_document)
+# Document branch nodes
+workflow.add_node("read_table_of_contents", read_table_of_contents)      # NEW — ToC scanner
+workflow.add_node("map_query_to_chapters", map_query_to_chapters)          # NEW — query mapper
+workflow.add_node("read_design_document_with_toc", read_design_document_with_toc)  # NEW — ReAct reader
+workflow.add_node("read_design_document", read_design_document)            # existing — RAG/page-by-page fallback
 
-# Edges
+# ── Shared entry ─────────────────────────────────────────────────────────────
 workflow.add_edge(START, "detect_input_type")
 workflow.add_conditional_edges(
     "detect_input_type",
     route_by_input_type,
     {
         "extract_context": "extract_context",
-        "read_design_document": "read_design_document",
+        "read_table_of_contents": "read_table_of_contents",
         END: END,
     }
 )
 
-# Image branch
+# ── Image branch ─────────────────────────────────────────────────────────────
 workflow.add_edge("extract_context", "interpret_image")
 workflow.add_edge("interpret_image", "parse_structured_data")
 workflow.add_edge("parse_structured_data", END)
 
-# Document branch
+# ── Document branch (ToC-aware path) ─────────────────────────────────────────
+workflow.add_conditional_edges(
+    "read_table_of_contents",
+    route_after_toc,
+    {
+        "map_query_to_chapters": "map_query_to_chapters",
+        "read_design_document": "read_design_document",
+        END: END,
+    }
+)
+workflow.add_conditional_edges(
+    "map_query_to_chapters",
+    route_after_mapping,
+    {
+        "read_design_document_with_toc": "read_design_document_with_toc",
+        "read_design_document": "read_design_document",
+        END: END,
+    }
+)
+workflow.add_edge("read_design_document_with_toc", END)
+
+# ── Document branch (RAG / page-by-page fallback) ─────────────────────────────
 workflow.add_edge("read_design_document", END)
 
 design_interpretor_graph = workflow.compile()
@@ -621,14 +1091,19 @@ design_interpretor_graph = workflow.compile()
 def get_design_interpretor_subagent(model_name: str = "openai", api_key: str = None):
     """Return a CompiledSubAgent configuration.
 
-    The subagent now supports two input types:
+    The subagent supports two input types:
     - Network diagram images (.png, .jpg, .jpeg): extracted via vision model,
       returns a FullDesign with devices, links, protocols and summary.
-    - PDF design documents (.pdf): extracted via RAG + structured schema,
-      returns a DesignDocumentInfo with site info, devices, VLANs, routing
-      protocols (OSPF, BGP, MPLS, VXLAN, EVPN, SD-WAN, tunnels, ...) and more.
+    - PDF design documents (.pdf): uses a three-stage intelligent reading pipeline:
+        1. read_table_of_contents — scans the first 10 pages for a Table of Contents.
+        2. map_query_to_chapters  — maps the user's request to specific chapters.
+        3. read_design_document_with_toc — ReAct loop: LLM calls browse_document_chapter
+           to read targeted chapters, then runs structured extraction.
+        Falls back to RAG + page-by-page extraction if no usable ToC is found
+        or no chapters can be matched to the query.
 
     Provide the absolute file path in your prompt message.
+    Include '--fresh' to ignore cached results and force a new extraction.
     """
     if api_key is None:
         api_key = os.environ.get("OPENAI_API_KEY")
@@ -638,10 +1113,13 @@ def get_design_interpretor_subagent(model_name: str = "openai", api_key: str = N
         "description": (
             "Specialized agent that reads network design inputs and converts them into structured data. "
             "Supports: (1) network diagram images (.png/.jpg/.jpeg) — returns devices, links, protocols and summary; "
-            "(2) PDF design documents (.pdf) — returns site info, devices, management IPs, VLANs, routing protocols "
+            "(2) PDF design documents (.pdf) — intelligently reads the Table of Contents first, maps the request to "
+            "relevant chapters, then navigates directly to those chapters like a human engineer would. "
+            "Falls back to full-document RAG extraction when no Table of Contents is available. "
+            "Extracts: site info, devices, management IPs, VLANs, routing protocols "
             "(OSPF, BGP, MPLS, EVPN, VXLAN, SD-WAN, GRE/IPsec tunnels, ...), links and a full summary. "
             "Provide the absolute path to the file in your prompt. "
-            "To force a fresh interpretation and ignore cached results, include the flag '--fresh' in your prompt."
+            "Include '--fresh' in your prompt to bypass the cache and force a fresh extraction."
         ),
         "runnable": design_interpretor_graph.with_config({
             "configurable": {
