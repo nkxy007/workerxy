@@ -297,6 +297,23 @@ def test_load_document_docx(tmp_path):
     print("DOCX loading test: PASS")
 
 
+def test_subagent_rag_config_forwarding():
+    """Verify get_design_interpretor_subagent properly embeds rag_llm and rag_embedding in config."""
+    from graphs.design_interpretor import get_design_interpretor_subagent
+
+    subagent = get_design_interpretor_subagent(
+        model_name="claude-sonnet-4-5-20250929",
+        rag_llm="gemini-3.0-flash",
+        rag_embedding="models/embedding-001",
+    )
+    assert subagent["name"] == "design_interpretor"
+    config = subagent["runnable"].config.get("configurable", {})
+    assert config.get("rag_llm") == "gemini-3.0-flash"
+    assert config.get("rag_embedding") == "models/embedding-001"
+    assert config.get("model_name") == "claude-sonnet-4-5-20250929"
+    print("Subagent RAG config forwarding test: PASS")
+
+
 # ---------------------------------------------------------------------------
 # Standalone runner
 # ---------------------------------------------------------------------------
@@ -306,6 +323,7 @@ async def _run_all():
     test_detect_input_type_docx()
     test_rag_model_resolution(pytest.MonkeyPatch())
     test_multi_provider_llm_factory_integration()
+    test_subagent_rag_config_forwarding()
     await test_design_interpretor_image_branch()
     await test_design_interpretor_document_branch()
 
