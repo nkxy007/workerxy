@@ -305,13 +305,17 @@ class AgentService:
             f"router_enabled={target_router_enabled}"
         )
 
+        # Set RAG env vars so get_rag_model_name() picks them up at inference time
+        if target_rag_llm:
+            os.environ["RAG_LLM"] = target_rag_llm
+        if target_rag_embedding:
+            os.environ["RAG_EMBEDDING"] = target_rag_embedding
+
         agent_instance = await create_network_agent(
             mcp_server_urls=self.mcp_server_urls,
             main_model_name=target_main_model,
             subagent_model_name=target_subagent_model,
             design_model_name=target_design_model,
-            rag_llm=target_rag_llm,
-            rag_embedding=target_rag_embedding,
             custom_system_prompt=custom_system_prompt or self.custom_system_prompt,
             extra_tools=self.a2a_tools,
             llm_proxy_base_url=llm_proxy_base_url,
