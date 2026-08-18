@@ -480,7 +480,7 @@ async def create_network_agent(
     evaluator_model: Optional[str] = None,
     history_feedback: bool = False,
     authz: Optional[AuthorizedResourceSet] = None,
-
+    recursion_limit: Optional[int] = None,
 ):
     """
     Create and configure the network deep agent with subagents.
@@ -746,6 +746,12 @@ async def create_network_agent(
         _router = None
         
     design_model = _resolve_model(design_model_name, multi_purpose_model)
+    effective_recursion_limit = (
+        recursion_limit
+        if recursion_limit is not None
+        else int(os.environ.get("AGENT_RECURSION_LIMIT", "250"))
+    )
+    os.environ["AGENT_RECURSION_LIMIT"] = str(effective_recursion_limit)
 
     # Integrate the design interpreter as a compiled subagent
     from graphs.design_interpretor import get_design_interpretor_subagent
@@ -760,7 +766,7 @@ async def create_network_agent(
     datacentre_subagent = get_datacenter_subagent(
         tools=datacenter_tools + [search_internet, user_clarification_and_action_tool],
     )
-    logger.info(f"datacentre_subagent built with {len(datacenter_tools)} datacenter tools")
+    logger.info(f"datacentre_subagent built with {len(datacenter_tools)} datacenter tools (recursion_limit={effective_recursion_limit})")
 
     from subagents import (
         nms_browser_agent,
@@ -908,11 +914,11 @@ async def create_network_agent(
         )
         
         # increase recursion limit (with_config returns a new object — must be re-assigned)
-        net_deep_agent = net_deep_agent.with_config({"recursion_limit": 250})
+        net_deep_agent = net_deep_agent.with_config({"recursion_limit": effective_recursion_limit})
         # Expose the raw LLM after wrapping so callers can access it
         net_deep_agent.raw_llm = main_model
         
-        logger.info(f"Deep agent created successfully! Type: {type(net_deep_agent)}")
+        logger.info(f"Deep agent created successfully! Type: {type(net_deep_agent)}, recursion_limit={effective_recursion_limit}")
         logger.debug(f"Agent has astream: {hasattr(net_deep_agent, 'astream')}")
     except Exception as e:
         logger.error(f"Failed to create deep agent: {e}", exc_info=True)

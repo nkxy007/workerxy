@@ -311,7 +311,25 @@ def test_subagent_rag_config_forwarding():
     assert config.get("rag_llm") == "gemini-3.0-flash"
     assert config.get("rag_embedding") == "models/embedding-001"
     assert config.get("model_name") == "claude-sonnet-4-5-20250929"
+    assert subagent["runnable"].config.get("recursion_limit") == 250
     print("Subagent RAG config forwarding test: PASS")
+
+
+def test_subagent_recursion_limit_configuration():
+    """Verify both compiled subagents properly configure custom recursion limits."""
+    from graphs.design_interpretor import get_design_interpretor_subagent
+    from graphs.network_operator.subagent_bridge import get_datacenter_subagent
+
+    # 1. Custom recursion limit on design interpretor
+    di_subagent = get_design_interpretor_subagent(recursion_limit=500)
+    assert di_subagent["runnable"].config.get("recursion_limit") == 500
+
+    # 2. Custom recursion limit on datacentre subagent
+    dc_subagent = get_datacenter_subagent(tools=[], recursion_limit=500)
+    # The middle runnable in the pipeline is the compiled graph with recursion_limit bound
+    middle_step = dc_subagent["runnable"].middle[0]
+    assert middle_step.config.get("recursion_limit") == 500
+    print("Subagent custom recursion limit test: PASS")
 
 
 # ---------------------------------------------------------------------------
@@ -324,6 +342,7 @@ async def _run_all():
     test_rag_model_resolution(pytest.MonkeyPatch())
     test_multi_provider_llm_factory_integration()
     test_subagent_rag_config_forwarding()
+    test_subagent_recursion_limit_configuration()
     await test_design_interpretor_image_branch()
     await test_design_interpretor_document_branch()
 

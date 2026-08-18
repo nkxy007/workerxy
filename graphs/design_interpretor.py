@@ -1188,6 +1188,7 @@ def get_design_interpretor_subagent(
     api_key: str = None,
     rag_llm: str = None,
     rag_embedding: str = None,
+    recursion_limit: Optional[int] = None,
     **kwargs: Any,
 ):
     """Return a CompiledSubAgent configuration.
@@ -1208,6 +1209,11 @@ def get_design_interpretor_subagent(
     """
     resolved_rag_llm = rag_llm or kwargs.get("rag_llm")
     resolved_rag_embedding = rag_embedding or kwargs.get("rag_embedding")
+    resolved_recursion_limit = (
+        recursion_limit
+        if recursion_limit is not None
+        else kwargs.get("recursion_limit", int(os.environ.get("AGENT_RECURSION_LIMIT", "250")))
+    )
 
     configurable_dict = {
         "model_name": model_name,
@@ -1222,7 +1228,7 @@ def get_design_interpretor_subagent(
     return {
         "name": "design_interpretor",
         "description": (
-            "Specialized agent that reads network design inputs and converts them into structured data. "
+            "Specialized agent that reads network design documents and converts them into structured data. "
             "Supports: (1) network diagram images (.png/.jpg/.jpeg) — returns devices, links, protocols and summary; "
             "(2) PDF & Word design documents (.pdf/.docx/.doc) — intelligently reads the Table of Contents first, maps the request to "
             "relevant chapters, then navigates directly to those chapters like a human engineer would. "
@@ -1233,7 +1239,8 @@ def get_design_interpretor_subagent(
             "Include '--fresh' in your prompt to bypass the cache and force a fresh extraction."
         ),
         "runnable": design_interpretor_graph.with_config({
-            "configurable": configurable_dict
+            "configurable": configurable_dict,
+            "recursion_limit": resolved_recursion_limit,
         })
     }
 

@@ -199,13 +199,18 @@ class TraceDB:
         self,
         trace_id: str,
         session_id: str = "default",
-        task_input: str = "",
+        task_input: Any = "",
         source: str = "workerxy",
         status: str = "running",
         start_time: Optional[float] = None,
     ) -> None:
         """Create or upsert a trace record. Returns immediately."""
         start = start_time if start_time is not None else time.time()
+        input_str = (
+            json.dumps(task_input, default=str)
+            if isinstance(task_input, (dict, list))
+            else (str(task_input) if task_input is not None else "")
+        )
         self._writer.put((
             """
             INSERT INTO traces
@@ -217,7 +222,7 @@ class TraceDB:
                 task_input = excluded.task_input,
                 status     = excluded.status
             """,
-            (trace_id, session_id, task_input, source, status, start),
+            (trace_id, session_id, input_str, source, status, start),
         ))
 
     async def save_span(
@@ -237,11 +242,11 @@ class TraceDB:
         """Create or upsert a span record. Returns immediately."""
         start = start_time if start_time is not None else time.time()
         input_str = (
-            json.dumps(input_payload)
+            json.dumps(input_payload, default=str)
             if isinstance(input_payload, (dict, list))
             else (str(input_payload) if input_payload is not None else None)
         )
-        meta_str = json.dumps(metadata) if metadata else None
+        meta_str = json.dumps(metadata, default=str) if metadata else None
 
         def _job(conn: sqlite3.Connection) -> None:
             conn.execute(
@@ -273,7 +278,7 @@ class TraceDB:
         trace_id: str,
         status: str = "done",
         output_payload: Optional[Any] = None,
-        error_message: Optional[str] = None,
+        error_message: Optional[Any] = None,
         prompt_tokens: int = 0,
         completion_tokens: int = 0,
         cost_usd: float = 0.0,
@@ -282,10 +287,11 @@ class TraceDB:
         """Finalise a span with metrics and output. Returns immediately."""
         end = end_time if end_time is not None else time.time()
         output_str = (
-            json.dumps(output_payload)
+            json.dumps(output_payload, default=str)
             if isinstance(output_payload, (dict, list))
             else (str(output_payload) if output_payload is not None else None)
         )
+        err_str = str(error_message) if error_message is not None else None
         total_tokens = prompt_tokens + completion_tokens
 
         def _job(conn: sqlite3.Connection) -> None:
@@ -310,7 +316,7 @@ class TraceDB:
                 WHERE span_id = ?
                 """,
                 (status, end, duration, prompt_tokens, completion_tokens,
-                 total_tokens, cost_usd, output_str, error_message, span_id),
+                 total_tokens, cost_usd, output_str, err_str, span_id),
             )
             conn.commit()
             _update_trace_totals(conn, trace_id)
@@ -321,12 +327,18 @@ class TraceDB:
         self,
         trace_id: str,
         status: str = "done",
-        task_output: Optional[str] = None,
-        error_message: Optional[str] = None,
+        task_output: Optional[Any] = None,
+        error_message: Optional[Any] = None,
         end_time: Optional[float] = None,
     ) -> None:
         """Mark a trace as completed/failed. Returns immediately."""
         end = end_time if end_time is not None else time.time()
+        output_str = (
+            json.dumps(task_output, default=str)
+            if isinstance(task_output, (dict, list))
+            else (str(task_output) if task_output is not None else None)
+        )
+        err_str = str(error_message) if error_message is not None else None
 
         def _job(conn: sqlite3.Connection) -> None:
             row = conn.execute(
@@ -344,7 +356,7 @@ class TraceDB:
                     error_message    = COALESCE(?, error_message)
                 WHERE trace_id = ?
                 """,
-                (status, end, duration, task_output, error_message, trace_id),
+                (status, end, duration, output_str, err_str, trace_id),
             )
             conn.commit()
             _update_trace_totals(conn, trace_id)

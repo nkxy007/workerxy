@@ -191,15 +191,22 @@ class AgentService:
         logger.info("Creating network agent...")
         try:
             logger.debug("Calling create_network_agent()...")
+            if self.default_rag_llm:
+                os.environ["RAG_LLM"] = self.default_rag_llm
+            if self.default_rag_embedding:
+                os.environ["RAG_EMBEDDING"] = self.default_rag_embedding
+
+            from net_deepagent_cli.middleware_manager import DynamicMiddlewareRegistry
+            custom_registry = DynamicMiddlewareRegistry(agent_name="net_deepagent", main_model_name=self.default_main_model)
+
             self.agent = await create_network_agent(
                 mcp_server_urls=self.mcp_server_urls,
                 main_model_name=self.default_main_model,
                 subagent_model_name=self.default_subagent_model,
                 design_model_name=self.default_design_model,
-                rag_llm=self.default_rag_llm,
-                rag_embedding=self.default_rag_embedding,
                 custom_system_prompt=self.custom_system_prompt,
                 extra_tools=self.a2a_tools,
+                custom_middlewares=[custom_registry],
                 llm_proxy_base_url=llm_proxy_base_url,
                 llm_proxy_ssl_verify=llm_proxy_ssl_verify,
                 router_enabled=self.router_enabled,
@@ -311,6 +318,10 @@ class AgentService:
         if target_rag_embedding:
             os.environ["RAG_EMBEDDING"] = target_rag_embedding
 
+        # Initialize dynamic middleware registry so UI middleware toggles (e.g. Tool Call Monitor) are active
+        from net_deepagent_cli.middleware_manager import DynamicMiddlewareRegistry
+        custom_registry = DynamicMiddlewareRegistry(agent_name="net_deepagent", main_model_name=target_main_model)
+
         agent_instance = await create_network_agent(
             mcp_server_urls=self.mcp_server_urls,
             main_model_name=target_main_model,
@@ -318,6 +329,7 @@ class AgentService:
             design_model_name=target_design_model,
             custom_system_prompt=custom_system_prompt or self.custom_system_prompt,
             extra_tools=self.a2a_tools,
+            custom_middlewares=[custom_registry],
             llm_proxy_base_url=llm_proxy_base_url,
             llm_proxy_ssl_verify=llm_proxy_ssl_verify,
             router_enabled=target_router_enabled,
@@ -639,7 +651,9 @@ class AgentService:
             session_id=session_id,
         ))
 
-        config = {}
+        config = {
+            "recursion_limit": int(os.environ.get("AGENT_RECURSION_LIMIT", "250")),
+        }
         if tool_tracker is not None:
             config["callbacks"] = [tool_tracker]
 
@@ -758,7 +772,15 @@ class AgentService:
                             msgs = list(out["messages"])
                             last = msgs[-1] if msgs else None
                             if last:
-                                full_response = getattr(last, "content", str(last))
+                                raw_content = getattr(last, "content", str(last))
+                                if isinstance(raw_content, list):
+                                    text_parts = [
+                                        item.get("text", "") if isinstance(item, dict) else str(item)
+                                        for item in raw_content
+                                    ]
+                                    full_response = "\n".join(filter(None, text_parts))
+                                else:
+                                    full_response = str(raw_content) if raw_content is not None else ""
 
                     await bus.publish(AgentFinished(
                         node_id=run_id,

@@ -118,6 +118,8 @@ def get_datacenter_subagent(
     tools: list,
     cfg: NetworkOperatorConfig = DEFAULT_CONFIG,
     interrupt_before_destructive: bool = False,
+    recursion_limit: Optional[int] = None,
+    **kwargs: Any,
 ) -> dict:
     """
     Build and return a compiled-subagent configuration dict for net_deepagent.py.
@@ -150,6 +152,8 @@ def get_datacenter_subagent(
             Set True to pause the graph for human approval before destructive
             steps (changes to live network devices).  Default False for
             subagent mode — the orchestrating agent handles the approval flow.
+        recursion_limit:
+            Maximum graph recursion limit. Defaults to AGENT_RECURSION_LIMIT env var (250).
 
     Returns:
         dict with keys ``name``, ``description``, ``runnable``.
@@ -163,11 +167,19 @@ def get_datacenter_subagent(
         )
         # Pass to create_deep_agent(..., subagents=[..., dc_subagent])
     """
+    import os
+    resolved_recursion_limit = (
+        recursion_limit
+        if recursion_limit is not None
+        else kwargs.get("recursion_limit", int(os.environ.get("AGENT_RECURSION_LIMIT", "250")))
+    )
+
     logger.info(
-        "Building datacentre_subagent | model=%s | tools=%d | interrupt=%s",
+        "Building datacentre_subagent | model=%s | tools=%d | interrupt=%s | recursion_limit=%d",
         cfg.reasoning_model,
         len(tools),
         interrupt_before_destructive,
+        resolved_recursion_limit,
     )
 
     # checkpointer=False: in subagent mode the parent agent owns thread state.
@@ -182,7 +194,7 @@ def get_datacenter_subagent(
 
     runnable = (
         RunnableLambda(_extract_problem)
-        | compiled_graph
+        | compiled_graph.with_config({"recursion_limit": resolved_recursion_limit})
         | RunnableLambda(_format_output)
     )
 
