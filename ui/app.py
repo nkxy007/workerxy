@@ -424,6 +424,14 @@ if 'previous_main_model' not in st.session_state:
     st.session_state.previous_main_model = agent_service.get_default_models()['main_model']
 if 'previous_subagent_model' not in st.session_state:
     st.session_state.previous_subagent_model = agent_service.get_default_models().get('subagent_model', agent_service.get_available_models()[0] if agent_service.get_available_models() else None)
+if 'selected_rag_llm' not in st.session_state:
+    st.session_state.selected_rag_llm = os.environ.get("RAG_LLM", getattr(agent_service, "default_rag_llm", "gpt-5-mini"))
+if 'previous_rag_llm' not in st.session_state:
+    st.session_state.previous_rag_llm = st.session_state.selected_rag_llm
+if 'selected_rag_embedding' not in st.session_state:
+    st.session_state.selected_rag_embedding = os.environ.get("RAG_EMBEDDING", getattr(agent_service, "default_rag_embedding", "text-embedding-3-small"))
+if 'previous_rag_embedding' not in st.session_state:
+    st.session_state.previous_rag_embedding = st.session_state.selected_rag_embedding
 if 'uploaded_docs' not in st.session_state:
     st.session_state.uploaded_docs = []
 if 'uploaded_diagrams' not in st.session_state:
@@ -440,6 +448,8 @@ if 'agent_initialized' not in st.session_state:
                 authz=authz,
                 main_model=st.session_state.selected_model,
                 subagent_model=st.session_state.selected_subagent_model,
+                rag_llm=st.session_state.selected_rag_llm,
+                rag_embedding=st.session_state.selected_rag_embedding,
             ))
             st.session_state.agent_initialized = True
             logger.info("Agent initialized successfully for session!")
@@ -949,6 +959,59 @@ with st.sidebar:
         )
     else:
         std_selected_subagent = sub_selection
+
+    # RAG / Document Interpretor LLM selection
+    rag_idx = available_models.index(st.session_state.previous_rag_llm) if st.session_state.previous_rag_llm in base_models else 0
+    if rag_idx == 0 and not st.session_state.previous_rag_llm:
+        rag_idx = 1 if len(base_models) > 0 else 0
+
+    rag_selection = st.selectbox(
+        "RAG / Document Interpretor Model",
+        options=available_models,
+        index=rag_idx,
+        help="Select the AI model used by design_interpretor to extract data from PDF & Word documents",
+        disabled=_model_selector_disabled
+    )
+
+    if rag_selection == CUSTOM_OPTION:
+        std_selected_rag = st.text_input(
+            "Custom RAG Model Name",
+            value=st.session_state.previous_rag_llm if st.session_state.previous_rag_llm not in base_models else "",
+            placeholder="e.g. claude-sonnet-4-5-20250929",
+            disabled=_model_selector_disabled
+        )
+    else:
+        std_selected_rag = rag_selection
+
+    # RAG Embedding Model selection
+    EMBEDDING_CUSTOM = "--- Enter Custom Embedding Model ---"
+    base_embeddings = [
+        "text-embedding-3-small",
+        "text-embedding-3-large",
+        "models/embedding-001",
+        "models/text-embedding-004",
+        "text-embedding-ada-002",
+    ]
+    available_embeddings = [EMBEDDING_CUSTOM] + base_embeddings
+    emb_idx = available_embeddings.index(st.session_state.previous_rag_embedding) if st.session_state.previous_rag_embedding in base_embeddings else 1
+
+    emb_selection = st.selectbox(
+        "RAG Embedding Model",
+        options=available_embeddings,
+        index=emb_idx,
+        help="Select the vector embedding model used for document vector storage in ChromaDB",
+        disabled=_model_selector_disabled
+    )
+
+    if emb_selection == EMBEDDING_CUSTOM:
+        std_selected_emb = st.text_input(
+            "Custom Embedding Model Name",
+            value=st.session_state.previous_rag_embedding if st.session_state.previous_rag_embedding not in base_embeddings else "",
+            placeholder="e.g. text-embedding-3-small",
+            disabled=_model_selector_disabled
+        )
+    else:
+        std_selected_emb = emb_selection
     
     if st.session_state.router_enabled:
         st.caption("🤖 Model selection is managed by the Dynamic Router.")
@@ -1007,6 +1070,18 @@ with st.sidebar:
         if not proxy_enabled:
             models_changed = True
 
+    if std_selected_rag != st.session_state.previous_rag_llm:
+        st.session_state.previous_rag_llm = std_selected_rag
+        st.session_state.selected_rag_llm = std_selected_rag
+        os.environ["RAG_LLM"] = std_selected_rag
+        models_changed = True
+
+    if std_selected_emb != st.session_state.previous_rag_embedding:
+        st.session_state.previous_rag_embedding = std_selected_emb
+        st.session_state.selected_rag_embedding = std_selected_emb
+        os.environ["RAG_EMBEDDING"] = std_selected_emb
+        models_changed = True
+
     if proxy_enabled:
         if proxy_main_model_name != st.session_state.proxy_main_model_name:
             st.session_state.proxy_main_model_name = proxy_main_model_name
@@ -1051,6 +1126,8 @@ with st.sidebar:
                     authz=st.session_state.get("authz"),
                     main_model=st.session_state.selected_model,
                     subagent_model=st.session_state.selected_subagent_model,
+                    rag_llm=st.session_state.selected_rag_llm,
+                    rag_embedding=st.session_state.selected_rag_embedding,
                     llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.proxy_enabled else None,
                     llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None,
                     force_reload=True,

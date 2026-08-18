@@ -1188,6 +1188,7 @@ def get_design_interpretor_subagent(
     api_key: str = None,
     rag_llm: str = None,
     rag_embedding: str = None,
+    **kwargs: Any,
 ):
     """Return a CompiledSubAgent configuration.
 
@@ -1205,15 +1206,18 @@ def get_design_interpretor_subagent(
     Provide the absolute file path in your prompt message.
     Include '--fresh' to ignore cached results and force a new extraction.
     """
+    resolved_rag_llm = rag_llm or kwargs.get("rag_llm")
+    resolved_rag_embedding = rag_embedding or kwargs.get("rag_embedding")
+
     configurable_dict = {
         "model_name": model_name,
     }
     if api_key is not None:
         configurable_dict["api_key"] = api_key
-    if rag_llm is not None:
-        configurable_dict["rag_llm"] = rag_llm
-    if rag_embedding is not None:
-        configurable_dict["rag_embedding"] = rag_embedding
+    if resolved_rag_llm is not None:
+        configurable_dict["rag_llm"] = resolved_rag_llm
+    if resolved_rag_embedding is not None:
+        configurable_dict["rag_embedding"] = resolved_rag_embedding
 
     return {
         "name": "design_interpretor",

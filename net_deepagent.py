@@ -480,6 +480,8 @@ async def create_network_agent(
     evaluator_model: Optional[str] = None,
     history_feedback: bool = False,
     authz: Optional[AuthorizedResourceSet] = None,
+    rag_llm: Optional[str] = None,
+    rag_embedding: Optional[str] = None,
 ):
     """
     Create and configure the network deep agent with subagents.
@@ -748,7 +750,12 @@ async def create_network_agent(
 
     # Integrate the design interpreter as a compiled subagent
     from graphs.design_interpretor import get_design_interpretor_subagent
-    design_interpretor_subagent = get_design_interpretor_subagent(model_name=design_model_name, api_key=get_credential("OPENAI_KEY"))
+    design_interpretor_subagent = get_design_interpretor_subagent(
+        model_name=design_model_name,
+        api_key=get_credential("OPENAI_KEY"),
+        rag_llm=rag_llm,
+        rag_embedding=rag_embedding,
+    )
 
     # Integrate network_operator as a compiled datacentre subagent
     from graphs.network_operator.subagent_bridge import get_datacenter_subagent

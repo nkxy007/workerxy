@@ -10,6 +10,7 @@ import traceback
 import logging
 from typing import Optional, AsyncIterator, Dict, Any, List, Tuple
 from pathlib import Path
+import os
 import sys
 
 # Configure logging
@@ -76,6 +77,8 @@ class AgentService:
             self.default_main_model = "gpt-5-mini"
             self.default_subagent_model = "gpt-5-mini"
             self.default_design_model = "gpt-5.1"
+            self.default_rag_llm = os.environ.get("RAG_LLM", "gpt-5-mini")
+            self.default_rag_embedding = os.environ.get("RAG_EMBEDDING", "text-embedding-3-small")
             self.custom_system_prompt = None
             # Router settings (Phase 4)
             self.router_enabled = False
@@ -111,6 +114,8 @@ class AgentService:
         main_model: Optional[str] = None,
         subagent_model: Optional[str] = None,
         design_model: Optional[str] = None,
+        rag_llm: Optional[str] = None,
+        rag_embedding: Optional[str] = None,
         llm_proxy_base_url: Optional[str] = None,
         llm_proxy_ssl_verify: Optional[bool] = None,
         # Router settings (Phase 4)
@@ -133,6 +138,16 @@ class AgentService:
 
         if mcp_server_urls:
             self.mcp_server_urls = mcp_server_urls
+        if main_model:
+            self.default_main_model = main_model
+        if subagent_model:
+            self.default_subagent_model = subagent_model
+        if design_model:
+            self.default_design_model = design_model
+        if rag_llm:
+            self.default_rag_llm = rag_llm
+        if rag_embedding:
+            self.default_rag_embedding = rag_embedding
         if custom_system_prompt is not None:
             self.custom_system_prompt = custom_system_prompt
         # Store router settings
@@ -181,6 +196,8 @@ class AgentService:
                 main_model_name=self.default_main_model,
                 subagent_model_name=self.default_subagent_model,
                 design_model_name=self.default_design_model,
+                rag_llm=self.default_rag_llm,
+                rag_embedding=self.default_rag_embedding,
                 custom_system_prompt=self.custom_system_prompt,
                 extra_tools=self.a2a_tools,
                 llm_proxy_base_url=llm_proxy_base_url,
@@ -219,6 +236,8 @@ class AgentService:
         main_model: Optional[str] = None,
         subagent_model: Optional[str] = None,
         design_model: Optional[str] = None,
+        rag_llm: Optional[str] = None,
+        rag_embedding: Optional[str] = None,
         llm_proxy_base_url: Optional[str] = None,
         llm_proxy_ssl_verify: Optional[bool] = None,
         custom_system_prompt: Optional[str] = None,
@@ -238,6 +257,8 @@ class AgentService:
         target_main_model = main_model or self.default_main_model
         target_subagent_model = subagent_model or self.default_subagent_model
         target_design_model = design_model or self.default_design_model
+        target_rag_llm = rag_llm or self.default_rag_llm
+        target_rag_embedding = rag_embedding or self.default_rag_embedding
 
         target_router_enabled = router_enabled if router_enabled is not None else self.router_enabled
         target_routing_bias = routing_bias if routing_bias is not None else self.routing_bias
@@ -254,6 +275,8 @@ class AgentService:
             "main_model": target_main_model,
             "subagent_model": target_subagent_model,
             "design_model": target_design_model,
+            "rag_llm": target_rag_llm,
+            "rag_embedding": target_rag_embedding,
             "llm_proxy_base_url": llm_proxy_base_url,
             "llm_proxy_ssl_verify": llm_proxy_ssl_verify,
             "user": user_key,
@@ -278,6 +301,7 @@ class AgentService:
         logger.info(
             f"Building session-isolated agent instance: session='{session_id}', user='{user_key}', "
             f"main_model='{target_main_model}', subagent_model='{target_subagent_model}', "
+            f"rag_llm='{target_rag_llm}', rag_embedding='{target_rag_embedding}', "
             f"router_enabled={target_router_enabled}"
         )
 
@@ -286,6 +310,8 @@ class AgentService:
             main_model_name=target_main_model,
             subagent_model_name=target_subagent_model,
             design_model_name=target_design_model,
+            rag_llm=target_rag_llm,
+            rag_embedding=target_rag_embedding,
             custom_system_prompt=custom_system_prompt or self.custom_system_prompt,
             extra_tools=self.a2a_tools,
             llm_proxy_base_url=llm_proxy_base_url,
