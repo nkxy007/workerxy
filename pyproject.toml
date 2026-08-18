@@ -27,6 +27,7 @@ dependencies = [
     "chromadb",
     "pypdf2",
     "python-docx",
+    "docx2txt",
     "tqdm",
     "rich",
     "langchain-chroma>=1.1.0",

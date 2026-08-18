@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import sys
 import re
@@ -11,8 +13,11 @@ import operator
 from pydantic import BaseModel, Field
 from langgraph.graph import START, END, StateGraph
 from langchain_core.messages import AnyMessage, HumanMessage, AIMessage, SystemMessage, ToolMessage
+from langchain_core.documents import Document
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from utils.ai_helper import AIHelper, get_models_config
+from utils.llm_provider import LLMFactory
 
 # ---------------------------------------------------------------------------
 # Data Models (shared by both branches)
@@ -86,13 +91,100 @@ class TableOfContents(BaseModel):
     toc_pdf_page: int = Field(description="0-based PDF page index where the ToC was found", default=0)
 
 # ---------------------------------------------------------------------------
-# Model used by the RAG extraction step in the document branch.
-# Override by setting the RAG_LLM environment variable, falls back to config.
+# Model resolution functions used by the RAG extraction steps.
+# Override by setting RAG_LLM / RAG_EMBEDDING environment variables or config.
+# ---------------------------------------------------------------------------
 _config = get_models_config()
 RAG_LLM: str = os.environ.get("RAG_LLM", _config.get("rag_llm_image", "gpt-5-mini"))
 
+def get_rag_model_name(config: Optional[RunnableConfig] = None, state: Optional[InterpretorState] = None) -> str:
+    """Resolve the RAG LLM model name dynamically from config, state, env, or config file."""
+    configurable = (config or {}).get("configurable", {}) if config else {}
+    if configurable.get("rag_llm"):
+        return configurable["rag_llm"]
+    if configurable.get("model_name") and configurable.get("model_name") not in ("openai", "openai-big"):
+        return configurable["model_name"]
+    if state and state.get("model_name") and state.get("model_name") not in ("openai", "openai-big"):
+        return state["model_name"]
+    env_rag = os.environ.get("RAG_LLM")
+    if env_rag:
+        return env_rag
+    return get_models_config().get("rag_llm_image", "gpt-5-mini")
+
+def get_rag_embedding_model(config: Optional[RunnableConfig] = None, state: Optional[InterpretorState] = None) -> str:
+    """Resolve the RAG embedding model name dynamically from config, env, or config file."""
+    configurable = (config or {}).get("configurable", {}) if config else {}
+    if configurable.get("rag_embedding"):
+        return configurable["rag_embedding"]
+    env_emb = os.environ.get("RAG_EMBEDDING")
+    if env_emb:
+        return env_emb
+    return get_models_config().get("rag_embedding_model", "text-embedding-3-small")
+
+def load_document(doc_path: str) -> List[Document]:
+    """Load a network design document supporting PDF (.pdf) and Word (.docx, .doc).
+    
+    Returns a list of Document objects with page_content and metadata.
+    """
+    if not os.path.exists(doc_path):
+        raise FileNotFoundError(f"Document not found: {doc_path}")
+
+    ext = os.path.splitext(doc_path)[1].lower()
+    if ext == ".pdf":
+        from langchain_community.document_loaders import PyPDFLoader
+        loader = PyPDFLoader(doc_path)
+        return loader.load()
+    elif ext in (".docx", ".doc"):
+        # Try Docx2txtLoader first
+        try:
+            from langchain_community.document_loaders import Docx2txtLoader
+            loader = Docx2txtLoader(doc_path)
+            docs = loader.load()
+            if docs:
+                return docs
+        except Exception as e:
+            print(f"[load_document] Docx2txtLoader fallback ({e}), parsing via python-docx...")
+
+        # Fallback using python-docx
+        import docx
+        doc = docx.Document(doc_path)
+        sections_text: List[str] = []
+        current_chunk: List[str] = []
+        for para in doc.paragraphs:
+            text = para.text.strip()
+            if not text:
+                continue
+            if para.style and para.style.name and para.style.name.startswith("Heading") and current_chunk:
+                sections_text.append("\n".join(current_chunk))
+                current_chunk = [text]
+            else:
+                current_chunk.append(text)
+        if current_chunk:
+            sections_text.append("\n".join(current_chunk))
+
+        for table in doc.tables:
+            table_lines: List[str] = []
+            for row in table.rows:
+                row_text = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                if row_text:
+                    table_lines.append(" | ".join(row_text))
+            if table_lines:
+                sections_text.append("Table Data:\n" + "\n".join(table_lines))
+
+        if not sections_text:
+            sections_text = [f"Empty Word document: {os.path.basename(doc_path)}"]
+
+        return [
+            Document(page_content=sec, metadata={"source": doc_path, "page": i + 1})
+            for i, sec in enumerate(sections_text)
+        ]
+    else:
+        from langchain_community.document_loaders import TextLoader
+        loader = TextLoader(doc_path)
+        return loader.load()
+
 # ToC-aware reader constants
-TOC_SCAN_PAGES: int = 10      # Max PDF pages to scan when looking for a Table of Contents
+TOC_SCAN_PAGES: int = 10      # Max PDF / Doc pages/sections to scan when looking for a Table of Contents
 MAX_TOC_ITERATIONS: int = 10  # Max ReAct loop iterations in read_design_document_with_toc
 
 # ---------------------------------------------------------------------------
@@ -225,14 +317,12 @@ Return your findings in the following JSON format:
 IMPORTANT: Ensure all keys are present. If links or protocols are not found, return empty lists. Use 'name' for the device name/hostname.
 """
 
-from langchain_core.runnables import RunnableConfig
-
 # ---------------------------------------------------------------------------
 # Node 1 (shared entry): detect_input_type
 # ---------------------------------------------------------------------------
 
 def detect_input_type(state: InterpretorState) -> dict:
-    """Detect whether the input is a network diagram image or a PDF design document
+    """Detect whether the input is a network diagram image or a PDF/Word design document
     and populate the appropriate state path field."""
     # Already determined upstream
     if state.get("document_path") or state.get("image_path"):
@@ -241,7 +331,7 @@ def detect_input_type(state: InterpretorState) -> dict:
     last_msg = state["messages"][-1]
     content = str(last_msg.content)
 
-    pdf_match = re.search(r"(/[^\s]+\.pdf)", content, re.IGNORECASE)
+    doc_match = re.search(r"(/[^\s]+\.(?:pdf|docx|doc))", content, re.IGNORECASE)
     img_match = re.search(r"(/[^\s]+\.(?:png|jpg|jpeg))", content, re.IGNORECASE)
 
     fresh_run = "--fresh" in content
@@ -260,8 +350,8 @@ def detect_input_type(state: InterpretorState) -> dict:
                 print(f"Failed to load cache from {cache_path}: {e}")
         return None
 
-    if pdf_match:
-        doc_path = pdf_match.group(1)
+    if doc_match:
+        doc_path = doc_match.group(1)
         cache_res = check_cache(doc_path, True)
         if cache_res:
             data, cache_path = cache_res
@@ -288,7 +378,7 @@ def detect_input_type(state: InterpretorState) -> dict:
             }
         return {"image_path": img_path, "fresh_run": fresh_run}
 
-    return {"error": "No image (.png/.jpg/.jpeg) or document (.pdf) path found in message"}
+    return {"error": "No image (.png/.jpg/.jpeg) or document (.pdf/.docx/.doc) path found in message"}
 
 
 def route_by_input_type(state: InterpretorState) -> str:
@@ -434,19 +524,18 @@ def read_design_document(state: InterpretorState, config: RunnableConfig) -> dic
                 "messages": [AIMessage(content=f"Error: Document path '{doc_path}' not found.")]}
 
     configurable = config.get("configurable", {})
-    api_key = configurable.get("api_key") or os.environ.get("OPENAI_API_KEY")
+    rag_model = get_rag_model_name(config, state)
+    embedding_model = get_rag_embedding_model(config, state)
+    api_key = configurable.get("api_key") or state.get("api_key")
 
-    from langchain_community.document_loaders import PyPDFLoader
     from trustcall import create_extractor
-    from langchain_openai import ChatOpenAI
 
-    print(f"Loading design document: {doc_path}")
-    loader = PyPDFLoader(doc_path)
-    documents = loader.load()
-    print(f"Loaded {len(documents)} pages from {doc_path}")
+    print(f"Loading design document: {doc_path} (RAG_LLM: {rag_model}, Embedding: {embedding_model})")
+    documents = load_document(doc_path)
+    print(f"Loaded {len(documents)} pages/sections from {doc_path}")
 
     design_details: dict = {}
-    llm_extractor = ChatOpenAI(model=RAG_LLM, api_key=api_key)
+    llm_extractor = LLMFactory.get_llm(rag_model, api_key=api_key)
     schema_extractor = create_extractor(
         llm_extractor,
         tools=[DesignDocumentInfo],
@@ -459,14 +548,17 @@ def read_design_document(state: InterpretorState, config: RunnableConfig) -> dic
     rag_succeeded = False
     try:
         from langchain_chroma import Chroma
-        from langchain_openai import OpenAIEmbeddings
         from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-        vector_db_path = doc_path.rsplit(".", 1)[0] + "_vector_db"
+        emb_provider = LLMFactory._determine_provider(embedding_model)
+        emb_slug = re.sub(r'[^a-zA-Z0-9_-]', '_', embedding_model)
+        vector_db_path = os.path.join(doc_path.rsplit(".", 1)[0] + "_vector_db", f"{emb_provider}_{emb_slug}")
+        os.makedirs(vector_db_path, exist_ok=True)
+
         text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)
         chunks = text_splitter.split_documents(documents)
 
-        embeddings = OpenAIEmbeddings(api_key=api_key)
+        embeddings = LLMFactory.get_embeddings(embedding_model, api_key=api_key)
 
         # Load existing store or create a new one
         try:
@@ -474,11 +566,21 @@ def read_design_document(state: InterpretorState, config: RunnableConfig) -> dic
                                   embedding_function=embeddings)
             if not vector_store.get(limit=1)["ids"]:
                 raise ValueError("Vector store is empty, needs to be created.")
-            print("Loaded existing vector store.")
+            print(f"Loaded existing vector store from {vector_db_path}.")
         except Exception:
-            print("Creating new vector store...")
+            print(f"Creating new vector store at {vector_db_path}...")
             vector_store = Chroma.from_documents(chunks, embeddings,
                                                  persist_directory=vector_db_path)
+            meta_path = os.path.join(vector_db_path, "store_meta.json")
+            try:
+                with open(meta_path, "w") as f:
+                    json.dump({
+                        "provider": emb_provider,
+                        "model": embedding_model,
+                        "doc_path": doc_path
+                    }, f, indent=2)
+            except Exception as meta_err:
+                print(f"Note: Could not save store_meta.json: {meta_err}")
             print(f"Vector store created at {vector_db_path}.")
 
         # Query every topic and collect relevant chunks (deduplicated)
@@ -634,38 +736,35 @@ def browse_document_chapter(
     pages_to_read: int = 6,
     page_offset: int = 0,
 ) -> str:
-    """Read a specific chapter from a PDF design document by page number.
+    """Read a specific chapter from a design document (PDF, Word) by page or section number.
 
     Use this tool to navigate directly to a chapter using its Table of Contents page
     number instead of reading the entire document. Returns the raw text of the chapter
     pages. Call this tool once per relevant chapter or subchapter.
 
     Args:
-        pdf_path:      Absolute path to the PDF file.
+        pdf_path:      Absolute path to the PDF or Word document.
         chapter_title: The chapter title from the Table of Contents (used for logging).
-        page_number:   The printed page number from the ToC (1-based, as printed in the doc).
-        pages_to_read: Number of pages to read starting from page_number (default 6).
-        page_offset:   Adjustment if PDF indices are shifted vs printed numbers
+        page_number:   The printed page/section number from the ToC (1-based, as in the doc).
+        pages_to_read: Number of pages/sections to read starting from page_number (default 6).
+        page_offset:   Adjustment if document indices are shifted vs printed numbers
                        (default 0; try +1 or -1 if pages look wrong).
     Returns:
         str: Extracted text with '--- Page N (Chapter: ...) ---' markers.
     """
-    from langchain_community.document_loaders import PyPDFLoader
-
     if not os.path.exists(pdf_path):
         return f"Error: Document not found at '{pdf_path}'."
     try:
-        loader = PyPDFLoader(pdf_path)
-        documents = loader.load()
-        # Convert 1-based printed page number to 0-based PDF index
+        documents = load_document(pdf_path)
+        # Convert 1-based printed page number to 0-based index
         pdf_index = max(0, page_number - 1 + page_offset)
         end_index = min(pdf_index + pages_to_read, len(documents))
         pages = documents[pdf_index:end_index]
         if not pages:
             return (
-                f"No pages found at PDF index {pdf_index} "
+                f"No pages/sections found at index {pdf_index} "
                 f"(page_number={page_number}, offset={page_offset}). "
-                f"Document has {len(documents)} pages."
+                f"Document has {len(documents)} pages/sections."
             )
         parts = [
             f"--- Page {pdf_index + i + 1} (Chapter: {chapter_title}) ---\n{page.page_content}"
@@ -673,7 +772,7 @@ def browse_document_chapter(
         ]
         print(
             f"[browse_chapter] '{chapter_title}' pg {page_number}: "
-            f"read {len(pages)} pages (PDF idx {pdf_index}–{end_index - 1})."
+            f"read {len(pages)} pages/sections (idx {pdf_index}–{end_index - 1})."
         )
         return "\n\n".join(parts)
     except Exception as e:
@@ -681,7 +780,7 @@ def browse_document_chapter(
 
 
 def read_table_of_contents(state: InterpretorState, config: RunnableConfig) -> dict:
-    """Scan the first TOC_SCAN_PAGES of the PDF to find and extract the Table of Contents.
+    """Scan the first TOC_SCAN_PAGES of the document to find and extract the Table of Contents.
 
     If a usable ToC (found=True, has_page_numbers=True, >=2 entries) is found it is stored
     in state['toc'] and routing proceeds to map_query_to_chapters.
@@ -696,14 +795,11 @@ def read_table_of_contents(state: InterpretorState, config: RunnableConfig) -> d
         }
 
     configurable = config.get("configurable", {})
-    api_key = configurable.get("api_key") or os.environ.get("OPENAI_API_KEY")
+    rag_model = get_rag_model_name(config, state)
+    api_key = configurable.get("api_key") or state.get("api_key")
 
-    from langchain_community.document_loaders import PyPDFLoader
-    from langchain_openai import ChatOpenAI
-
-    print(f"[ToC] Scanning first {TOC_SCAN_PAGES} pages of: {doc_path}")
-    loader = PyPDFLoader(doc_path)
-    documents = loader.load()
+    print(f"[ToC] Scanning first {TOC_SCAN_PAGES} pages of: {doc_path} (RAG_LLM: {rag_model})")
+    documents = load_document(doc_path)
 
     scan_pages = documents[:TOC_SCAN_PAGES]
     first_pages_text = "\n\n".join(
@@ -712,7 +808,7 @@ def read_table_of_contents(state: InterpretorState, config: RunnableConfig) -> d
     )
 
     try:
-        toc_llm = ChatOpenAI(model=RAG_LLM, api_key=api_key)
+        toc_llm = LLMFactory.get_llm(rag_model, api_key=api_key)
         toc_chain = toc_llm.with_structured_output(TableOfContents)
         toc_result: TableOfContents = toc_chain.invoke([
             SystemMessage(content=_TOC_EXTRACTION_SYSTEM_PROMPT),
@@ -785,7 +881,8 @@ def map_query_to_chapters(state: InterpretorState, config: RunnableConfig) -> di
         return {}
 
     configurable = config.get("configurable", {})
-    api_key = configurable.get("api_key") or os.environ.get("OPENAI_API_KEY")
+    rag_model = get_rag_model_name(config, state)
+    api_key = configurable.get("api_key") or state.get("api_key")
 
     # Use the original user message as the request description
     user_request = "Extract all network design information from this document."
@@ -799,10 +896,8 @@ def map_query_to_chapters(state: InterpretorState, config: RunnableConfig) -> di
         for entry in toc.entries
     )
 
-    from langchain_openai import ChatOpenAI
-
     try:
-        mapping_llm = ChatOpenAI(model=RAG_LLM, api_key=api_key)
+        mapping_llm = LLMFactory.get_llm(rag_model, api_key=api_key)
         mapping_chain = mapping_llm.with_structured_output(_ChapterMatch)
         match_result: _ChapterMatch = mapping_chain.invoke([
             SystemMessage(content=_CHAPTER_MAPPING_SYSTEM_PROMPT),
@@ -868,9 +963,9 @@ def read_design_document_with_toc(state: InterpretorState, config: RunnableConfi
         }
 
     configurable = config.get("configurable", {})
-    api_key = configurable.get("api_key") or os.environ.get("OPENAI_API_KEY")
+    rag_model = get_rag_model_name(config, state)
+    api_key = configurable.get("api_key") or state.get("api_key")
 
-    from langchain_openai import ChatOpenAI
     from trustcall import create_extractor
 
     # ── Build system prompt ────────────────────────────────────────────────────
@@ -902,7 +997,7 @@ def read_design_document_with_toc(state: InterpretorState, config: RunnableConfi
         "- When you have read all relevant chapters, stop calling tools."
     )
 
-    llm = ChatOpenAI(model=RAG_LLM, api_key=api_key)
+    llm = LLMFactory.get_llm(rag_model, api_key=api_key)
     llm_with_tools = llm.bind_tools([browse_document_chapter])
 
     messages = [
@@ -920,7 +1015,7 @@ def read_design_document_with_toc(state: InterpretorState, config: RunnableConfi
     # ── ReAct loop ─────────────────────────────────────────────────────────────
     while iterations < MAX_TOC_ITERATIONS:
         iterations += 1
-        print(f"[ToC ReAct] Iteration {iterations}/{MAX_TOC_ITERATIONS}...")
+        print(f"[ToC ReAct] Iteration {iterations}/{MAX_TOC_ITERATIONS} (model: {rag_model})...")
 
         response = llm_with_tools.invoke(messages)
         messages.append(response)
@@ -965,7 +1060,7 @@ def read_design_document_with_toc(state: InterpretorState, config: RunnableConfi
     ]
     combined_text = "\n\n---\n\n".join(chapter_texts)
 
-    llm_extractor = ChatOpenAI(model=RAG_LLM, api_key=api_key)
+    llm_extractor = LLMFactory.get_llm(rag_model, api_key=api_key)
     schema_extractor = create_extractor(
         llm_extractor,
         tools=[DesignDocumentInfo],
@@ -1088,32 +1183,44 @@ design_interpretor_graph = workflow.compile()
 # Subagent integration helper
 # ---------------------------------------------------------------------------
 
-def get_design_interpretor_subagent(model_name: str = "openai", api_key: str = None):
+def get_design_interpretor_subagent(
+    model_name: str = "openai",
+    api_key: str = None,
+    rag_llm: str = None,
+    rag_embedding: str = None,
+):
     """Return a CompiledSubAgent configuration.
 
     The subagent supports two input types:
     - Network diagram images (.png, .jpg, .jpeg): extracted via vision model,
       returns a FullDesign with devices, links, protocols and summary.
-    - PDF design documents (.pdf): uses a three-stage intelligent reading pipeline:
-        1. read_table_of_contents — scans the first 10 pages for a Table of Contents.
+    - PDF & Word design documents (.pdf, .docx, .doc): uses a three-stage intelligent reading pipeline:
+        1. read_table_of_contents — scans the first 10 pages/sections for a Table of Contents.
         2. map_query_to_chapters  — maps the user's request to specific chapters.
         3. read_design_document_with_toc — ReAct loop: LLM calls browse_document_chapter
            to read targeted chapters, then runs structured extraction.
-        Falls back to RAG + page-by-page extraction if no usable ToC is found
+        Falls back to RAG + chunked extraction if no usable ToC is found
         or no chapters can be matched to the query.
 
     Provide the absolute file path in your prompt message.
     Include '--fresh' to ignore cached results and force a new extraction.
     """
-    if api_key is None:
-        api_key = os.environ.get("OPENAI_API_KEY")
+    configurable_dict = {
+        "model_name": model_name,
+    }
+    if api_key is not None:
+        configurable_dict["api_key"] = api_key
+    if rag_llm is not None:
+        configurable_dict["rag_llm"] = rag_llm
+    if rag_embedding is not None:
+        configurable_dict["rag_embedding"] = rag_embedding
 
     return {
         "name": "design_interpretor",
         "description": (
             "Specialized agent that reads network design inputs and converts them into structured data. "
             "Supports: (1) network diagram images (.png/.jpg/.jpeg) — returns devices, links, protocols and summary; "
-            "(2) PDF design documents (.pdf) — intelligently reads the Table of Contents first, maps the request to "
+            "(2) PDF & Word design documents (.pdf/.docx/.doc) — intelligently reads the Table of Contents first, maps the request to "
             "relevant chapters, then navigates directly to those chapters like a human engineer would. "
             "Falls back to full-document RAG extraction when no Table of Contents is available. "
             "Extracts: site info, devices, management IPs, VLANs, routing protocols "
@@ -1122,10 +1229,7 @@ def get_design_interpretor_subagent(model_name: str = "openai", api_key: str = N
             "Include '--fresh' in your prompt to bypass the cache and force a fresh extraction."
         ),
         "runnable": design_interpretor_graph.with_config({
-            "configurable": {
-                "model_name": model_name,
-                "api_key": api_key
-            }
+            "configurable": configurable_dict
         })
     }
 
