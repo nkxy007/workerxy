@@ -1886,8 +1886,13 @@ with tab_chat:
 
                             elif chunk["type"] == "tool":
                                 tool_name = chunk.get("metadata", {}).get("tool_name", "unknown")
+                                tool_content = chunk.get("content", "")
                                 logger.info(f"Tool call displayed: {tool_name}")
-                                st.write(f"🔧 Using tool: {tool_name}")
+                                with st.expander(f"🔧 Tool: {tool_name}", expanded=False):
+                                    if tool_content:
+                                        st.code(str(tool_content))
+                                    else:
+                                        st.write("Completed (no text output)")
 
                             elif chunk["type"] == "error":
                                 logger.error(f"Error chunk received: {chunk['content']}")

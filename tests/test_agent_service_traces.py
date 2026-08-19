@@ -299,3 +299,111 @@ class TestTUIBackwardsCompat:
         from net_deepagent_cli.tui.events.event_types import AgentFinished
         e = AgentFinished(node_id="n1", prompt_tokens=10, completion_tokens=5)
         assert e.prompt_tokens == 10
+
+
+# ─── 6. Payload normalization & tool output extraction ─────────────────────────
+
+class TestPayloadNormalizationAndToolExtraction:
+    def test_normalize_payload_messages(self):
+        from services.agent_service import AgentService
+        from langchain_core.messages import HumanMessage, AIMessage, SystemMessage, ToolMessage
+
+        msgs = [
+            SystemMessage(content="system prompt"),
+            HumanMessage(content="user request"),
+            AIMessage(content="ai reply"),
+            ToolMessage(content="tool result", tool_call_id="call_123"),
+        ]
+        norm = AgentService._normalize_payload(msgs)
+        assert isinstance(norm, list)
+        assert len(norm) == 4
+        assert norm[0] == {"role": "system", "content": "system prompt"}
+        assert norm[1] == {"role": "human", "content": "user request"}
+        assert norm[2] == {"role": "ai", "content": "ai reply"}
+        assert norm[3] == {"role": "tool", "content": "tool result"}
+
+    def test_normalize_payload_nested_dict(self):
+        from services.agent_service import AgentService
+        from langchain_core.messages import HumanMessage
+
+        inp = {
+            "messages": [HumanMessage(content="hello")],
+            "extra": 123,
+        }
+        norm = AgentService._normalize_payload(inp)
+        assert norm["messages"] == [{"role": "human", "content": "hello"}]
+        assert norm["extra"] == 123
+
+    def test_extract_tool_output_variants(self):
+        from services.agent_service import AgentService
+        from langchain_core.messages import ToolMessage
+        from langgraph.types import Command
+
+        # 1. Plain string
+        assert AgentService._extract_tool_output("pong") == "pong"
+
+        # 2. ToolMessage
+        tm = ToolMessage(content="ping success 0% loss", tool_call_id="1")
+        assert AgentService._extract_tool_output(tm) == "ping success 0% loss"
+
+        # 3. Command object
+        cmd = Command(update={"messages": [ToolMessage(content="command output", tool_call_id="2")]})
+        assert AgentService._extract_tool_output(cmd) == "command output"
+
+        # 4. List of ToolMessages / Commands
+        assert AgentService._extract_tool_output([tm]) == "ping success 0% loss"
+        assert AgentService._extract_tool_output([cmd]) == "command output"
+
+    @pytest.mark.asyncio
+    async def test_tool_end_yields_clean_tool_output(self):
+        from services.agent_service import AgentService
+        from langchain_core.messages import ToolMessage
+        from net_deepagent_cli.tui.events.event_types import AgentFinished
+
+        events = [
+            {
+                "event": "on_tool_start",
+                "run_id": "tool-run-1",
+                "name": "ping_tool",
+                "parent_ids": [],
+                "data": {"input": {"host": "8.8.8.8"}},
+            },
+            {
+                "event": "on_tool_end",
+                "run_id": "tool-run-1",
+                "name": "ping_tool",
+                "parent_ids": [],
+                "data": {"output": ToolMessage(content="64 bytes from 8.8.8.8", tool_call_id="c1")},
+            },
+        ]
+
+        agent = MagicMock()
+        agent.astream_events = lambda *a, **kw: _fake_astream_events(events)
+
+        published = []
+        mock_bus = AsyncMock()
+        async def capture(event):
+            published.append(event)
+        mock_bus.publish.side_effect = capture
+
+        with patch("services.event_bus.get_event_bus", return_value=mock_bus):
+            svc = object.__new__(AgentService)
+            chunks = []
+            async for chunk in svc._stream_events_to_bus(
+                agent=agent,
+                agent_input={"messages": []},
+                task_id="t-tool", task_name="tool test",
+                session_id="s-tool", user_input="ping 8.8.8.8",
+            ):
+                chunks.append(chunk)
+
+        # Verify UI chunk has extracted clean string
+        tool_chunks = [c for c in chunks if c["type"] == "tool"]
+        assert len(tool_chunks) == 1
+        assert tool_chunks[0]["content"] == "64 bytes from 8.8.8.8"
+
+        # Verify EventBus AgentFinished has clean string
+        finished = [e for e in published if isinstance(e, AgentFinished) and e.node_id == "tool-run-1"]
+        assert len(finished) == 1
+        assert finished[0].raw_output == "64 bytes from 8.8.8.8"
+

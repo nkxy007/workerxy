@@ -5,6 +5,7 @@ Provides a service layer between UI and the net_deepagent backend.
 
 import asyncio
 import concurrent.futures
+import json
 import threading
 import traceback
 import logging
@@ -602,6 +603,73 @@ class AgentService:
             }
 
     @staticmethod
+    def _normalize_payload(obj: Any) -> Any:
+        """Convert LangChain message objects, Commands, lists, or dicts into clean JSON-serializable structures."""
+        if obj is None:
+            return None
+        if isinstance(obj, (int, float, bool)):
+            return obj
+        if isinstance(obj, str):
+            return obj
+
+        # LangChain BaseMessage instances (HumanMessage, AIMessage, SystemMessage, ToolMessage)
+        if hasattr(obj, "content"):
+            role = getattr(obj, "type", "message")
+            content = obj.content
+            if isinstance(content, (list, dict)):
+                content = AgentService._normalize_payload(content)
+            return {"role": role, "content": content}
+
+        # LangGraph Command instances
+        if hasattr(obj, "update") and isinstance(obj.update, dict):
+            return AgentService._normalize_payload(obj.update)
+
+        if isinstance(obj, list):
+            return [AgentService._normalize_payload(item) for item in obj]
+
+        if isinstance(obj, dict):
+            return {k: AgentService._normalize_payload(v) for k, v in obj.items()}
+
+        return str(obj)
+
+    @staticmethod
+    def _extract_tool_output(out_obj: Any) -> str:
+        """Extract clean text/string output from tool results (ToolMessage, Command, dict, list)."""
+        if out_obj is None:
+            return ""
+        if isinstance(out_obj, str):
+            return out_obj
+        if hasattr(out_obj, "content"):
+            content = out_obj.content
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                parts = [
+                    item.get("text", "") if isinstance(item, dict) else str(item)
+                    for item in content
+                ]
+                return "\n".join(filter(None, parts))
+            return str(content)
+        if isinstance(out_obj, list) and len(out_obj) > 0:
+            first = out_obj[0]
+            if hasattr(first, "content"):
+                return AgentService._extract_tool_output(first)
+            if hasattr(first, "update") and isinstance(first.update, dict):
+                msgs = first.update.get("messages", [])
+                if msgs:
+                    return AgentService._extract_tool_output(msgs[-1])
+        if hasattr(out_obj, "update") and isinstance(out_obj.update, dict):
+            msgs = out_obj.update.get("messages", [])
+            if msgs:
+                return AgentService._extract_tool_output(msgs[-1])
+        if isinstance(out_obj, dict):
+            if "messages" in out_obj and isinstance(out_obj["messages"], list) and out_obj["messages"]:
+                return AgentService._extract_tool_output(out_obj["messages"][-1])
+            if "output" in out_obj:
+                return str(out_obj["output"])
+        return str(out_obj)
+
+    @staticmethod
     def _is_relevant_node(kind: str, name: str) -> bool:
         """Filter which astream_events nodes are emitted to the EventBus (matches TUI TaskManager logic)."""
         if "tool" in kind or "chat_model" in kind:
@@ -611,7 +679,7 @@ class AgentService:
         name_lower = name.lower()
         if any(x in name_lower for x in ["middleware", "before_", "after_", "log_", "announce_"]):
             return False
-        if name_lower == "model":
+        if name_lower in ("model", "tools"):
             return False
         return True
 
@@ -690,11 +758,13 @@ class AgentService:
                                    "metadata": {"tool_name": tc.get("name", "unknown")}}
 
                 elif kind == "on_tool_end":
-                    # Emit a coarse tool chunk so the UI can show "🔧 Using tool: X"
+                    # Emit a coarse tool chunk with clean text output for Streamlit UI
                     data = event.get("data", {})
+                    raw_tool_out = data.get("output", "")
+                    clean_tool_text = self._extract_tool_output(raw_tool_out)
                     yield {
                         "type": "tool",
-                        "content": str(data.get("output", "")),
+                        "content": clean_tool_text,
                         "metadata": {"tool_name": name},
                     }
 
@@ -731,7 +801,11 @@ class AgentService:
                         or metadata.get("agent_type")
                         or (name if kind == "on_chain_start" else None)
                     )
-                    raw_input_str = str(data["input"]) if isinstance(data, dict) and "input" in data else None
+
+                    raw_input_str = None
+                    if isinstance(data, dict) and "input" in data:
+                        norm_input = self._normalize_payload(data["input"])
+                        raw_input_str = json.dumps(norm_input, default=str) if isinstance(norm_input, (dict, list)) else str(norm_input)
 
                     if kind == "on_chat_model_start":
                         await bus.publish(TaskStageChanged(task_id=task_id, stage="Thinking (LLM)"))
@@ -782,11 +856,20 @@ class AgentService:
                                 else:
                                     full_response = str(raw_content) if raw_content is not None else ""
 
+                    if kind == "on_tool_end":
+                        raw_output_str = self._extract_tool_output(out)
+                    elif kind == "on_chat_model_end":
+                        clean_out = getattr(out, "content", out)
+                        raw_output_str = json.dumps(clean_out, default=str) if isinstance(clean_out, (dict, list)) else str(clean_out)
+                    else:
+                        norm_out = self._normalize_payload(out)
+                        raw_output_str = json.dumps(norm_out, default=str) if isinstance(norm_out, (dict, list)) else (str(norm_out) if norm_out is not None else None)
+
                     await bus.publish(AgentFinished(
                         node_id=run_id,
                         prompt_tokens=prompt_tokens,
                         completion_tokens=comp_tokens,
-                        raw_output=str(out) if out is not None else None,
+                        raw_output=raw_output_str,
                     ))
 
                 elif kind in ("on_chain_error", "on_tool_error", "on_chat_model_error"):
