@@ -542,23 +542,28 @@ def save_before_new_task():
         if st.button("✖️ Cancel", width="stretch"):
             st.rerun()
 
-@st.dialog("Skill Editor")
+@st.dialog("Skill Editor", width="large")
 def add_skill_dialog(existing_name=None, existing_content=""):
-    st.write("Create or edit a skill adhering to the AgentSkills.io specification.")
-    
     active_authz = st.session_state.get("authz")
     from rbac.ownership import can_create_resources, can_edit_skill, get_skill_owner
+    from utils.skill_importer import (
+        load_skill_from_local_path,
+        load_skill_from_uploaded_file,
+        download_skill_from_url,
+        save_skill_package,
+        parse_skill_markdown,
+    )
 
     # Parse existing content
     frontmatter = {}
     markdown_body = ""
     if existing_content:
-        if existing_content.startswith("---\n"):
-            parts = existing_content.split("---\n", 2)
+        if existing_content.startswith("---\n") or existing_content.startswith("---\r\n"):
+            parts = existing_content.split("---", 2)
             if len(parts) >= 3:
                 try:
                     frontmatter = yaml.safe_load(parts[1]) or {}
-                    markdown_body = parts[2]
+                    markdown_body = parts[2].lstrip("\r\n")
                 except Exception as e:
                     st.error(f"Error parsing frontmatter: {e}")
                     markdown_body = existing_content
@@ -578,19 +583,93 @@ def add_skill_dialog(existing_name=None, existing_content=""):
             st.error("⛔ Access Denied: Your role does not have permission to create skills.")
             st.stop()
 
-    # Default values from frontmatter
-    desc_val = frontmatter.get("description", "")
-    license_val = frontmatter.get("license", "")
-    comp_val = frontmatter.get("compatibility", "")
-    tools_val = frontmatter.get("allowed-tools", "")
-    
-    meta = frontmatter.get("metadata", {})
-    author_val = meta.get("author", "")
-    version_val = meta.get("version", "1.0.0")
+    if not existing_name:
+        st.write("Create a new skill or load an existing specification conforming to AgentSkills.io.")
+        mode = st.radio(
+            "Addition Method",
+            ["✍️ Create Manually", "💻 Upload from Local Machine", "🌐 Download from Link / URL"],
+            horizontal=True,
+            key="skill_add_method",
+        )
 
-    skill_name = st.text_input("Skill Name *", value=existing_name if existing_name else "", disabled=bool(existing_name), help="This will be the folder name, e.g. network-facts")
+        if mode == "💻 Upload from Local Machine":
+            st.caption("Upload a `SKILL.md` file or a `.zip` archive of a skill directory from your local computer.")
+            uploaded_skill = st.file_uploader(
+                "Choose file from local machine (SKILL.md, .md, or .zip)",
+                type=["md", "zip", "txt"],
+                key="local_machine_skill_uploader",
+                help="Select a SKILL.md file or a .zip archive containing your skill folder from your local machine.",
+            )
+            if uploaded_skill is not None:
+                # Check if this file has already been loaded into draft
+                last_loaded = st.session_state.get("_skill_last_uploaded_file")
+                if last_loaded != uploaded_skill.name:
+                    try:
+                        data = load_skill_from_uploaded_file(uploaded_skill)
+                        st.session_state["_skill_loaded_draft"] = data
+                        st.session_state["_skill_last_uploaded_file"] = uploaded_skill.name
+                        st.success(f"✓ Loaded from local machine: '{data['name']}' ({uploaded_skill.name})")
+                    except Exception as e:
+                        st.error(f"Failed to load uploaded file: {e}")
+
+        elif mode == "🌐 Download from Link / URL":
+            st.caption("Download from a raw SKILL.md link, GitHub URL, or a .zip package.")
+            c_url, c_btn = st.columns([4, 1])
+            with c_url:
+                url_input = st.text_input(
+                    "Skill URL",
+                    placeholder="e.g. https://raw.githubusercontent.com/.../SKILL.md or https://example.com/skill.zip",
+                    key="skill_import_url",
+                )
+            with c_btn:
+                st.write("")
+                st.write("")
+                if st.button("⬇️ Download", width="stretch", key="btn_download_url_skill"):
+                    if not url_input.strip():
+                        st.warning("Please enter a URL.")
+                    else:
+                        with st.spinner("Downloading skill..."):
+                            try:
+                                data = download_skill_from_url(url_input)
+                                st.session_state["_skill_loaded_draft"] = data
+                                st.success(f"Downloaded skill: '{data['name']}'")
+                            except Exception as e:
+                                st.error(f"Download failed: {e}")
+        st.markdown("---")
+
+    loaded_draft = st.session_state.get("_skill_loaded_draft") if not existing_name else None
+
+    # Default values from frontmatter or imported draft
+    if loaded_draft:
+        init_name = loaded_draft.get("name", "")
+        desc_val = loaded_draft.get("description", "")
+        license_val = loaded_draft.get("license", "")
+        comp_val = loaded_draft.get("compatibility", "")
+        tools_val = loaded_draft.get("allowed_tools", "")
+        meta = loaded_draft.get("metadata", {})
+        author_val = loaded_draft.get("author", "")
+        version_val = loaded_draft.get("version", "1.0.0")
+        markdown_body = loaded_draft.get("body", "")
+        source_dir = loaded_draft.get("source_dir")
+    else:
+        init_name = existing_name if existing_name else ""
+        desc_val = frontmatter.get("description", "")
+        license_val = frontmatter.get("license", "")
+        comp_val = frontmatter.get("compatibility", "")
+        tools_val = frontmatter.get("allowed-tools", "")
+        meta = frontmatter.get("metadata", {})
+        author_val = meta.get("author", "")
+        version_val = meta.get("version", "1.0.0")
+        source_dir = None
+
+    skill_name = st.text_input(
+        "Skill Name *",
+        value=init_name,
+        disabled=bool(existing_name),
+        help="This will be the folder name, e.g. network-facts",
+    )
     description = st.text_area("Description *", value=desc_val, help="Short description of the skill")
-    
+
     col1, col2 = st.columns(2)
     with col1:
         author = st.text_input("Author", value=author_val)
@@ -598,11 +677,11 @@ def add_skill_dialog(existing_name=None, existing_content=""):
     with col2:
         version = st.text_input("Version", value=version_val)
         allowed_tools = st.text_input("Allowed Tools", value=tools_val)
-        
+
     compatibility = st.text_area("Compatibility", value=comp_val)
     skill_content = st.text_area("Markdown Body *", value=markdown_body, height=400, help="Markdown content")
-    
-    if st.button("Save Skill", width="stretch"):
+
+    if st.button("Save Skill", width="stretch", key="btn_save_skill_dialog"):
         if not skill_name or not description or not skill_content:
             st.error("Name, Description, and Markdown Body are mandatory fields.")
         else:
@@ -614,35 +693,35 @@ def add_skill_dialog(existing_name=None, existing_content=""):
             # Reconstruct frontmatter
             new_frontmatter = {
                 "name": skill_name,
-                "description": description
+                "description": description,
             }
             if license_input:
                 new_frontmatter["license"] = license_input
             if compatibility:
                 new_frontmatter["compatibility"] = compatibility
-            
-            new_meta = meta.copy()
+
+            new_meta = meta.copy() if meta else {}
             if author:
                 new_meta["author"] = author
             if version:
                 new_meta["version"] = version
-                
+
             new_meta["owner"] = skill_owner
             new_meta["last-updated"] = datetime.now().strftime("%Y-%m-%d")
-            
+
             new_frontmatter["metadata"] = new_meta
-            
+
             if allowed_tools:
                 new_frontmatter["allowed-tools"] = allowed_tools
-                
-            yaml_str = yaml.dump(new_frontmatter, sort_keys=False)
-            
-            final_content = f"---\n{yaml_str}---\n{skill_content}"
-            
-            skill_path = SKILLS_DIR / skill_name
-            skill_path.mkdir(parents=True, exist_ok=True)
-            with open(skill_path / 'SKILL.md', 'w') as f:
-                f.write(final_content)
+
+            save_skill_package(
+                target_skills_dir=SKILLS_DIR,
+                skill_name=skill_name,
+                frontmatter_dict=new_frontmatter,
+                markdown_body=skill_content,
+                source_dir=source_dir,
+            )
+            st.session_state.pop("_skill_loaded_draft", None)
             st.success(f"Skill '{skill_name}' saved successfully!")
             time.sleep(1)
             st.rerun()
