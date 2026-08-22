@@ -579,12 +579,19 @@ async def create_network_agent(
         logger.info(f"RBAC active for user '{authz.username}' (is_admin={authz.is_admin})")
 
     # --- Load all MCP tools (config + runtime-injected) ---
-    logger.info("Loading MCP tools from config and runtime servers...")
-    tools = await load_mcp_tools(
-        config_path=mcp_config_path,
-        prefix_mcp_tools=prefix_mcp_tools,
-        extra_servers=extra_server_entries,
-    )
+    logger.info("📡 [MCP] Loading MCP tools from config and runtime servers...")
+    try:
+        tools = await load_mcp_tools(
+            config_path=mcp_config_path,
+            prefix_mcp_tools=prefix_mcp_tools,
+            extra_servers=extra_server_entries,
+        )
+        logger.info(f"📡 [MCP] Successfully loaded {len(tools)} total MCP tool(s)")
+        if tools:
+            logger.debug(f"📡 [MCP] Loaded tool names: {[t.name for t in tools]}")
+    except Exception as e:
+        logger.error(f"❌ [MCP] Failed to load MCP tools: {e}", exc_info=True)
+        tools = []
 
     # RBAC filter — remove tools from disallowed MCP servers
     if authz and not authz.is_admin:
@@ -592,6 +599,7 @@ async def create_network_agent(
             t for t in tools
             if ("__" not in t.name or t.name.split("__", 1)[0] in authz.allowed_mcp_servers)
         ]
+        logger.info(f"🔒 [RBAC] Allowed {len(tools)} tool(s) for user '{authz.username}'")
 
     # Dynamic tool filtering (respecting RBAC)
     if authz and not authz.is_admin:
@@ -618,8 +626,12 @@ async def create_network_agent(
                    for p in ['net_', 'isp_', 'datacentre_', 'cloud', 'aws_', 'azure_', 'gcp_', 'eveng_', 'servicenow_', 'jira_'])
     ]
     
-    logger.info(f"Filtered tools: {len(design_tools)} design, {len(cloud_tools)} cloud, {len(lan_tools)} LAN")
-    logger.info(f"Main agent tools: {len(main_agent_tools)} (specialized tools excluded)")
+    logger.info(
+        f"📊 [MCP Distribution] Categorized tools: "
+        f"design={len(design_tools)}, cloud={len(cloud_tools)}, lan={len(lan_tools)}, "
+        f"lab={len(lab_tools)}, servicenow={len(servicenow_tools)}, jira={len(jira_tools)}, "
+        f"main_agent_tools={len(main_agent_tools)}"
+    )
 
     # Add extra tools if provided (e.g. A2A communicate_with_* tools).
     # These must be added to BOTH main_agent_tools (so the main LLM can see them)

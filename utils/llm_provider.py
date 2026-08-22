@@ -52,7 +52,7 @@ class LLMFactory:
             return "ollama"
         elif model_name_lower.startswith("proxied-"):
             return "llm_proxy"
-        elif model_name_lower.startswith("cerebras_"):
+        elif model_name_lower.startswith(("cerebras_", "cerebras-", "cerebras")):
             return "cerebras"
         # Default to openai for unrecognized prefixes
         return "openai"
