@@ -15,6 +15,7 @@ class ModelCapabilities:
     tool_use: int             # 0-10
     structured_output: int    # 0-10
     multi_step: int           # 0-10
+    vision: int = 0           # 0-10 (0 = text only, >0 = multimodal / vision capable)
 
 @dataclass
 class ModelCost:
@@ -106,6 +107,26 @@ class ModelRegistry:
 
     def get_models_by_tag(self, tag: str) -> List[ModelEntry]:
         return [m for m in self._models.values() if tag in m.tags]
+
+    def get_vision_models(self, min_score: int = 1) -> List[ModelEntry]:
+        """Return all models capable of processing visual/image inputs."""
+        return [
+            m for m in self._models.values()
+            if (m.capabilities.vision >= min_score) or ("vision" in m.tags) or ("multimodal" in m.tags)
+        ]
+
+    def is_vision_capable(self, name: str) -> bool:
+        """Check if a given model by name or key is vision capable."""
+        m = self.get_model(name)
+        if not m:
+            for entry in self._models.values():
+                if entry.api_model_name == name:
+                    m = entry
+                    break
+        if m:
+            return m.capabilities.vision > 0 or "vision" in m.tags or "multimodal" in m.tags
+        name_lower = name.lower()
+        return any(k in name_lower for k in ["vision", "flash", "pro", "sonnet", "opus", "sol", "terra", "luna", "grok-4", "gpt-5", "fable"])
 
     def register_model(self, entry: ModelEntry):
         self._models[entry.name] = entry

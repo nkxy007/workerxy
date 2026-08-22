@@ -22,6 +22,7 @@ models:
       tool_use: 8
       structured_output: 8
       multi_step: 5
+      vision: 7
     context_window_tokens: 128000
     cost:
       # Source: OpenAI Pricing page ($0.150 / 1M input tokens, $0.600 / 1M output tokens)
@@ -33,7 +34,7 @@ models:
     reliability:
       uptime_sla: 99.9
       fallback_model: gpt-5.4-nano
-    tags: [fast, cheap, tool-use, action]
+    tags: [fast, cheap, tool-use, action, vision, multimodal]
 
   gpt-5.4-nano:
     display_name: "GPT-5.4 Nano"
@@ -50,6 +51,7 @@ models:
       tool_use: 8
       structured_output: 9
       multi_step: 4
+      vision: 6
     context_window_tokens: 128000
     cost:
       input_per_1m_tokens: 0.150
@@ -57,7 +59,7 @@ models:
     latency:
       typical_ttft_ms: 300
       rating: excellent
-    tags: [fast, ultra-cheap, structured-output, fallback]
+    tags: [fast, ultra-cheap, structured-output, fallback, vision, multimodal]
 
   # ── Cerebras (WSE) ─────────────────────────────────────────────────────────
 
@@ -75,6 +77,7 @@ models:
       tool_use: 7
       structured_output: 7
       multi_step: 5
+      vision: 0
     context_window_tokens: 128000
     cost:
       input_per_1m_tokens: 0.10
@@ -98,6 +101,7 @@ models:
       tool_use: 8
       structured_output: 8
       multi_step: 6
+      vision: 0
     context_window_tokens: 128000
     cost:
       input_per_1m_tokens: 0.60
@@ -121,6 +125,7 @@ models:
       tool_use: 7
       structured_output: 8
       multi_step: 5
+      vision: 0
     context_window_tokens: 32000
     cost:
       input_per_1m_tokens: 0.10
@@ -144,6 +149,7 @@ models:
       tool_use: 6
       structured_output: 7
       multi_step: 4
+      vision: 0
     context_window_tokens: 128000
     cost:
       input_per_1m_tokens: 0.10
@@ -167,6 +173,7 @@ models:
       tool_use: 7
       structured_output: 7
       multi_step: 6
+      vision: 0
     context_window_tokens: 128000
     cost:
       input_per_1m_tokens: 0.40
@@ -175,6 +182,30 @@ models:
       typical_ttft_ms: 120
       rating: excellent
     tags: [medium, cerebras, reasoning]
+
+  cerebras-gemini:
+    display_name: "Cerebras Gemini Vision"
+    provider: cerebras
+    api_model_name: "cerebras-gemini"
+    tier: fast
+    credential_key: CEREBRAS_KEY
+    capabilities:
+      reasoning: 8
+      coding: 8
+      domain_knowledge: 8
+      context_window: 8
+      tool_use: 8
+      structured_output: 8
+      multi_step: 7
+      vision: 9
+    context_window_tokens: 128000
+    cost:
+      input_per_1m_tokens: 0.20
+      output_per_1m_tokens: 0.40
+    latency:
+      typical_ttft_ms: 80
+      rating: blazing
+    tags: [fast, ultra-low-latency, cerebras, vision, multimodal, diagram-reading]
 
   gemini-3-flash:
     display_name: "Gemini 3 Flash"
@@ -190,6 +221,7 @@ models:
       tool_use: 7
       structured_output: 7
       multi_step: 6
+      vision: 8
     context_window_tokens: 1000000
     cost:
       # Source: Google Cloud Pricing ($0.075 / 1M input for <128k, $0.30 / 1M output)
@@ -198,7 +230,56 @@ models:
     latency:
       typical_ttft_ms: 400
       rating: good
-    tags: [fast, long-context, cheap]
+    tags: [fast, long-context, cheap, vision, multimodal]
+
+  gemini-3.5-flash:
+    display_name: "Gemini 3.5 Flash"
+    provider: google_genai
+    api_model_name: "gemini-3.5-flash"
+    tier: fast
+    credential_key: GEMINI_KEY
+    reasoning_effort: medium
+    capabilities:
+      reasoning: 8
+      coding: 8
+      domain_knowledge: 8
+      context_window: 10
+      tool_use: 9
+      structured_output: 9
+      multi_step: 8
+      vision: 9
+    context_window_tokens: 1000000
+    cost:
+      input_per_1m_tokens: 0.100
+      output_per_1m_tokens: 0.400
+    latency:
+      typical_ttft_ms: 300
+      rating: blazing
+    tags: [fast, vision, multimodal, long-context, recommended, diagram-reading]
+
+  deepseek-v4-flash-vision:
+    display_name: "DeepSeek V4 Flash Vision"
+    provider: deepseek
+    api_model_name: "deepseek-v4-flash-vision-exp"
+    tier: fast
+    credential_key: DEEPSEEK_KEY
+    capabilities:
+      reasoning: 8
+      coding: 8
+      domain_knowledge: 8
+      context_window: 7
+      tool_use: 8
+      structured_output: 8
+      multi_step: 7
+      vision: 9
+    context_window_tokens: 128000
+    cost:
+      input_per_1m_tokens: 0.200
+      output_per_1m_tokens: 0.600
+    latency:
+      typical_ttft_ms: 350
+      rating: excellent
+    tags: [fast, vision, multimodal, deepseek, diagram-reading]
 
   # ── Medium / Balanced Tier ───────────────────────────────────────────
 
@@ -218,6 +299,7 @@ models:
       tool_use: 7
       structured_output: 8
       multi_step: 9
+      vision: 9
     context_window_tokens: 128000
     cost:
       # Source: OpenAI Pricing ($3.00 / 1M input, $12.00 / 1M output)
@@ -226,7 +308,7 @@ models:
     latency:
       typical_ttft_ms: 2000
       rating: acceptable
-    tags: [medium, reasoning, coding]
+    tags: [medium, reasoning, coding, vision, multimodal]
 
   gpt-5.4:
     display_name: "GPT-5.4"
@@ -243,6 +325,7 @@ models:
       tool_use: 10
       structured_output: 10
       multi_step: 7
+      vision: 9
     context_window_tokens: 128000
     cost:
       # Source: OpenAI Pricing ($2.50 / 1M input, $10.00 / 1M output)
@@ -251,7 +334,7 @@ models:
     latency:
       typical_ttft_ms: 600
       rating: good
-    tags: [medium, balanced, tool-use]
+    tags: [medium, balanced, tool-use, vision, multimodal, diagram-reading]
 
   claude-4.6-sonnet:
     display_name: "Claude Sonnet 4.6"
@@ -267,6 +350,7 @@ models:
       tool_use: 9
       structured_output: 9
       multi_step: 8
+      vision: 9
     context_window_tokens: 200000
     cost:
       # Source: Anthropic Pricing ($3.00 / 1M input, $15.00 / 1M output)
@@ -275,7 +359,7 @@ models:
     latency:
       typical_ttft_ms: 1000
       rating: good
-    tags: [medium, coding, best-in-class-code]
+    tags: [medium, coding, best-in-class-code, vision, multimodal, diagram-reading]
 
   grok-4.5-medium:
     display_name: "Grok 4.5 (Medium)"
@@ -292,6 +376,7 @@ models:
       tool_use: 8
       structured_output: 7
       multi_step: 8
+      vision: 8
     context_window_tokens: 131072
     cost:
       # Source: xAI Pricing ($2.00 / 1M input, $10.00 / 1M output)
@@ -300,7 +385,7 @@ models:
     latency:
       typical_ttft_ms: 1200
       rating: good
-    tags: [medium, analysis, fresh-knowledge]
+    tags: [medium, analysis, fresh-knowledge, vision, multimodal]
 
   # ── Heavy / Reasoning Tier ───────────────────────────────────────────
 
@@ -320,6 +405,7 @@ models:
       tool_use: 7
       structured_output: 7
       multi_step: 10
+      vision: 10
     context_window_tokens: 200000
     cost:
       # Source: OpenAI Pricing ($15.00 / 1M input, $60.00 / 1M output)
@@ -328,7 +414,7 @@ models:
     latency:
       typical_ttft_ms: 5000
       rating: moderate
-    tags: [heavy, max-reasoning, premium]
+    tags: [heavy, max-reasoning, premium, vision, multimodal, diagram-reading]
 
   gpt-5.6-terra-high:
     display_name: "GPT-5.6 Terra (High Reasoning)"
@@ -346,6 +432,7 @@ models:
       tool_use: 8
       structured_output: 8
       multi_step: 10
+      vision: 9
     context_window_tokens: 200000
     cost:
       input_per_1m_tokens: 15.000
@@ -353,7 +440,7 @@ models:
     latency:
       typical_ttft_ms: 5000
       rating: moderate
-    tags: [heavy, long-context-reasoning]
+    tags: [heavy, long-context-reasoning, vision, multimodal]
 
   claude-5-fable-high:
     display_name: "Claude Fable 5 (High)"
@@ -370,6 +457,7 @@ models:
       tool_use: 9
       structured_output: 10
       multi_step: 10
+      vision: 10
     context_window_tokens: 200000
     cost:
       input_per_1m_tokens: 18.000
@@ -377,7 +465,7 @@ models:
     latency:
       typical_ttft_ms: 6000
       rating: slow
-    tags: [heavy, premium, complex-reasoning]
+    tags: [heavy, premium, complex-reasoning, vision, multimodal, diagram-reading]
 
   deepseek-4-high:
     display_name: "DeepSeek 4 High"
@@ -393,6 +481,7 @@ models:
       tool_use: 8
       structured_output: 8
       multi_step: 9
+      vision: 0
     context_window_tokens: 128000
     cost:
       input_per_1m_tokens: 5.000
@@ -418,6 +507,7 @@ models:
       tool_use: 9
       structured_output: 9
       multi_step: 9
+      vision: 8
     context_window_tokens: 200000
     cost:
       input_per_1m_tokens: 12.000
@@ -425,7 +515,7 @@ models:
     latency:
       typical_ttft_ms: 4000
       rating: moderate
-    tags: [heavy, balanced-reasoning]
+    tags: [heavy, balanced-reasoning, vision, multimodal]
 
   gemini-3.1-pro:
     display_name: "Gemini 3.1 Pro"
@@ -441,6 +531,7 @@ models:
       tool_use: 8
       structured_output: 8
       multi_step: 8
+      vision: 10
     context_window_tokens: 2000000
     cost:
       input_per_1m_tokens: 3.500
@@ -448,4 +539,5 @@ models:
     latency:
       typical_ttft_ms: 2500
       rating: acceptable
-    tags: [medium, ultra-long-context, pro]
+    tags: [medium, ultra-long-context, pro, vision, multimodal, diagram-reading]
+

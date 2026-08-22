@@ -116,6 +116,10 @@ grok_4_5_low_model = LLMFactory.get_llm(model_name="grok-4.5", api_key=get_crede
 grok_4_5_medium_model = LLMFactory.get_llm(model_name="grok-4.5", api_key=get_credential("XAI_API_KEY"), reasoning={"effort": "medium"})
 grok_4_5_high_model = LLMFactory.get_llm(model_name="grok-4.5", api_key=get_credential("XAI_API_KEY"), reasoning={"effort": "high"})
 
+# Multimodal / Vision Models
+deepseek_v4_flash_vision_model = LLMFactory.get_llm(model_name="deepseek-v4-flash-vision-exp", api_key=get_credential("DEEPSEEK_API_KEY") or get_credential("DEEPSEEK_KEY"))
+cerebras_gemini_model = LLMFactory.get_llm(model_name="cerebras-gemini", api_key=get_credential("CEREBRAS_KEY"))
+
 # Portkey proxied models 
 
 # Global callback for user clarification (can be overridden by UI)
@@ -404,7 +408,10 @@ AVAILABLE_MODELS = {
     "claude-4.7-sonnet": claude_sonnet_4_7_model,
     "claude-4.6-opus": claude_opus_4_6_model,
     "claude-4.7-opus": claude_opus_4_7_model,
+    "gemini-3.5-flash": gemini_3_5_flash_medium_model,
     "gemini-3.5-flash-medium": gemini_3_5_flash_medium_model,
+    "deepseek-v4-flash-vision": deepseek_v4_flash_vision_model,
+    "cerebras-gemini": cerebras_gemini_model,
     "claude-4.8-opus-medium": claude_opus_4_8_medium_model,
     "claude-4.8-opus-high": claude_opus_4_8_high_model,
     "claude-4.8-sonnet-medium": claude_sonnet_4_8_medium_model,

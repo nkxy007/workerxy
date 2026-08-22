@@ -432,6 +432,10 @@ if 'selected_rag_embedding' not in st.session_state:
     st.session_state.selected_rag_embedding = os.environ.get("RAG_EMBEDDING", getattr(agent_service, "default_rag_embedding", "text-embedding-3-small"))
 if 'previous_rag_embedding' not in st.session_state:
     st.session_state.previous_rag_embedding = st.session_state.selected_rag_embedding
+if 'selected_vision_model' not in st.session_state:
+    st.session_state.selected_vision_model = os.environ.get("VISION_MODEL", agent_service.get_default_models().get("vision_model", "gemini-3.5-flash"))
+if 'previous_vision_model' not in st.session_state:
+    st.session_state.previous_vision_model = st.session_state.selected_vision_model
 if 'uploaded_docs' not in st.session_state:
     st.session_state.uploaded_docs = []
 if 'uploaded_diagrams' not in st.session_state:
@@ -1062,6 +1066,30 @@ with st.sidebar:
     else:
         std_selected_rag = rag_selection
 
+    # Vision / Diagram Model selection
+    vision_models = agent_service.get_vision_models()
+    available_vision_models = [CUSTOM_OPTION] + vision_models
+    default_vision = st.session_state.previous_vision_model
+    vision_idx = available_vision_models.index(default_vision) if default_vision in vision_models else (1 if len(vision_models) > 0 else 0)
+
+    vision_selection = st.selectbox(
+        "Vision / Diagram Model",
+        options=available_vision_models,
+        index=vision_idx,
+        help="Select the multimodal AI model used for network diagram reading and visual interpretation",
+        disabled=_model_selector_disabled
+    )
+
+    if vision_selection == CUSTOM_OPTION:
+        std_selected_vision = st.text_input(
+            "Custom Vision Model Name",
+            value=default_vision if default_vision not in vision_models else "",
+            placeholder="e.g. gemini-3.5-flash, deepseek-v4-flash-vision",
+            disabled=_model_selector_disabled
+        )
+    else:
+        std_selected_vision = vision_selection
+
     # RAG Embedding Model selection
     EMBEDDING_CUSTOM = "--- Enter Custom Embedding Model ---"
     base_embeddings = [
@@ -1154,6 +1182,11 @@ with st.sidebar:
         st.session_state.selected_rag_llm = std_selected_rag
         os.environ["RAG_LLM"] = std_selected_rag
         models_changed = True
+
+    if std_selected_vision != st.session_state.previous_vision_model:
+        st.session_state.previous_vision_model = std_selected_vision
+        st.session_state.selected_vision_model = std_selected_vision
+        os.environ["VISION_MODEL"] = std_selected_vision
 
     if std_selected_emb != st.session_state.previous_rag_embedding:
         st.session_state.previous_rag_embedding = std_selected_emb

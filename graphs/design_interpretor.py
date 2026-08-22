@@ -418,7 +418,7 @@ def interpret_image(state: InterpretorState, config: RunnableConfig):
     image_path = state.get("image_path")
 
     configurable = config.get("configurable", {})
-    model_name = configurable.get("model_name", "openai")
+    model_name = configurable.get("vision_model") or configurable.get("model_name") or os.getenv("VISION_MODEL", "gemini-3.5-flash")
     api_key = configurable.get("api_key")
 
     if not image_path or not os.path.exists(image_path):

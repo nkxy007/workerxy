@@ -50,6 +50,7 @@ async def run_cli():
     parser.add_argument("--model", default="gpt-5-mini", help=f"Main model to use. {model_hints}")
     parser.add_argument("--subagent-model", default="gpt-5-mini", help=f"Subagent model to use. {model_hints}")
     parser.add_argument("--design-model", default="gpt-5.1", help=f"Design model to use. {model_hints}")
+    parser.add_argument("--vision-model", default=os.getenv("VISION_MODEL", "gemini-3.5-flash"), help=f"Vision/multimodal model to use for diagram reading and visual interpretation. {model_hints}")
     parser.add_argument("--drift-model", default=os.getenv("DRIFT_LLM", "gpt-5-mini"), help=f"Model to use for context drift detection. {model_hints}")
     parser.add_argument("--embedding-model", default=os.getenv("EMBEDDING_MODEL", "text-embedding-3-small"), help=f"Model to use for embeddings. {model_hints}")
     parser.add_argument("--mcp-server-url", default=None, help="Optional runtime-injected MCP server URL")

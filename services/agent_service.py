@@ -78,6 +78,7 @@ class AgentService:
             self.default_main_model = "gpt-5-mini"
             self.default_subagent_model = "gpt-5-mini"
             self.default_design_model = "gpt-5.1"
+            self.default_vision_model = os.getenv("VISION_MODEL", "gemini-3.5-flash")
             self.default_rag_llm = os.environ.get("RAG_LLM", "gpt-5-mini")
             self.default_rag_embedding = os.environ.get("RAG_EMBEDDING", "text-embedding-3-small")
             self.custom_system_prompt = None
@@ -1190,7 +1191,35 @@ class AgentService:
             "main_model": self.default_main_model,
             "subagent_model": self.default_subagent_model,
             "design_model": self.default_design_model,
+            "vision_model": self.default_vision_model,
         }
+
+    def get_vision_models(self) -> List[str]:
+        """
+        Get all vision/multimodal capable model names.
+        """
+        from utils.model_registry import ModelRegistry
+        try:
+            reg = ModelRegistry.get_instance()
+            vision_entries = reg.get_vision_models()
+            if vision_entries:
+                return [m.name for m in vision_entries]
+        except Exception:
+            pass
+        return [
+            "gemini-3.5-flash",
+            "gemini-3.1-pro",
+            "gemini-3-flash",
+            "deepseek-v4-flash-vision",
+            "cerebras-gemini",
+            "gpt-5.4",
+            "gpt-5.6-sol-high",
+            "claude-4.6-sonnet",
+            "claude-4.7-sonnet",
+            "claude-5-fable-high",
+            "grok-4.5-medium",
+            "gpt-5-mini",
+        ]
 
     async def list_saved_sessions(
         self,

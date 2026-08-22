@@ -58,6 +58,22 @@ def test_source_field_on_builtin():
     mini = registry.get_model("gpt-5-mini")
     assert mini.source == "builtin"
 
+def test_vision_capabilities_and_query():
+    registry = ModelRegistry.get_instance("config/model_registry.yaml")
+    vision_models = registry.get_vision_models()
+    assert len(vision_models) > 0
+    names = [m.name for m in vision_models]
+    assert "gemini-3.5-flash" in names
+    assert "deepseek-v4-flash-vision" in names
+    assert "cerebras-gemini" in names
+    assert "gpt-5.4" in names
+    assert "claude-4.6-sonnet" in names
+
+    assert registry.is_vision_capable("gemini-3.5-flash")
+    assert registry.is_vision_capable("deepseek-v4-flash-vision")
+    assert registry.is_vision_capable("cerebras-gemini")
+    assert not registry.is_vision_capable("cerebras_llama-3.3-70b")
+
 
 # ── Two-layer merge tests ─────────────────────────────────────────────────────
 
