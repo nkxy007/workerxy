@@ -93,6 +93,20 @@ CREATE TABLE IF NOT EXISTS evaluations (
     metadata_json   TEXT,
     FOREIGN KEY(trace_id) REFERENCES traces(trace_id)
 );
+
+CREATE TABLE IF NOT EXISTS session_token_usage (
+    session_id          TEXT NOT NULL,
+    model               TEXT NOT NULL,
+    agent_name          TEXT NOT NULL DEFAULT 'main_agent',
+    prompt_tokens       INTEGER DEFAULT 0,
+    completion_tokens   INTEGER DEFAULT 0,
+    total_tokens        INTEGER DEFAULT 0,
+    cost_usd            REAL DEFAULT 0.0,
+    calls_count         INTEGER DEFAULT 0,
+    last_updated        REAL NOT NULL,
+    PRIMARY KEY (session_id, model, agent_name)
+);
+CREATE INDEX IF NOT EXISTS idx_session_token_usage_session ON session_token_usage(session_id);
 """
 
 # Type alias for writer jobs
@@ -193,6 +207,10 @@ class TraceDB:
         """Flush any pending background writes to disk."""
         self._writer.flush(timeout=timeout)
 
+    def close(self) -> None:
+        """Flush and stop background writer thread."""
+        self._writer.stop()
+
     # ── Write Operations (fire-and-forget to single writer queue) ─────────────
 
     async def save_trace(
@@ -211,6 +229,7 @@ class TraceDB:
             if isinstance(task_input, (dict, list))
             else (str(task_input) if task_input is not None else "")
         )
+        logger.info(f"📊 [TraceDB] Trace saved: trace_id={trace_id}, session_id={session_id}, source={source}")
         self._writer.put((
             """
             INSERT INTO traces
@@ -293,6 +312,7 @@ class TraceDB:
         )
         err_str = str(error_message) if error_message is not None else None
         total_tokens = prompt_tokens + completion_tokens
+        logger.info(f"📊 [TraceDB] Span finished: span_id={span_id}, trace_id={trace_id}, prompt_tokens={prompt_tokens}, completion_tokens={completion_tokens}, cost_usd=${cost_usd:.6f}")
 
         def _job(conn: sqlite3.Connection) -> None:
             # Read start_time (writer thread — no locking issue, single connection)
@@ -339,6 +359,7 @@ class TraceDB:
             else (str(task_output) if task_output is not None else None)
         )
         err_str = str(error_message) if error_message is not None else None
+        logger.info(f"📊 [TraceDB] Trace finished: trace_id={trace_id}, status={status}")
 
         def _job(conn: sqlite3.Connection) -> None:
             row = conn.execute(
@@ -360,6 +381,48 @@ class TraceDB:
             )
             conn.commit()
             _update_trace_totals(conn, trace_id)
+
+        self._writer.put(_job)
+
+    async def record_session_tokens(
+        self,
+        session_id: str,
+        model: str,
+        agent_name: str = "main_agent",
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        cost_usd: float = 0.0,
+        timestamp: Optional[float] = None,
+    ) -> None:
+        """Record/accumulate token usage and cost for a session, model, and agent."""
+        if not session_id or not model:
+            return
+        t = timestamp if timestamp is not None else time.time()
+        total_tokens = max(0, prompt_tokens) + max(0, completion_tokens)
+        prompt_tok = max(0, prompt_tokens)
+        comp_tok = max(0, completion_tokens)
+        cost = max(0.0, cost_usd)
+        agent = agent_name or "main_agent"
+        logger.info(f"📊 [TraceDB] Recording session tokens: session_id={session_id}, model={model}, agent={agent}, prompt_tokens={prompt_tok}, completion_tokens={comp_tok}, cost_usd=${cost:.6f}")
+
+        def _job(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """
+                INSERT INTO session_token_usage (
+                    session_id, model, agent_name, prompt_tokens,
+                    completion_tokens, total_tokens, cost_usd, calls_count, last_updated
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                ON CONFLICT(session_id, model, agent_name) DO UPDATE SET
+                    prompt_tokens     = session_token_usage.prompt_tokens + excluded.prompt_tokens,
+                    completion_tokens = session_token_usage.completion_tokens + excluded.completion_tokens,
+                    total_tokens      = session_token_usage.total_tokens + excluded.total_tokens,
+                    cost_usd          = session_token_usage.cost_usd + excluded.cost_usd,
+                    calls_count       = session_token_usage.calls_count + 1,
+                    last_updated      = excluded.last_updated
+                """,
+                (session_id, model, agent, prompt_tok, comp_tok, total_tokens, cost, t),
+            )
+            conn.commit()
 
         self._writer.put(_job)
 
@@ -385,6 +448,95 @@ class TraceDB:
             ).fetchall()
             trace["spans"] = [dict(s) for s in span_rows]
             return trace
+        finally:
+            conn.close()
+
+    async def get_session_token_summary(self, session_id: str) -> Dict[str, Any]:
+        """Return aggregated token and cost breakdown for a session."""
+        self.flush()
+        if not self.db_path.exists():
+            return {
+                "session_id": session_id,
+                "total_tokens": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "estimated_cost_usd": 0.0,
+                "by_model": {},
+                "by_agent": {},
+            }
+        conn = sqlite3.connect(str(self.db_path), timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                """
+                SELECT model, agent_name, prompt_tokens, completion_tokens, total_tokens, cost_usd, calls_count
+                FROM session_token_usage
+                WHERE session_id = ?
+                """,
+                (session_id,),
+            ).fetchall()
+
+            total_tokens = 0
+            prompt_tokens = 0
+            completion_tokens = 0
+            total_cost_usd = 0.0
+            by_model: Dict[str, Dict[str, Any]] = {}
+            by_agent: Dict[str, Dict[str, Any]] = {}
+
+            for r in rows:
+                m = r["model"]
+                a = r["agent_name"]
+                p = r["prompt_tokens"]
+                c = r["completion_tokens"]
+                tot = r["total_tokens"]
+                cost = r["cost_usd"]
+                calls = r["calls_count"]
+
+                total_tokens += tot
+                prompt_tokens += p
+                completion_tokens += c
+                total_cost_usd += cost
+
+                # Aggregate by_model
+                if m not in by_model:
+                    by_model[m] = {
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                        "estimated_cost_usd": 0.0,
+                        "calls_count": 0,
+                    }
+                by_model[m]["prompt_tokens"] += p
+                by_model[m]["completion_tokens"] += c
+                by_model[m]["total_tokens"] += tot
+                by_model[m]["estimated_cost_usd"] = round(by_model[m]["estimated_cost_usd"] + cost, 6)
+                by_model[m]["calls_count"] += calls
+
+                # Aggregate by_agent
+                if a not in by_agent:
+                    by_agent[a] = {
+                        "model": m,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                        "cost_usd": 0.0,
+                        "calls_count": 0,
+                    }
+                by_agent[a]["prompt_tokens"] += p
+                by_agent[a]["completion_tokens"] += c
+                by_agent[a]["total_tokens"] += tot
+                by_agent[a]["cost_usd"] = round(by_agent[a]["cost_usd"] + cost, 6)
+                by_agent[a]["calls_count"] += calls
+
+            return {
+                "session_id": session_id,
+                "total_tokens": total_tokens,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "estimated_cost_usd": round(total_cost_usd, 6),
+                "by_model": by_model,
+                "by_agent": by_agent,
+            }
         finally:
             conn.close()
 
@@ -434,6 +586,7 @@ def _update_trace_totals(conn: sqlite3.Connection, trace_id: str) -> None:
             (count, tokens, cost, errors or 0, trace_id),
         )
         conn.commit()
+        logger.info(f"📊 [TraceDB] Trace totals updated: trace_id={trace_id}, total_spans={count}, total_tokens={tokens}, total_cost_usd=${cost:.6f}")
 
 
 # ─── Process-level singletons ─────────────────────────────────────────────────

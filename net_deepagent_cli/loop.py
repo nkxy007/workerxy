@@ -154,8 +154,22 @@ async def interactive_loop(agent, args, ui: TerminalUI):
 
             messages.append(HumanMessage(content=user_input))
             
+            # Establish session_id for CLI interactive loop if not already set
+            cli_session_id = getattr(ui, "current_session_id", None)
+            if not cli_session_id:
+                cli_session_id = f"cli_{ui.agent_name}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
+                ui.current_session_id = cli_session_id
+
             # Stream agent response
-            await stream_agent_response(agent, messages, ui, args.auto_approve, task_input=user_input, llm_model=getattr(args, "model", "net-agent-model"))
+            await stream_agent_response(
+                agent,
+                messages,
+                ui,
+                args.auto_approve,
+                task_input=user_input,
+                session_id=cli_session_id,
+                llm_model=getattr(args, "model", "gpt-5-mini"),
+            )
             
             # Check for skill updates (if middleware is attached)
             if hasattr(agent, 'skill_learning_middleware'):
@@ -178,7 +192,24 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
     try:
         chat_channel_id = kwargs.get("chat_channel_id") or kwargs.get("discord_channel_id")
         author = kwargs.get("author")
-        session_id = kwargs.get("session_id")
+        session_id = kwargs.get("session_id") or getattr(ui, "current_session_id", None) or f"cli_{ui.agent_name}"
+        trace_id = f"task-{int(start_time * 1000)}"
+        turn_prompt_tokens = 0
+        turn_completion_tokens = 0
+        turn_cost = 0.0
+
+        from services.trace_db import get_trace_db
+        from utils.model_registry import calculate_cost
+        from utils.session_persistence import record_token_usage
+        trace_db = get_trace_db()
+        await trace_db.save_trace(
+            trace_id=trace_id,
+            session_id=session_id,
+            task_input=kwargs.get("task_input", ""),
+            source="deep_agent",
+            status="running",
+            start_time=start_time,
+        )
         
         # We use a Live display for the assistant's growing message
         with ui.show_progress("Agent is thinking...") as progress:
@@ -230,15 +261,46 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
                         for idx, msg in enumerate(new_msgs):
                             if isinstance(msg, AIMessage):
                                 # Update token counts from standardized usage_metadata or legacy response_metadata
+                                p_tok = 0
+                                c_tok = 0
                                 total = 0
                                 if hasattr(msg, "usage_metadata") and msg.usage_metadata:
-                                    total = msg.usage_metadata.get("total_tokens", 0)
+                                    p_tok = msg.usage_metadata.get("input_tokens", 0)
+                                    c_tok = msg.usage_metadata.get("output_tokens", 0)
+                                    total = msg.usage_metadata.get("total_tokens", p_tok + c_tok)
                                 elif hasattr(msg, "response_metadata") and msg.response_metadata:
                                     usage = msg.response_metadata.get("token_usage", {})
-                                    total = usage.get("total_tokens", 0)
+                                    p_tok = usage.get("prompt_tokens", 0)
+                                    c_tok = usage.get("completion_tokens", 0)
+                                    total = usage.get("total_tokens", p_tok + c_tok)
                                 
                                 if total:
                                     ui.total_tokens += total
+
+                                used_model = getattr(msg, "response_metadata", {}).get("model_name") or kwargs.get("llm_model", "gpt-5-mini")
+                                if p_tok or c_tok or total:
+                                    c_cost = calculate_cost(used_model, p_tok, c_tok)
+                                    turn_prompt_tokens += p_tok
+                                    turn_completion_tokens += c_tok
+                                    turn_cost += c_cost
+                                    logger.info(f"📊 [CLI Stream] Token usage: prompt={p_tok}, completion={c_tok}, total={total}, model={used_model}, cost_usd=${c_cost:.6f}")
+
+                                    await trace_db.record_session_tokens(
+                                        session_id=session_id,
+                                        model=used_model,
+                                        agent_name=ui.agent_name,
+                                        prompt_tokens=p_tok,
+                                        completion_tokens=c_tok,
+                                        cost_usd=c_cost,
+                                    )
+                                    record_token_usage(
+                                        session_id=session_id,
+                                        model=used_model,
+                                        prompt_tokens=p_tok,
+                                        completion_tokens=c_tok,
+                                        cost_usd=c_cost,
+                                        agent_name=ui.agent_name,
+                                    )
 
                                 if msg.content:
                                     # If it's a string or list, print it safely
@@ -313,26 +375,56 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
                                 
                                 agent.skill_learning_middleware.process_message({'role': role, 'content': content})
 
+        # Save root span and finalize trace in TraceDB
+        final_ai = next(
+            (
+                m for m in reversed(messages)
+                if isinstance(m, AIMessage) and not getattr(m, "tool_calls", None)
+            ),
+            None,
+        )
+        final_out = final_ai.content if final_ai and isinstance(final_ai.content, str) else None
+        used_models = stop_router_model_tracking(_tracking_token)
+        recorded_model = ", ".join(used_models) if used_models else kwargs.get("llm_model", "gpt-5-mini")
+
+        span_id = f"span_{trace_id}"
+        await trace_db.save_span(
+            span_id=span_id,
+            trace_id=trace_id,
+            name=ui.agent_name,
+            kind="agent",
+            agent_name=ui.agent_name,
+            model=recorded_model,
+            status="done",
+            start_time=start_time,
+            input_payload=kwargs.get("task_input", ""),
+        )
+        await trace_db.finish_span(
+            span_id=span_id,
+            trace_id=trace_id,
+            status="done",
+            output_payload=final_out,
+            prompt_tokens=turn_prompt_tokens,
+            completion_tokens=turn_completion_tokens,
+            cost_usd=turn_cost,
+            end_time=time.time(),
+        )
+        await trace_db.finish_trace(
+            trace_id=trace_id,
+            status="done",
+            task_output=final_out,
+            end_time=time.time(),
+        )
+        trace_db.flush()
+
         # --- Phase 0: Monitorability Flight Recorder ---
         from monitorability.monitorability_config import monitorability_enabled
         if monitorability_enabled():
             try:
-                final_ai = next(
-                    (
-                        m for m in reversed(messages)
-                        if isinstance(m, AIMessage) and not getattr(m, "tool_calls", None)
-                    ),
-                    None,
-                )
                 if final_ai and final_ai.content:
                     tool_details = tool_tracker.tool_calls
                     
-                    # Collect dynamically selected models via ContextVar tracker
-                    used_models = stop_router_model_tracking(_tracking_token)
-                    recorded_model = ", ".join(used_models) if used_models else kwargs.get("llm_model", "")
-                    
                     from monitorability.accuracy_recorder import get_recorder
-                    import datetime
                     flight_recorder = await get_recorder()
                     await flight_recorder.record(
                         session_id=session_id or f"tui-{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}",

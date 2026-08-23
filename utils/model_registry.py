@@ -128,6 +128,44 @@ class ModelRegistry:
         name_lower = name.lower()
         return any(k in name_lower for k in ["vision", "flash", "pro", "sonnet", "opus", "sol", "terra", "luna", "grok-4", "gpt-5", "fable"])
 
+    def get_model_cost(self, name: str) -> Optional[ModelCost]:
+        """Lookup ModelCost for a given model name (registry key, api_model_name, or dynamic prefix)."""
+        if not name:
+            return None
+        m = self.get_model(name)
+        if not m:
+            for entry in self._models.values():
+                if entry.api_model_name == name:
+                    m = entry
+                    break
+        if not m and "__" in name:
+            parts = name.split("__")
+            if len(parts) >= 2:
+                clean_name = parts[1]
+                m = self.get_model(clean_name)
+                if not m:
+                    for entry in self._models.values():
+                        if entry.api_model_name == clean_name:
+                            m = entry
+                            break
+        if m:
+            return m.cost
+        return None
+
+    def calculate_cost(self, model_name: str, prompt_tokens: int = 0, completion_tokens: int = 0) -> float:
+        """
+        Calculate total USD cost for a given model and token counts using registered baseline rates.
+        Returns 0.0 if the model is unlisted or has 0 cost rates.
+        """
+        if not model_name or (prompt_tokens <= 0 and completion_tokens <= 0):
+            return 0.0
+        cost = self.get_model_cost(model_name)
+        if not cost:
+            return 0.0
+        input_cost = (max(0, prompt_tokens) / 1_000_000.0) * cost.input_per_1m_tokens
+        output_cost = (max(0, completion_tokens) / 1_000_000.0) * cost.output_per_1m_tokens
+        return round(input_cost + output_cost, 6)
+
     def register_model(self, entry: ModelEntry):
         self._models[entry.name] = entry
 
@@ -225,3 +263,13 @@ class ModelRegistry:
                 source=source,
             )
             self._models[name] = entry
+
+
+def get_model_cost(model_name: str) -> Optional[ModelCost]:
+    """Get the ModelCost for a given model name from the ModelRegistry."""
+    return ModelRegistry.get_instance().get_model_cost(model_name)
+
+
+def calculate_cost(model_name: str, prompt_tokens: int, completion_tokens: int) -> float:
+    """Calculate estimated cost in USD for a given model and token counts."""
+    return ModelRegistry.get_instance().calculate_cost(model_name, prompt_tokens, completion_tokens)

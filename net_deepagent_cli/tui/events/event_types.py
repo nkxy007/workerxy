@@ -78,6 +78,8 @@ class AgentFinished(_BaseEvent):
     completion_tokens: int = 0
     estimated_cost: float = 0.0
     raw_output: Optional[str] = None
+    model: Optional[str] = None
+    agent_name: Optional[str] = None
 
 
 @dataclass
@@ -164,6 +166,9 @@ class HumanApprovalDenied(_BaseEvent):
 class TokenUsageUpdated(_BaseEvent):
     node_id: Optional[str] = None
     task_id: Optional[str] = None
+    session_id: Optional[str] = None
+    model: Optional[str] = None
+    agent_name: Optional[str] = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
     delta_cost: float = 0.0

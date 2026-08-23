@@ -530,6 +530,10 @@ class SessionPersistence:
 
         owner = self._resolve_current_owner()
 
+        token_usage = session_data.get('token_usage', {})
+        if not token_usage and 'tokens' in session_data:
+            token_usage = session_data.get('tokens', {})
+
         return {
             'session_id': session_id,
             'title': title,
@@ -540,7 +544,107 @@ class SessionPersistence:
             'message_count': len(messages),
             'artifact_count': len(artifacts),
             'file_count': file_count,
+            'token_usage': token_usage,
             'version': '1.0'
+        }
+
+    def record_token_usage(
+        self,
+        session_id: str,
+        model: str,
+        agent_name: str = "main_agent",
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        cost_usd: float = 0.0,
+    ) -> Tuple[bool, Optional[str]]:
+        """Record/accumulate token usage and cost for a session in metadata."""
+        if not self._validate_session_id(session_id):
+            return False, "Invalid session ID"
+        try:
+            with self.lock:
+                session_dir = self._get_session_dir(session_id)
+                session_dir.mkdir(parents=True, exist_ok=True)
+                metadata_file = session_dir / "metadata.json"
+                meta = {}
+                if metadata_file.exists():
+                    try:
+                        with open(metadata_file, "r", encoding="utf-8") as f:
+                            meta = json.load(f)
+                    except Exception:
+                        meta = {}
+
+                token_usage = meta.get("token_usage", {})
+                if not isinstance(token_usage, dict):
+                    token_usage = {}
+
+                tot_tokens = max(0, prompt_tokens) + max(0, completion_tokens)
+                p_tokens = max(0, prompt_tokens)
+                c_tokens = max(0, completion_tokens)
+                cost = max(0.0, cost_usd)
+                agent = agent_name or "main_agent"
+
+                token_usage["total_tokens"] = token_usage.get("total_tokens", 0) + tot_tokens
+                token_usage["prompt_tokens"] = token_usage.get("prompt_tokens", 0) + p_tokens
+                token_usage["completion_tokens"] = token_usage.get("completion_tokens", 0) + c_tokens
+                token_usage["estimated_cost_usd"] = round(token_usage.get("estimated_cost_usd", 0.0) + cost, 6)
+
+                # by_model breakdown
+                by_model = token_usage.setdefault("by_model", {})
+                m_entry = by_model.setdefault(model, {
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "estimated_cost_usd": 0.0,
+                    "calls_count": 0,
+                })
+                m_entry["prompt_tokens"] += p_tokens
+                m_entry["completion_tokens"] += c_tokens
+                m_entry["total_tokens"] += tot_tokens
+                m_entry["estimated_cost_usd"] = round(m_entry["estimated_cost_usd"] + cost, 6)
+                m_entry["calls_count"] += 1
+
+                # by_agent breakdown (with model tagged)
+                by_agent = token_usage.setdefault("by_agent", {})
+                a_entry = by_agent.setdefault(agent, {
+                    "model": model,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "cost_usd": 0.0,
+                    "calls_count": 0,
+                })
+                a_entry["model"] = model
+                a_entry["prompt_tokens"] += p_tokens
+                a_entry["completion_tokens"] += c_tokens
+                a_entry["total_tokens"] += tot_tokens
+                a_entry["cost_usd"] = round(a_entry["cost_usd"] + cost, 6)
+                a_entry["calls_count"] += 1
+
+                meta["token_usage"] = token_usage
+                meta["last_activity"] = datetime.now().isoformat()
+                meta.setdefault("session_id", session_id)
+                meta.setdefault("version", "1.0")
+
+                with open(metadata_file, "w", encoding="utf-8") as f:
+                    json.dump(meta, f, indent=2, ensure_ascii=False)
+
+                return True, None
+        except Exception as e:
+            logger.error(f"Error recording token usage for {session_id}: {e}", exc_info=True)
+            return False, str(e)
+
+    def get_session_token_usage(self, session_id: str) -> Dict[str, Any]:
+        """Retrieve token usage dictionary for a session."""
+        meta = self.get_metadata(session_id)
+        if meta and isinstance(meta.get("token_usage"), dict):
+            return meta["token_usage"]
+        return {
+            "total_tokens": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "estimated_cost_usd": 0.0,
+            "by_model": {},
+            "by_agent": {},
         }
 
     def export_session(
@@ -715,3 +819,38 @@ class SessionPersistence:
         except Exception as e:
             logger.error(f"Error during cleanup: {e}", exc_info=True)
             return count
+
+
+_default_persistence: Optional[SessionPersistence] = None
+
+
+def get_session_persistence() -> SessionPersistence:
+    """Get or create singleton SessionPersistence instance."""
+    global _default_persistence
+    if _default_persistence is None:
+        _default_persistence = SessionPersistence()
+    return _default_persistence
+
+
+def record_token_usage(
+    session_id: str,
+    model: str,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    cost_usd: float = 0.0,
+    agent_name: str = "main_agent",
+) -> Tuple[bool, Optional[str]]:
+    """Record token usage into the session persistence store."""
+    return get_session_persistence().record_token_usage(
+        session_id=session_id,
+        model=model,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        cost_usd=cost_usd,
+        agent_name=agent_name,
+    )
+
+
+def get_session_token_usage(session_id: str) -> Dict[str, Any]:
+    """Retrieve token usage for a session."""
+    return get_session_persistence().get_session_token_usage(session_id)

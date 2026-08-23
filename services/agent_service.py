@@ -82,6 +82,7 @@ class AgentService:
             self.default_rag_llm = os.environ.get("RAG_LLM", "gpt-5-mini")
             self.default_rag_embedding = os.environ.get("RAG_EMBEDDING", "text-embedding-3-small")
             self.custom_system_prompt = None
+            self._session_token_usage: Dict[str, Dict[str, Any]] = {}
             # Router settings (Phase 4)
             self.router_enabled = False
             self.routing_bias = None
@@ -803,6 +804,11 @@ class AgentService:
                         or (name if kind == "on_chain_start" else None)
                     )
 
+                    if model_name:
+                        node_model_map[run_id] = model_name
+                    if agent_type:
+                        node_agent_map[run_id] = agent_type
+
                     raw_input_str = None
                     if isinstance(data, dict) and "input" in data:
                         norm_input = self._normalize_payload(data["input"])
@@ -829,6 +835,7 @@ class AgentService:
                     out = data.get("output", "")
                     prompt_tokens = 0
                     comp_tokens = 0
+                    span_cost = 0.0
 
                     if kind == "on_chat_model_end":
                         if hasattr(out, "usage_metadata") and isinstance(out.usage_metadata, dict):
@@ -841,6 +848,27 @@ class AgentService:
                             prompt_tokens = usage.get("prompt_tokens", 0)
                             comp_tokens = usage.get("completion_tokens", 0)
                             total_tokens += usage.get("total_tokens", 0)
+
+                        call_model = node_model_map.get(run_id) or "unknown-model"
+                        call_agent = node_agent_map.get(run_id) or "unknown-agent"
+                        from utils.model_registry import ModelRegistry
+                        try:
+                            span_cost = ModelRegistry.get_instance().calculate_cost(call_model, prompt_tokens, comp_tokens)
+                        except Exception:
+                            span_cost = 0.0
+
+                        task_cost += span_cost
+                        
+                        await bus.publish(TokenUsageUpdated(
+                            node_id=run_id,
+                            task_id=task_id,
+                            session_id=session_id,
+                            model=call_model,
+                            agent_name=call_agent,
+                            prompt_tokens=prompt_tokens,
+                            completion_tokens=comp_tokens,
+                            delta_cost=span_cost,
+                        ))
 
                     elif kind == "on_chain_end" and ui_parent_id is None:
                         if isinstance(out, dict) and "messages" in out:
@@ -870,6 +898,9 @@ class AgentService:
                         node_id=run_id,
                         prompt_tokens=prompt_tokens,
                         completion_tokens=comp_tokens,
+                        estimated_cost=span_cost if kind == "on_chat_model_end" else 0.0,
+                        model=node_model_map.get(run_id),
+                        agent_name=node_agent_map.get(run_id),
                         raw_output=raw_output_str,
                     ))
 
@@ -880,7 +911,7 @@ class AgentService:
             await bus.publish(TaskCompleted(
                 task_id=task_id,
                 total_tokens=total_tokens,
-                estimated_cost=0.0,
+                estimated_cost=round(task_cost, 6),
                 final_output=full_response,
             ))
             # Yield to the event loop so any in-flight EventBus handler tasks
@@ -1578,3 +1609,95 @@ class AgentService:
         except Exception as exc:
             logger.error(f"automata_parse_natural_language failed: {exc}")
             return {}
+
+    # ── Token Tracking Operations ─────────────────────────────────────────────
+
+    def _record_session_tokens(
+        self,
+        session_id: str,
+        model: str,
+        agent_name: str = "main_agent",
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        cost_usd: float = 0.0,
+    ) -> None:
+        """Accumulate token counts and costs in memory and forward to persistence."""
+        if not session_id or not model:
+            return
+        tot = max(0, prompt_tokens) + max(0, completion_tokens)
+        p_tok = max(0, prompt_tokens)
+        c_tok = max(0, completion_tokens)
+        cost = max(0.0, cost_usd)
+        agent = agent_name or "main_agent"
+
+        usage = self._session_token_usage.setdefault(session_id, {
+            "session_id": session_id,
+            "total_tokens": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "estimated_cost_usd": 0.0,
+            "by_model": {},
+            "by_agent": {},
+        })
+
+        usage["total_tokens"] += tot
+        usage["prompt_tokens"] += p_tok
+        usage["completion_tokens"] += c_tok
+        usage["estimated_cost_usd"] = round(usage["estimated_cost_usd"] + cost, 6)
+
+        # by_model
+        m_entry = usage["by_model"].setdefault(model, {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0,
+            "calls_count": 0,
+        })
+        m_entry["prompt_tokens"] += p_tok
+        m_entry["completion_tokens"] += c_tok
+        m_entry["total_tokens"] += tot
+        m_entry["estimated_cost_usd"] = round(m_entry["estimated_cost_usd"] + cost, 6)
+        m_entry["calls_count"] += 1
+
+        # by_agent
+        a_entry = usage["by_agent"].setdefault(agent, {
+            "model": model,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "cost_usd": 0.0,
+            "calls_count": 0,
+        })
+        a_entry["model"] = model
+        a_entry["prompt_tokens"] += p_tok
+        a_entry["completion_tokens"] += c_tok
+        a_entry["total_tokens"] += tot
+        a_entry["cost_usd"] = round(a_entry["cost_usd"] + cost, 6)
+        a_entry["calls_count"] += 1
+
+        # Persist to metadata.json
+        if self.session_persistence:
+            self.session_persistence.record_token_usage(
+                session_id=session_id,
+                model=model,
+                agent_name=agent,
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                cost_usd=cost,
+            )
+
+    def get_session_token_usage(self, session_id: str) -> Dict[str, Any]:
+        """Retrieve token usage dictionary for a session."""
+        if session_id in self._session_token_usage:
+            return self._session_token_usage[session_id]
+        if self.session_persistence:
+            return self.session_persistence.get_session_token_usage(session_id)
+        return {
+            "session_id": session_id,
+            "total_tokens": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "estimated_cost_usd": 0.0,
+            "by_model": {},
+            "by_agent": {},
+        }
