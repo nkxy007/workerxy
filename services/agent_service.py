@@ -706,12 +706,16 @@ class AgentService:
         from net_deepagent_cli.tui.events.event_types import (
             TaskStarted, TaskCompleted, TaskFailed,
             AgentStarted, AgentFinished, AgentFailed, TaskStageChanged,
+            TokenUsageUpdated, CostUpdated,
         )
 
         bus = get_event_bus()
         accepted_node_ids: set = set()
+        node_model_map: dict = {}
+        node_agent_map: dict = {}
         full_response = ""
         total_tokens = 0
+        task_cost = 0.0
 
         await bus.publish(TaskStarted(
             task_id=task_id,
