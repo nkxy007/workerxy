@@ -374,6 +374,7 @@ class AgentService:
         design_model: Optional[str] = None,
         llm_proxy_base_url: Optional[str] = None,
         llm_proxy_ssl_verify: Optional[bool] = None,
+        custom_system_prompt: Optional[str] = None,
         router_enabled: Optional[bool] = None,
         routing_bias: Optional[str] = None,
         intelligent_analyzer: Optional[bool] = None,
@@ -392,6 +393,16 @@ class AgentService:
             main_model: Optional model override for this request
             subagent_model: Optional subagent model override
             design_model: Optional design model override
+            llm_proxy_base_url: Optional LLM proxy base URL
+            llm_proxy_ssl_verify: Optional SSL verification setting for proxy
+            custom_system_prompt: Optional per-request custom system prompt override
+            router_enabled: Optional router enable flag
+            routing_bias: Optional routing bias override
+            intelligent_analyzer: Optional intelligent analyzer enable flag
+            analyzer_model: Optional analyzer model override
+            intelligent_evaluator: Optional intelligent evaluator enable flag
+            evaluator_model: Optional evaluator model override
+            history_feedback: Optional history feedback enable flag
             authz: AuthorizedResourceSet for the request user
 
         Yields:
@@ -410,6 +421,7 @@ class AgentService:
             design_model=design_model,
             llm_proxy_base_url=llm_proxy_base_url,
             llm_proxy_ssl_verify=llm_proxy_ssl_verify,
+            custom_system_prompt=custom_system_prompt,
             router_enabled=router_enabled,
             routing_bias=routing_bias,
             intelligent_analyzer=intelligent_analyzer,
@@ -957,6 +969,7 @@ class AgentService:
         message: str,
         session_id: str,
         main_model: Optional[str] = None,
+        authz: Optional[Any] = None,
     ) -> str:
         """
         Process message and return full response (non-streaming).
@@ -970,7 +983,7 @@ class AgentService:
             Complete agent response
         """
         full_response = ""
-        async for chunk in self.stream_response(message, session_id, main_model):
+        async for chunk in self.stream_response(message, session_id, main_model, authz=authz):
             if chunk["type"] == "model" and chunk["content"]:
                 full_response += chunk["content"]
 
@@ -980,6 +993,7 @@ class AgentService:
         self,
         message: str,
         session_id: str,
+        authz: Optional[Any] = None,
     ) -> dict:
         """
         Non-streaming agent call for the voice interface.
@@ -994,7 +1008,7 @@ class AgentService:
                 "artifacts" – list of artifact dicts (name, language, content)
         """
         logger.info(f"[voice] Processing task for session {session_id}: {message[:80]}")
-        full_text = await self.process_message(message, session_id)
+        full_text = await self.process_message(message, session_id, authz=authz)
         artifacts = self._parse_voice_artifacts(full_text)
         return {"text": full_text, "artifacts": artifacts}
 
@@ -1300,7 +1314,7 @@ class AgentService:
             logger.warning(f"Failed to load session {session_id} from disk")
         return success
 
-    async def search_saved_sessions(self, query: str, limit: int = 5) -> str:
+    async def search_saved_sessions(self, query: str, limit: int = 5, authz: Optional[Any] = None) -> str:
         """
         Search saved sessions for keywords.
         
@@ -1313,7 +1327,11 @@ class AgentService:
         """
         logger.info(f"Searching saved sessions for: {query}")
         return await asyncio.to_thread(
-            self.session_persistence.search_sessions, query, limit
+            self.session_persistence.search_sessions,
+            query,
+            limit,
+            authz.username if authz else None,
+            bool(authz and authz.is_admin),
         )
 
     async def delete_saved_session(self, session_id: str) -> bool:

@@ -232,7 +232,13 @@ class SessionPersistence:
             logger.error(f"Error listing sessions: {e}", exc_info=True)
             return []
 
-    def search_sessions(self, query: str, limit: int = 5) -> str:
+    def search_sessions(
+        self,
+        query: str,
+        limit: int = 5,
+        owner: Optional[str] = None,
+        is_admin: bool = False,
+    ) -> str:
         """
         Search sessions for a keyword or phrase.
         
@@ -266,6 +272,8 @@ class SessionPersistence:
                     if metadata_file.exists():
                         with open(metadata_file, 'r', encoding='utf-8') as f:
                             metadata = json.load(f)
+                    if owner and not is_admin and metadata.get("owner") != owner:
+                        continue
                             
                     # Combine all text for searching
                     messages = session_data.get('messages', [])

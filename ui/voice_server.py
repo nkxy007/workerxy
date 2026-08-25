@@ -58,9 +58,36 @@ PORT = 8765
 # Sentinel tokens the model emits
 _TASK_READY_TOKEN = "[TASK_READY]"
 _TASK_CANCELLED_TOKEN = "[TASK_CANCELLED]"
+_UI_COMMAND_READY_TOKEN = "[UI_COMMAND_READY]"
 
 # Global registry of active relays to persist across browser disconnects
 _ACTIVE_RELAYS = {}
+
+
+def _voice_session_key(payload: dict, session_id: str) -> tuple[str, str] | None:
+    """Bind a verified token to exactly one user/session relay namespace."""
+    username = payload.get("username") or payload.get("sub")
+    if not username or payload.get("session_id") != session_id:
+        return None
+    return str(username), session_id
+
+
+def _extract_ui_request(text: str) -> str | None:
+    if _UI_COMMAND_READY_TOKEN not in text:
+        return None
+    request = text.split(_UI_COMMAND_READY_TOKEN, 1)[1].strip()
+    return request[:2000] or None
+
+
+def _ready_intent(text: str, interaction_mode: str) -> tuple[str | None, str | None]:
+    """Fail closed when a sentinel belongs to the other interaction mode."""
+    if interaction_mode == "ui_control":
+        request = _extract_ui_request(text)
+        return ("ui_request", request) if request else (None, None)
+    if _TASK_READY_TOKEN in text:
+        task = text.split(_TASK_READY_TOKEN, 1)[1].strip()[:10_000]
+        return ("network_task", task) if task else (None, None)
+    return None, None
 
 
 # ---------------------------------------------------------------------------
@@ -68,9 +95,11 @@ _ACTIVE_RELAYS = {}
 # ---------------------------------------------------------------------------
 
 class GeminiLiveRelay:
-    def __init__(self, session_id: str, agent_service: Any, search_past: bool = False):
+    def __init__(self, session_id: str, agent_service: Any, search_past: bool = False, authz: Any = None, interaction_mode: str = "network"):
         self.session_id = session_id
         self.agent_service = agent_service
+        self.authz = authz
+        self.interaction_mode = interaction_mode
         self._model = DEFAULT_MODEL
         self._search_past = search_past
         self._transcript_buffer: list[str] = []
@@ -105,9 +134,9 @@ class GeminiLiveRelay:
                 pass
 
     def _build_config(self, types):
-        from ui.voice_intake_prompt import VOICE_INTAKE_SYSTEM_PROMPT
+        from ui.voice_intake_prompt import voice_intake_prompt
         
-        system_prompt = VOICE_INTAKE_SYSTEM_PROMPT
+        system_prompt = voice_intake_prompt(self.interaction_mode)
         if self.transcript_history:
             history_str = "\n".join(self.transcript_history)
             system_prompt += f"\n\n[SYSTEM NOTE: Your connection was reset due to timeout. Here is a transcript of the conversation so far. Resume the interaction exactly where you left off:]\n{history_str}"
@@ -294,10 +323,12 @@ class GeminiLiveRelay:
                         logger.info(f"[{self.session_id}] Turn complete. Text: {full_text[:250]}")
                         await self._send_json({"type": "turn_complete", "role": "model"})
 
-                        if _TASK_READY_TOKEN in full_text:
-                            task_desc = full_text.split(_TASK_READY_TOKEN, 1)[1].strip()
-                            await self._dispatch_agent(task_desc)
-                        elif "[SEARCH_SESSIONS]" in full_text:
+                        ready_type, ready_content = _ready_intent(full_text, self.interaction_mode)
+                        if ready_type == "ui_request":
+                            await self._send_json({"type": "ui_request", "content": ready_content})
+                        elif ready_type == "network_task":
+                            await self._dispatch_agent(ready_content)
+                        elif self.interaction_mode == "network" and "[SEARCH_SESSIONS]" in full_text:
                             query = full_text.split("[SEARCH_SESSIONS]", 1)[1].strip()
                             await self._dispatch_session_search(query)
                         elif _TASK_CANCELLED_TOKEN in full_text:
@@ -318,7 +349,7 @@ class GeminiLiveRelay:
 
         async def _run():
             try:
-                results = await self.agent_service.search_saved_sessions(query)
+                results = await self.agent_service.search_saved_sessions(query, authz=self.authz)
                 prompt = (
                     f"Here are the search results from past sessions for '{query}':\n\n{results}\n\n"
                     "Please summarize the findings naturally to the user."
@@ -350,7 +381,7 @@ class GeminiLiveRelay:
 
         async def _run():
             try:
-                result = await self.agent_service.process_message_for_voice(task_description, self.session_id)
+                result = await self.agent_service.process_message_for_voice(task_description, self.session_id, authz=self.authz)
                 await self._send_json({"type": "response", "text": result["text"], "artifacts": result["artifacts"]})
 
                 prompt = (
@@ -376,9 +407,11 @@ class GeminiLiveRelay:
 # ---------------------------------------------------------------------------
 
 class OpenAILiveRelay:
-    def __init__(self, session_id: str, agent_service: Any, model: str, search_past: bool = False):
+    def __init__(self, session_id: str, agent_service: Any, model: str, search_past: bool = False, authz: Any = None, interaction_mode: str = "network"):
         self.session_id = session_id
         self.agent_service = agent_service
+        self.authz = authz
+        self.interaction_mode = interaction_mode
         self._model = model
         self._search_past = search_past
         self._transcript_buffer: list[str] = []
@@ -412,8 +445,8 @@ class OpenAILiveRelay:
                 pass
 
     def _build_session_update(self):
-        from ui.voice_intake_prompt import VOICE_INTAKE_SYSTEM_PROMPT
-        instructions = VOICE_INTAKE_SYSTEM_PROMPT
+        from ui.voice_intake_prompt import voice_intake_prompt
+        instructions = voice_intake_prompt(self.interaction_mode)
         
         if self.transcript_history:
             history_str = "\n".join(self.transcript_history)
@@ -577,10 +610,12 @@ class OpenAILiveRelay:
                         self.transcript_history.append(f"Assistant: {full_text}")
                         logger.info(f"[{self.session_id}] Full transcript from GPT model: {full_text}")
                         await self._send_json({"type": "turn_complete", "role": "model"})
-                        if _TASK_READY_TOKEN in full_text:
-                            task_desc = full_text.split(_TASK_READY_TOKEN, 1)[1].strip()
-                            await self._dispatch_agent(task_desc)
-                        elif "[SEARCH_SESSIONS]" in full_text:
+                        ready_type, ready_content = _ready_intent(full_text, self.interaction_mode)
+                        if ready_type == "ui_request":
+                            await self._send_json({"type": "ui_request", "content": ready_content})
+                        elif ready_type == "network_task":
+                            await self._dispatch_agent(ready_content)
+                        elif self.interaction_mode == "network" and "[SEARCH_SESSIONS]" in full_text:
                             query = full_text.split("[SEARCH_SESSIONS]", 1)[1].strip()
                             await self._dispatch_session_search(query)
                         elif _TASK_CANCELLED_TOKEN in full_text:
@@ -596,7 +631,7 @@ class OpenAILiveRelay:
 
         async def _run():
             try:
-                results = await self.agent_service.search_saved_sessions(query)
+                results = await self.agent_service.search_saved_sessions(query, authz=self.authz)
                 prompt = (
                     f"Here are the search results from past sessions for '{query}':\n\n{results}\n\n"
                     "Please summarize the findings naturally to the user."
@@ -628,7 +663,7 @@ class OpenAILiveRelay:
 
         async def _run():
             try:
-                result = await self.agent_service.process_message_for_voice(task_description, self.session_id)
+                result = await self.agent_service.process_message_for_voice(task_description, self.session_id, authz=self.authz)
                 await self._send_json({"type": "response", "text": result["text"], "artifacts": result["artifacts"]})
 
                 prompt = (
@@ -720,9 +755,15 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
         return web.Response(status=status_code, text=f"WebSocket authentication error: {err_msg}")
 
     session_id = request.match_info["session_id"]
+    session_key = _voice_session_key(payload, session_id)
+    if session_key is None:
+        return web.Response(status=403, text="WebSocket authentication error: token session does not match request path")
     agent_service = request.app["agent_service"]
     provider = request.query.get("provider", "gemini")
     search_past = request.query.get("search_past", "false") == "true"
+    interaction_mode = request.query.get("interaction_mode", "network")
+    if interaction_mode not in {"network", "ui_control"}:
+        return web.Response(status=400, text="Unsupported interaction mode")
 
     # Ensure session is loaded from disk into memory
     if not agent_service.session_manager.session_exists(session_id):
@@ -733,19 +774,27 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
     logger.info(f"WS connected: user={payload.get('username')}, session={session_id}, provider={provider}")
 
     # Check for existing persistent relay
-    relay = _ACTIVE_RELAYS.get(session_id)
+    username = session_key[0]
+    relay_key = (*session_key, interaction_mode)
+    from rbac import resolve_permissions
+    authz = resolve_permissions(username)
+    relay = _ACTIVE_RELAYS.get(relay_key)
     if relay is None or getattr(relay, "_provider", "") != provider:
         if relay:
             relay.close() # cleanup old
         
         if provider.startswith("gpt-realtime"):
-            relay = OpenAILiveRelay(session_id, agent_service, model=provider, search_past=search_past)
+            relay = OpenAILiveRelay(session_id, agent_service, model=provider, search_past=search_past, authz=authz, interaction_mode=interaction_mode)
         else:
-            relay = GeminiLiveRelay(session_id, agent_service, search_past=search_past)
+            relay = GeminiLiveRelay(session_id, agent_service, search_past=search_past, authz=authz, interaction_mode=interaction_mode)
         
         relay._provider = provider
-        _ACTIVE_RELAYS[session_id] = relay
+        _ACTIVE_RELAYS[relay_key] = relay
         asyncio.create_task(relay.run())
+    else:
+        # Re-resolve permissions on every authenticated reconnect instead of
+        # retaining the authorization object captured by an older voice token.
+        relay.authz = authz
 
     # Attach the new browser WebSocket
     relay.ws = ws
@@ -784,6 +833,8 @@ async def _sync_handler(request: web.Request) -> web.Response:
 
         body = await request.json()
         session_id = body.get("session_id", "")
+        if _voice_session_key(payload, session_id) is None:
+            return web.json_response({"ok": False, "error": "Token session does not match request"}, status=403)
         text = body.get("text", "")
         agent_service = request.app["agent_service"]
 
@@ -811,11 +862,12 @@ async def _list_sessions_handler(request: web.Request) -> web.Response:
             return web.json_response({"error": err_msg}, status=status_code)
 
         agent_service = request.app["agent_service"]
+        username = payload.get("username") or payload.get("sub")
+        from rbac import resolve_permissions
+        authz = resolve_permissions(username)
         limit = int(request.query.get("limit", 20))
-        if agent_service.session_manager.persistence_handler:
-            sessions = agent_service.session_manager.persistence_handler.list_sessions(limit=limit)
-        else:
-            sessions = []
+        sessions = await agent_service.list_saved_sessions(owner=username, is_admin=authz.is_admin)
+        sessions = sessions[:max(0, min(limit, 100))]
         return web.json_response({"sessions": sessions})
     except Exception as e:
         logger.error(f"list_sessions error: {e}", exc_info=True)
@@ -830,13 +882,15 @@ async def _delete_session_handler(request: web.Request) -> web.Response:
             return web.json_response({"error": err_msg}, status=status_code)
 
         session_id = request.match_info["session_id"]
+        session_key = _voice_session_key(payload, session_id)
+        if session_key is None:
+            return web.json_response({"error": "Token session does not match request"}, status=403)
         agent_service = request.app["agent_service"]
         
         # Cleanup active relay if running
-        relay = _ACTIVE_RELAYS.get(session_id)
-        if relay:
-            relay.close()
-            del _ACTIVE_RELAYS[session_id]
+        for relay_key in [key for key in _ACTIVE_RELAYS if key[:2] == session_key]:
+            _ACTIVE_RELAYS[relay_key].close()
+            del _ACTIVE_RELAYS[relay_key]
 
         success = agent_service.session_manager.delete_from_disk(session_id)
         if success:

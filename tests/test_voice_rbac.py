@@ -6,14 +6,14 @@ import tempfile
 import time
 from pathlib import Path
 import pytest
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from rbac.tokens import (
     generate_voice_token,
     verify_voice_token,
     get_server_secret_key,
 )
-from ui.voice_server import _authenticate_request
+from ui.voice_server import GeminiLiveRelay, _authenticate_request, _extract_ui_request, _ready_intent, _voice_session_key
 
 
 @pytest.fixture
@@ -115,3 +115,32 @@ def test_voice_server_authenticate_request_engineer_accepted(tmp_config_dir, mon
     is_authed, payload, err = _authenticate_request(mock_request)
     assert is_authed is True
     assert payload["username"] == "engineer_user"
+
+
+def test_voice_token_is_bound_to_user_and_session_relay_key():
+    payload = {"username": "alice", "session_id": "session-a"}
+    assert _voice_session_key(payload, "session-a") == ("alice", "session-a")
+    assert _voice_session_key(payload, "session-b") is None
+    assert _voice_session_key({"session_id": "session-a"}, "session-a") is None
+
+
+def test_ui_request_sentinel_is_bounded_and_distinct_from_agent_tasks():
+    assert _extract_ui_request("[UI_COMMAND_READY] hide run activity") == "hide run activity"
+    assert _extract_ui_request("[TASK_READY] inspect router") is None
+    assert len(_extract_ui_request("[UI_COMMAND_READY] " + "x" * 5000)) == 2000
+    assert _ready_intent("[UI_COMMAND_READY] move the distracting panel", "ui_control") == ("ui_request", "move the distracting panel")
+    assert _ready_intent("[TASK_READY] inspect edge router", "ui_control") == (None, None)
+    assert _ready_intent("[TASK_READY] inspect edge router", "network") == ("network_task", "inspect edge router")
+    assert _ready_intent("[UI_COMMAND_READY] hide activity", "network") == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_voice_dispatch_forwards_authorization():
+    service = MagicMock()
+    service.session_manager.get_messages.return_value = []
+    service.process_message_for_voice = AsyncMock(return_value={"text": "complete", "artifacts": []})
+    authz = MagicMock(username="alice")
+    relay = GeminiLiveRelay("session-a", service, authz=authz)
+    await relay._dispatch_agent("check edge router")
+    await relay._agent_task
+    service.process_message_for_voice.assert_awaited_once_with("check edge router", "session-a", authz=authz)

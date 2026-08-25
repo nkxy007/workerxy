@@ -1979,6 +1979,7 @@ with tab_chat:
                             subagent_model=st.session_state.selected_subagent_model,
                             llm_proxy_base_url=st.session_state.proxy_base_url if st.session_state.get('proxy_enabled') else None,
                             llm_proxy_ssl_verify=False if (st.session_state.get('proxy_enabled') and st.session_state.get('proxy_no_verify')) else None,
+                            custom_system_prompt=(st.session_state.custom_prompt_text if st.session_state.get("custom_prompt_mode") == "Custom" else None),
                             router_enabled=st.session_state.get('router_enabled', False),
                             routing_bias=st.session_state.get('routing_bias') if st.session_state.get('routing_bias') != "balanced" else None,
                             intelligent_analyzer=st.session_state.get('intelligent_analyzer', False),

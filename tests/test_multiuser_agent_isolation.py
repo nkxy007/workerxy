@@ -4,7 +4,7 @@ Unit tests for Multi-User Model and Agent Instance Isolation.
 
 import pytest
 import copy
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, AsyncMock, patch
 from rbac.models import AuthorizedResourceSet
 from services.agent_service import AgentService
 from net_deepagent import create_network_agent
@@ -237,3 +237,195 @@ async def test_llm_proxy_session_isolation(alice_authz):
     config_proxied = service._agent_configs.get("sess_proxy_test")
     assert config_proxied["llm_proxy_base_url"] == "https://api.portkey.ai/v1"
     assert config_proxied["llm_proxy_ssl_verify"] is False
+
+
+def _create_mock_streamable_agent():
+    """Helper to create a mock agent instance that supports astream_events."""
+    mock_agent = MagicMock()
+
+    async def _mock_astream_events(*args, **kwargs):
+        yield {
+            "event": "on_chat_model_stream",
+            "data": {"chunk": MagicMock(content="Mocked response chunk")},
+            "metadata": {"langgraph_node": "primary_agent"},
+        }
+
+    mock_agent.astream_events = _mock_astream_events
+    return mock_agent
+
+
+@pytest.mark.asyncio
+async def test_stream_response_forwards_custom_system_prompt(alice_authz):
+    """
+    Verify that stream_response(..., custom_system_prompt='Prompt A')
+    forwards Prompt A to get_agent_for_session and create_network_agent.
+    """
+    service = AgentService()
+
+    with patch("services.agent_service.create_network_agent", new_callable=AsyncMock) as mock_create:
+        mock_agent = _create_mock_streamable_agent()
+        mock_create.return_value = mock_agent
+
+        chunks = []
+        async for chunk in service.stream_response(
+            message="Test prompt forwarding",
+            session_id="sess_stream_custom_fwd",
+            authz=alice_authz,
+            custom_system_prompt="System Prompt Special A",
+        ):
+            chunks.append(chunk)
+
+        # Confirm create_network_agent received custom_system_prompt
+        mock_create.assert_called_once()
+        _, kwargs = mock_create.call_args
+        assert kwargs.get("custom_system_prompt") == "System Prompt Special A"
+
+        # Confirm session configuration stored the custom prompt
+        config = service._agent_configs.get("sess_stream_custom_fwd")
+        assert config is not None
+        assert config["custom_prompt"] == "System Prompt Special A"
+        assert len(chunks) > 0
+
+
+@pytest.mark.asyncio
+async def test_system_prompt_session_isolation(alice_authz, bob_authz):
+    """
+    Verify that two sessions using Prompt A and Prompt B receive separately configured agent instances.
+    """
+    service = AgentService()
+
+    with patch("services.agent_service.create_network_agent", new_callable=AsyncMock) as mock_create:
+        mock_agent_a = _create_mock_streamable_agent()
+        mock_agent_b = _create_mock_streamable_agent()
+        mock_create.side_effect = [mock_agent_a, mock_agent_b]
+
+        agent_a = await service.get_agent_for_session(
+            session_id="sess_user_a",
+            authz=alice_authz,
+            custom_system_prompt="Prompt A for Alice",
+        )
+        agent_b = await service.get_agent_for_session(
+            session_id="sess_user_b",
+            authz=bob_authz,
+            custom_system_prompt="Prompt B for Bob",
+        )
+
+        assert agent_a is not None
+        assert agent_b is not None
+        assert agent_a is not agent_b
+
+        config_a = service._agent_configs.get("sess_user_a")
+        config_b = service._agent_configs.get("sess_user_b")
+
+        assert config_a["custom_prompt"] == "Prompt A for Alice"
+        assert config_b["custom_prompt"] == "Prompt B for Bob"
+        assert config_a["user"] == "alice"
+        assert config_b["user"] == "bob"
+
+
+@pytest.mark.asyncio
+async def test_session_prompt_rebuild_isolation(alice_authz, bob_authz):
+    """
+    Verify that changing one session's prompt causes only that session to rebuild,
+    leaving the other session's agent instance and config untouched.
+    """
+    service = AgentService()
+
+    with patch("services.agent_service.create_network_agent", new_callable=AsyncMock) as mock_create:
+        mock_agent_a1 = _create_mock_streamable_agent()
+        mock_agent_b = _create_mock_streamable_agent()
+        mock_agent_a2 = _create_mock_streamable_agent()
+        mock_create.side_effect = [mock_agent_a1, mock_agent_b, mock_agent_a2]
+
+        agent_a1 = await service.get_agent_for_session(
+            session_id="sess_rebuild_a",
+            authz=alice_authz,
+            custom_system_prompt="Initial Prompt A",
+        )
+        agent_b = await service.get_agent_for_session(
+            session_id="sess_rebuild_b",
+            authz=bob_authz,
+            custom_system_prompt="Stable Prompt B",
+        )
+
+        assert agent_a1 is mock_agent_a1
+        assert agent_b is mock_agent_b
+
+        # Alice updates her prompt in Session A
+        agent_a2 = await service.get_agent_for_session(
+            session_id="sess_rebuild_a",
+            authz=alice_authz,
+            custom_system_prompt="Updated Prompt A",
+        )
+
+        assert agent_a2 is mock_agent_a2
+        assert agent_a2 is not agent_a1
+        assert service._agent_configs["sess_rebuild_a"]["custom_prompt"] == "Updated Prompt A"
+
+        # Bob's session agent and config MUST remain completely untouched
+        assert service._agent_instances["sess_rebuild_b"] is mock_agent_b
+        assert service._agent_configs["sess_rebuild_b"]["custom_prompt"] == "Stable Prompt B"
+
+
+@pytest.mark.asyncio
+async def test_request_without_override_does_not_inherit_other_session_prompt(alice_authz, bob_authz):
+    """
+    Verify that a session request without an override uses default prompt and does NOT
+    inherit another session's custom prompt.
+    """
+    service = AgentService()
+
+    with patch("services.agent_service.create_network_agent", new_callable=AsyncMock) as mock_create:
+        mock_agent_a = _create_mock_streamable_agent()
+        mock_agent_b = _create_mock_streamable_agent()
+        mock_create.side_effect = [mock_agent_a, mock_agent_b]
+
+        # Session A sets custom prompt
+        await service.get_agent_for_session(
+            session_id="sess_custom_user",
+            authz=alice_authz,
+            custom_system_prompt="Confidential Prompt A",
+        )
+
+        # Session B has no override
+        await service.get_agent_for_session(
+            session_id="sess_default_user",
+            authz=bob_authz,
+            custom_system_prompt=None,
+        )
+
+        config_a = service._agent_configs.get("sess_custom_user")
+        config_b = service._agent_configs.get("sess_default_user")
+
+        assert config_a["custom_prompt"] == "Confidential Prompt A"
+        assert config_b["custom_prompt"] is None
+
+
+@pytest.mark.asyncio
+async def test_session_isolation_does_not_touch_global_prompt_file_or_state(tmp_path, alice_authz):
+    """
+    Confirm session prompt execution never writes main_agent.md or changes
+    process-global prompt state on the AgentService singleton.
+    """
+    service = AgentService()
+    initial_service_prompt = service.custom_system_prompt
+    fake_prompt_path = tmp_path / ".net-deepagent" / "net-agent" / "prompts" / "main_agent.md"
+
+    with patch("utils.custom_prompt_loader.CUSTOM_PROMPT_PATH", fake_prompt_path), \
+         patch("services.agent_service.create_network_agent", new_callable=AsyncMock) as mock_create:
+        mock_create.return_value = _create_mock_streamable_agent()
+
+        async for _ in service.stream_response(
+            message="Check prompt isolation side-effects",
+            session_id="sess_no_global_side_effects",
+            authz=alice_authz,
+            custom_system_prompt="Isolated Ephemeral Prompt",
+        ):
+            pass
+
+        # Verify global service field remains untouched
+        assert service.custom_system_prompt == initial_service_prompt
+
+        # Verify no file was created at the global prompt path
+        assert not fake_prompt_path.exists()
+

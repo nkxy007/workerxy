@@ -144,6 +144,14 @@ def test_session_persistence_owner_isolation():
         admin_sessions = sp.list_sessions(owner="alice", is_admin=True)
         assert len(admin_sessions) == 2
 
+        # Voice past-session search must obey the same owner boundary.
+        alice_search = sp.search_sessions("Hello", owner="alice", is_admin=False)
+        assert "Hello from Alice" in alice_search
+        assert "Hello from Bob" not in alice_search
+        admin_search = sp.search_sessions("Hello", owner="alice", is_admin=True)
+        assert "Hello from Alice" in admin_search
+        assert "Hello from Bob" in admin_search
+
 
 @pytest.mark.asyncio
 async def test_agent_service_session_isolation():

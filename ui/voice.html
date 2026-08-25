@@ -223,6 +223,9 @@ registerProcessor('pcm-processor',PCMProcessor);
 const params=new URLSearchParams(location.search);
 const SESSION_ID=params.get('session')||'voice-'+Date.now();
 const AUTH_TOKEN=params.get('token')||'';
+const RETURN_ORIGIN=params.get('return_origin')||'';
+const BRIDGE_NONCE=params.get('bridge_nonce')||'';
+const INTERACTION_MODE=params.get('interaction_mode')==='ui_control'?'ui_control':'network';
 const WS_HOST = window.location.hostname || 'localhost';
 const WS_PROTO = window.location.protocol === 'https:' ? 'wss' : 'ws';
 
@@ -257,7 +260,7 @@ const searchPastToggle=document.getElementById('search-past-toggle');
 function connect(){
   const provider = modelSelect.value;
   const searchPast = document.getElementById('search-past-toggle').checked;
-  const WS_URL = `${WS_PROTO}://${WS_HOST}:8765/ws/${SESSION_ID}?token=${encodeURIComponent(AUTH_TOKEN)}&provider=${provider}&search_past=${searchPast}`;
+  const WS_URL = `${WS_PROTO}://${WS_HOST}:8765/ws/${SESSION_ID}?token=${encodeURIComponent(AUTH_TOKEN)}&provider=${provider}&search_past=${searchPast}&interaction_mode=${encodeURIComponent(INTERACTION_MODE)}`;
   ws=new WebSocket(WS_URL);
   ws.binaryType='arraybuffer';
 
@@ -304,6 +307,8 @@ function handleServerMessage(msg){
       onTurnComplete(msg);break;
     case 'response':
       onResponse(msg);break;
+    case 'ui_request':
+      onUiRequest(msg);break;
     case 'audio_chunk':
       playAudioChunkB64(msg.data,msg.sample_rate||24000);break;
     case 'interrupted':
@@ -339,6 +344,25 @@ function onHistory(msg) {
   
   isSessionDirty = false;
   scrollDown();
+}
+
+function onUiRequest(msg){
+  let targetOrigin='';
+  try {
+    const parsed=new URL(RETURN_ORIGIN);
+    if(parsed.protocol==='http:'||parsed.protocol==='https:') targetOrigin=parsed.origin;
+  } catch {}
+  if(INTERACTION_MODE!=='ui_control'||!window.opener||!targetOrigin||!BRIDGE_NONCE||BRIDGE_NONCE.length>128){
+    showToast('This voice session is not connected to a host workspace','err');
+    return;
+  }
+  window.opener.postMessage({
+    type:'workerxy:ui_request',
+    bridge_nonce:BRIDGE_NONCE,
+    session_id:SESSION_ID,
+    content:String(msg.content||'').slice(0,2000)
+  },targetOrigin);
+  appendSystem('Workspace control request sent.');
 }
 
 
