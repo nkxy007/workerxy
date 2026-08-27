@@ -13,6 +13,7 @@ from typing import Optional, AsyncIterator, Dict, Any, List, Tuple
 from pathlib import Path
 import os
 import sys
+import hashlib
 
 # Configure logging
 logging.basicConfig(
@@ -82,6 +83,7 @@ class AgentService:
             self.default_rag_llm = os.environ.get("RAG_LLM", "gpt-5-mini")
             self.default_rag_embedding = os.environ.get("RAG_EMBEDDING", "text-embedding-3-small")
             self.custom_system_prompt = None
+            self.subagent_prompt_overrides: Dict[str, str] = {}
             self._session_token_usage: Dict[str, Dict[str, Any]] = {}
             # Router settings (Phase 4)
             self.router_enabled = False
@@ -131,6 +133,7 @@ class AgentService:
         history_feedback: bool = False,
         custom_system_prompt: Optional[str] = None,
         authz: Optional[Any] = None,
+        subagent_prompt_overrides: Optional[Dict[str, str]] = None,
     ):
         """
         Initialize the agent with specified configuration.
@@ -153,6 +156,8 @@ class AgentService:
             self.default_rag_embedding = rag_embedding
         if custom_system_prompt is not None:
             self.custom_system_prompt = custom_system_prompt
+        if subagent_prompt_overrides is not None:
+            self.subagent_prompt_overrides = dict(subagent_prompt_overrides)
         # Store router settings
         self.router_enabled = router_enabled
         self.routing_bias = routing_bias
@@ -220,6 +225,7 @@ class AgentService:
                 evaluator_model=self.evaluator_model,
                 history_feedback=self.history_feedback,
                 authz=authz,
+                subagent_prompt_overrides=self.subagent_prompt_overrides,
             )
             
             # --- NEW FIX: Update AutomataManager if it's already running ---
@@ -259,6 +265,7 @@ class AgentService:
         evaluator_model: Optional[str] = None,
         history_feedback: Optional[bool] = None,
         force_reload: bool = False,
+        subagent_prompt_overrides: Optional[Dict[str, str]] = None,
     ) -> Any:
         """
         Retrieve or lazily create a session-isolated agent instance.
@@ -277,6 +284,14 @@ class AgentService:
         target_intelligent_evaluator = intelligent_evaluator if intelligent_evaluator is not None else self.intelligent_evaluator
         target_evaluator_model = evaluator_model if evaluator_model is not None else self.evaluator_model
         target_history_feedback = history_feedback if history_feedback is not None else self.history_feedback
+        target_subagent_prompts = (
+            dict(subagent_prompt_overrides)
+            if subagent_prompt_overrides is not None
+            else dict(self.subagent_prompt_overrides)
+        )
+        subagent_prompt_fingerprint = hashlib.sha256(
+            json.dumps(target_subagent_prompts, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
 
         user_key = authz.username if authz and hasattr(authz, "username") else "anonymous"
         roles_key = tuple(sorted(authz.roles)) if (authz and hasattr(authz, "roles") and authz.roles) else ()
@@ -292,6 +307,7 @@ class AgentService:
             "user": user_key,
             "roles": roles_key,
             "custom_prompt": custom_system_prompt or self.custom_system_prompt,
+            "subagent_prompt_fingerprint": subagent_prompt_fingerprint,
             "router_enabled": target_router_enabled,
             "routing_bias": target_routing_bias,
             "intelligent_analyzer": target_intelligent_analyzer,
@@ -343,6 +359,7 @@ class AgentService:
             evaluator_model=target_evaluator_model,
             history_feedback=target_history_feedback,
             authz=authz,
+            subagent_prompt_overrides=target_subagent_prompts,
         )
 
         self._agent_instances[session_id] = agent_instance
@@ -383,6 +400,7 @@ class AgentService:
         evaluator_model: Optional[str] = None,
         history_feedback: Optional[bool] = None,
         authz: Optional[Any] = None,
+        subagent_prompt_overrides: Optional[Dict[str, str]] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """
         Stream agent response for a user message with session-isolated model and RBAC.
@@ -404,6 +422,8 @@ class AgentService:
             evaluator_model: Optional evaluator model override
             history_feedback: Optional history feedback enable flag
             authz: AuthorizedResourceSet for the request user
+            subagent_prompt_overrides: Optional request-scoped prompts keyed by
+                authorized prompt-based subagent name
 
         Yields:
             Dict chunks from agent stream with metadata
@@ -429,6 +449,7 @@ class AgentService:
             intelligent_evaluator=intelligent_evaluator,
             evaluator_model=evaluator_model,
             history_feedback=history_feedback,
+            subagent_prompt_overrides=subagent_prompt_overrides,
         )
 
         # Ensure session exists
@@ -1192,6 +1213,86 @@ class AgentService:
             
         # 3. Sort for a clean dropdown UI
         return sorted(list(models))
+
+    def get_subagent_prompt_catalog(self, authz: Optional[Any] = None) -> List[Dict[str, Any]]:
+        """Return authorized subagent prompt metadata without mutating definitions.
+
+        Prompt-based built-in and third-party agents are editable through the
+        request-scoped override contract. Compiled graph subagents are listed
+        for transparency but remain read-only because their instructions are
+        embedded inside their graph implementations.
+        """
+        from utils.subagent_control import get_subagent_state
+        import subagents as builtin_subagents
+
+        def allowed(name: str, *, compiled: bool = False, third_party: bool = False) -> bool:
+            if authz is None or getattr(authz, "is_admin", False):
+                return True
+            if compiled:
+                return name in getattr(authz, "allowed_compiled_subagents", set())
+            return (
+                name in getattr(authz, "allowed_subagents", set())
+                or (third_party and f"cap_third_party_{name}" in getattr(authz, "capability_ids", set()))
+            )
+
+        catalog: List[Dict[str, Any]] = []
+        for export_name in getattr(builtin_subagents, "__all__", []):
+            definition = getattr(builtin_subagents, export_name, None)
+            if not isinstance(definition, dict):
+                continue
+            name = str(definition.get("name") or "").strip()
+            if not name or not allowed(name):
+                continue
+            catalog.append({
+                "name": name,
+                "description": str(definition.get("description") or ""),
+                "system_prompt": str(definition.get("system_prompt") or ""),
+                "source": "builtin",
+                "supports_prompt_override": "system_prompt" in definition,
+                "enabled": get_subagent_state(name),
+            })
+
+        try:
+            from utils.third_party_subagent_loader import get_third_party_subagents_dir
+            for folder in sorted(get_third_party_subagents_dir().iterdir()):
+                spec_path = folder / "agent.json"
+                if not folder.is_dir() or not spec_path.is_file():
+                    continue
+                try:
+                    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                name = str(spec.get("name") or "").strip()
+                prompt = spec.get("system_prompt")
+                if not name or not isinstance(prompt, str) or not prompt.strip() or not allowed(name, third_party=True):
+                    continue
+                catalog.append({
+                    "name": name,
+                    "description": str(spec.get("description") or ""),
+                    "system_prompt": prompt,
+                    "source": "third_party",
+                    "supports_prompt_override": True,
+                    "enabled": bool(spec.get("enabled", True)),
+                })
+        except OSError:
+            pass
+
+        for name, description in (
+            ("design_interpretor", "Compiled design-document and diagram interpreter"),
+            ("datacentre_subagent", "Compiled data-centre network operator"),
+        ):
+            permission_name = "datacentre" if name == "datacentre_subagent" else name
+            if allowed(permission_name, compiled=True):
+                catalog.append({
+                    "name": name,
+                    "description": description,
+                    "system_prompt": "",
+                    "source": "compiled",
+                    "supports_prompt_override": False,
+                    "enabled": True,
+                })
+
+        return sorted(catalog, key=lambda item: item["name"].lower())
 
     def get_router_session_stats(self) -> dict:
         """

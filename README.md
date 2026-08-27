@@ -70,6 +70,10 @@ A high-performance terminal UI designed for operational awareness.
 ### 🌐 WorkerXY Dashboard (Streamlit)
 - **Visual Logs**: Watch tool execution and agent thoughts in real-time.
 - **Hot-Configuration**: Reload middlewares and settings without restarting.
+- **Scoped Prompt API**: Service callers may pass per-request subagent prompt
+  overrides. WorkerXY applies them only to isolated agent-definition copies;
+  bundled prompts and third-party `agent.json` files remain unchanged. Existing
+  callers that omit the optional mapping retain the original behavior.
 - **Voice Mode**: Integrated real-time microphone support.
   > **Note for Chrome users accessing remotely via IP**: Chrome blocks microphone access on insecure origins (HTTP). To fix this, navigate to `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add your server's `http://IP:PORT`, enable the flag, and relaunch Chrome. 
   Note: these flags are not needed if you are running the agent locally and it is using loopback as your destination IP address.
@@ -254,4 +258,3 @@ Extra examples:
 ---
 
 Built with ❤️ by the XTOFTech Advanced Agentic Coding team.
-

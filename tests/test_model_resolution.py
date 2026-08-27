@@ -2,10 +2,10 @@ import logging
 import pytest
 from unittest.mock import patch, MagicMock
 from utils.llm_provider import LLMFactory
-from net_deepagent import create_network_agent
+from net_deepagent import _validate_router_aux_model, create_network_agent
 from utils.request_analyzer import LLMAnalyzer
 from utils.confidence_evaluator import LLMEvaluator
-from utils.model_registry import ModelRegistry
+from utils.model_registry import ModelEntry, ModelRegistry
 
 def test_determine_provider_dynamic_syntax():
     assert LLMFactory._determine_provider("deepseek__deepseek-v4-flash__medium") == "deepseek"
@@ -51,3 +51,25 @@ def test_evaluator_model_dynamic_syntax():
         mock_get_llm.return_value = mock_llm
         evaluator = LLMEvaluator(registry=registry, evaluator_model="google__gemini-3-flash")
         mock_get_llm.assert_called_with("google__gemini-3-flash")
+
+
+def test_registered_analyzer_and_evaluator_models_are_used_without_fallback():
+    registry = ModelRegistry.get_instance("config/model_registry.yaml")
+    mock_llm = MagicMock()
+
+    with patch.object(ModelEntry, "get_llm", return_value=mock_llm) as get_llm:
+        analyzer = LLMAnalyzer(registry=registry, analyzer_model="gpt-5.4")
+        evaluator = LLMEvaluator(registry=registry, evaluator_model="gpt-5.6-sol-high")
+
+    assert analyzer._model_name == "gpt-5.4"
+    assert evaluator._model_name == "gpt-5.6-sol-high"
+    assert get_llm.call_count == 2
+
+
+def test_enabled_unregistered_router_model_is_rejected_instead_of_falling_back():
+    registry = ModelRegistry.get_instance("config/model_registry.yaml")
+
+    with pytest.raises(ValueError, match="Router analyzer model 'not-registered'"):
+        _validate_router_aux_model(registry, "analyzer", True, "not-registered")
+
+    _validate_router_aux_model(registry, "analyzer", False, "not-registered")

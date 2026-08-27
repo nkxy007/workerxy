@@ -1,6 +1,6 @@
 from typing_extensions import TypedDict
 import operator
-from typing import Optional, Callable, Any, Dict, List
+from typing import Optional, Callable, Any, Dict, List, Mapping
 from pathlib import Path
 import logging
 from net_deepagent_cli.communication.logger import setup_logger
@@ -10,6 +10,7 @@ from langchain_core.messages import AnyMessage, SystemMessage, HumanMessage, AIM
 from langchain_core.tools import tool
 from utils.credentials_helper import get_credential, get_helper
 import os
+import re
 from pydantic import BaseModel, Field
 
 # Initialize credentials with auto-discovery (local file-based)
@@ -463,6 +464,22 @@ def log_after_model(state: AgentState, runtime: Runtime) -> dict[str, Any] | Non
             logger.debug(f"AI requested tool calls: {last_message.tool_calls}")
     return None
 
+def _validate_router_aux_model(registry: Any, role: str, enabled: bool, selected: Optional[str]) -> None:
+    """Reject an enabled smart-router model that the runtime cannot resolve."""
+    if not enabled or not selected:
+        return
+    dynamic_prefixes = ("airgap", "ollama", "proxied-", "cerebras_")
+    if (
+        registry.get_model(selected) is None
+        and "__" not in selected
+        and not selected.startswith(dynamic_prefixes)
+    ):
+        raise ValueError(
+            f"Router {role} model '{selected}' is not registered. "
+            "Choose a model from the dynamic router registry."
+        )
+
+
 async def create_network_agent(
     mcp_server_urls: Optional[List[str] | str] = None,
     mcp_server_url: Optional[str] = None,
@@ -488,6 +505,7 @@ async def create_network_agent(
     history_feedback: bool = False,
     authz: Optional[AuthorizedResourceSet] = None,
     recursion_limit: Optional[int] = None,
+    subagent_prompt_overrides: Optional[Mapping[str, str]] = None,
 ):
     """
     Create and configure the network deep agent with subagents.
@@ -515,6 +533,10 @@ async def create_network_agent(
         subagent_model_name: Model to use for subagents (default: gpt-5-mini-minimal)
         design_model_name: Model to use for design subagent (default: gpt-5.1)
         custom_system_prompt: Optional custom system prompt for main agent
+        subagent_prompt_overrides: Optional in-memory ``subagent name -> prompt``
+            overrides. Definitions are copied before applying these values, so
+            bundled modules and third-party ``agent.json`` files are never
+            mutated. Omit this argument to preserve the existing behavior.
         extra_tools: Optional list of additional tools to make available to the agent
         tool_wrapper: Optional callable to wrap/modify the full tool list
         custom_middlewares: Optional list of additional middleware
@@ -524,6 +546,25 @@ async def create_network_agent(
         Configured deep agent instance
     """
     import warnings
+
+    normalized_subagent_prompts: Dict[str, str] = {}
+    if subagent_prompt_overrides is not None:
+        if not isinstance(subagent_prompt_overrides, Mapping):
+            raise TypeError("subagent_prompt_overrides must be a mapping")
+        if len(subagent_prompt_overrides) > 64:
+            raise ValueError("Too many subagent prompt overrides (maximum 64)")
+        for raw_name, raw_prompt in subagent_prompt_overrides.items():
+            name = str(raw_name).strip()
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
+                raise ValueError(f"Invalid subagent name: {name or '(empty)'}")
+            if not isinstance(raw_prompt, str):
+                raise TypeError(f"Prompt override for '{name}' must be a string")
+            prompt = raw_prompt.strip()
+            if not prompt:
+                raise ValueError(f"Prompt override for '{name}' cannot be empty")
+            if len(prompt) > 50_000:
+                raise ValueError(f"Prompt override for '{name}' exceeds 50,000 characters")
+            normalized_subagent_prompts[name] = prompt
 
     logger.info("=== create_network_agent() called ===")
     logger.debug(f"Main model: {main_model_name}")
@@ -746,6 +787,11 @@ async def create_network_agent(
         from utils.model_registry import ModelRegistry
         from utils.model_router import ModelRouter
         _registry = ModelRegistry.get_instance("config/model_registry.yaml")
+        for role, enabled, selected in (
+            ("analyzer", intelligent_analyzer, analyzer_model),
+            ("evaluator", intelligent_evaluator, evaluator_model),
+        ):
+            _validate_router_aux_model(_registry, role, enabled, selected)
         _router = ModelRouter(
             registry=_registry,
             intelligent_analyzer=intelligent_analyzer,
@@ -888,6 +934,20 @@ async def create_network_agent(
             sa for sa in _third_party_subagents
             if sa.get("name") in authz.allowed_subagents or f"cap_third_party_{sa.get('name')}" in authz.capability_ids
         ]
+    # Plugin definitions may contain live model/tool objects (including clients
+    # with thread locks), so they must never be deep-copied.  The loader returns
+    # fresh definitions, but make a shallow structural copy here before applying
+    # request-scoped prompt/skills changes to protect loader-owned dictionaries.
+    _third_party_subagents = [
+        {
+            **sa,
+            **({"tools": list(sa["tools"])} if "tools" in sa else {}),
+            **({"skills": list(sa["skills"])} if "skills" in sa else {}),
+        }
+        if isinstance(sa, dict)
+        else sa
+        for sa in _third_party_subagents
+    ]
     # Inject network-facts-and-procedures into third-party subagents too
     for sa in _third_party_subagents:
         if isinstance(sa, dict):
@@ -895,6 +955,28 @@ async def create_network_agent(
             sa["skills"] = list(dict.fromkeys(existing + facts_skills))
     subagents.extend(_third_party_subagents)
     logger.info(f"Loaded {len(_third_party_subagents)} third-party plugin subagent(s)")
+
+    # Apply request-scoped prompts only to authorized, prompt-based subagent
+    # copies. Compiled runnable subagents intentionally remain unsupported
+    # because their prompts are internal to their graphs.
+    prompt_targets = {
+        sa.get("name"): sa
+        for sa in subagents
+        if isinstance(sa, dict) and sa.get("name") and "system_prompt" in sa
+    }
+    unavailable = sorted(set(normalized_subagent_prompts) - set(prompt_targets))
+    if unavailable:
+        raise ValueError(
+            "Subagent prompt override is unavailable or unauthorized: "
+            + ", ".join(unavailable)
+        )
+    for name, prompt in normalized_subagent_prompts.items():
+        prompt_targets[name]["system_prompt"] = prompt
+    if normalized_subagent_prompts:
+        logger.info(
+            "Applied %d request-scoped subagent prompt override(s)",
+            len(normalized_subagent_prompts),
+        )
 
     # Propagate tool announcer to ALL subagents (inline, imported, or compiled)
     # Note: Compiled subagents currently ignore the middleware key in deepagents,
@@ -936,6 +1018,7 @@ async def create_network_agent(
         net_deep_agent = net_deep_agent.with_config({"recursion_limit": effective_recursion_limit})
         # Expose the raw LLM after wrapping so callers can access it
         net_deep_agent.raw_llm = main_model
+        net_deep_agent.subagent_prompt_overrides = dict(normalized_subagent_prompts)
         
         logger.info(f"Deep agent created successfully! Type: {type(net_deep_agent)}, recursion_limit={effective_recursion_limit}")
         logger.debug(f"Agent has astream: {hasattr(net_deep_agent, 'astream')}")
@@ -1105,6 +1188,3 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         print("\nAborted by user.")
-
-
-

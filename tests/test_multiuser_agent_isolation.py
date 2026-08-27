@@ -4,6 +4,7 @@ Unit tests for Multi-User Model and Agent Instance Isolation.
 
 import pytest
 import copy
+import threading
 from unittest.mock import MagicMock, AsyncMock, patch
 from rbac.models import AuthorizedResourceSet
 from services.agent_service import AgentService
@@ -17,6 +18,7 @@ def alice_authz():
         username="alice",
         roles=["noc_engineer"],
         capability_ids={"cap_tools_lan"},
+        allowed_subagents={"LAN_subagent"},
         is_admin=False,
     )
 
@@ -27,6 +29,7 @@ def bob_authz():
         username="bob",
         roles=["cloud_engineer"],
         capability_ids={"cap_tools_cloud"},
+        allowed_subagents={"cloud_computing_subagent"},
         is_admin=False,
     )
 
@@ -38,17 +41,124 @@ async def test_subagent_module_dicts_not_mutated_by_create_network_agent(alice_a
     """
     lan_dict_before = copy.deepcopy(builtin_subagents_mod.lan_subagent)
     assert "model" not in lan_dict_before
+    original_prompt = lan_dict_before["system_prompt"]
 
     # Build network agent with gpt-5.4-mini subagent model
-    agent = await create_network_agent(
-        main_model_name="gpt-5.4-mini",
-        subagent_model_name="gpt-5.4-mini",
-        authz=alice_authz,
-    )
+    with patch("net_deepagent.load_mcp_tools", new_callable=AsyncMock, return_value=[]):
+        agent = await create_network_agent(
+            main_model_name="gpt-5.4-mini",
+            subagent_model_name="gpt-5.4-mini",
+            authz=alice_authz,
+            subagent_prompt_overrides={"LAN_subagent": "Alice session-only LAN instructions"},
+        )
 
     # Module dict must remain untouched!
     assert "model" not in builtin_subagents_mod.lan_subagent
     assert builtin_subagents_mod.lan_subagent.get("tools") == lan_dict_before.get("tools")
+    assert builtin_subagents_mod.lan_subagent["system_prompt"] == original_prompt
+    assert agent.subagent_prompt_overrides == {"LAN_subagent": "Alice session-only LAN instructions"}
+
+
+@pytest.mark.asyncio
+async def test_third_party_subagent_with_thread_lock_is_not_deep_copied():
+    """Regression: resolved plugin models may own unpickleable thread locks."""
+    model_with_lock = {"lock": threading.RLock()}
+    plugin_definition = {
+        "name": "lock_model_plugin",
+        "description": "Plugin whose resolved model owns an RLock",
+        "system_prompt": "Original plugin prompt",
+        "tools": [],
+        "model": model_with_lock,
+    }
+    admin_authz = AuthorizedResourceSet(
+        username="admin",
+        roles=["admin"],
+        capability_ids=set(),
+        allowed_subagents=set(),
+        is_admin=True,
+    )
+    compiled_agent = MagicMock()
+    compiled_agent.with_config.return_value = compiled_agent
+
+    with (
+        patch("net_deepagent.load_mcp_tools", new_callable=AsyncMock, return_value=[]),
+        patch(
+            "utils.third_party_subagent_loader.load_third_party_subagents",
+            return_value=[plugin_definition],
+        ),
+        patch("net_deepagent.create_deep_agent", return_value=compiled_agent) as mock_create,
+    ):
+        agent = await create_network_agent(
+            main_model_name="gpt-5.4-mini",
+            subagent_model_name="gpt-5.4-mini",
+            authz=admin_authz,
+            subagent_prompt_overrides={"lock_model_plugin": "Session-only plugin prompt"},
+        )
+
+    created_plugin = next(
+        subagent
+        for subagent in mock_create.call_args.kwargs["subagents"]
+        if isinstance(subagent, dict) and subagent.get("name") == "lock_model_plugin"
+    )
+    assert created_plugin["system_prompt"] == "Session-only plugin prompt"
+    assert agent.subagent_prompt_overrides == {
+        "lock_model_plugin": "Session-only plugin prompt"
+    }
+    assert plugin_definition["system_prompt"] == "Original plugin prompt"
+
+
+def test_subagent_prompt_catalog_is_rbac_filtered_and_marks_compiled_read_only(alice_authz):
+    service = AgentService()
+    catalog = service.get_subagent_prompt_catalog(authz=alice_authz)
+    by_name = {item["name"]: item for item in catalog}
+    assert "LAN_subagent" in by_name
+    assert by_name["LAN_subagent"]["supports_prompt_override"] is True
+    assert "cloud_computing_subagent" not in by_name
+    assert "design_interpretor" not in by_name
+
+
+@pytest.mark.asyncio
+async def test_subagent_prompt_fingerprint_rebuilds_only_changed_session(alice_authz, bob_authz):
+    service = AgentService()
+    service.subagent_prompt_overrides = {}
+    service._agent_instances.clear()
+    service._agent_configs.clear()
+
+    with patch("services.agent_service.create_network_agent", new_callable=AsyncMock) as mock_create:
+        alice_first = _create_mock_streamable_agent()
+        alice_changed = _create_mock_streamable_agent()
+        bob_agent = _create_mock_streamable_agent()
+        mock_create.side_effect = [alice_first, bob_agent, alice_changed]
+
+        first = await service.get_agent_for_session(
+            "subprompt-alice",
+            authz=alice_authz,
+            subagent_prompt_overrides={"LAN_subagent": "Alice prompt"},
+        )
+        bob = await service.get_agent_for_session(
+            "subprompt-bob",
+            authz=bob_authz,
+            subagent_prompt_overrides={"cloud_computing_subagent": "Bob prompt"},
+        )
+        reused = await service.get_agent_for_session(
+            "subprompt-alice",
+            authz=alice_authz,
+            subagent_prompt_overrides={"LAN_subagent": "Alice prompt"},
+        )
+        changed = await service.get_agent_for_session(
+            "subprompt-alice",
+            authz=alice_authz,
+            subagent_prompt_overrides={"LAN_subagent": "Updated Alice prompt"},
+        )
+
+        assert first is reused
+        assert changed is alice_changed and changed is not first
+        assert service._agent_instances["subprompt-bob"] is bob
+        assert service._agent_instances["subprompt-bob"] is bob_agent
+        assert mock_create.call_count == 3
+        assert mock_create.call_args.kwargs["subagent_prompt_overrides"] == {
+            "LAN_subagent": "Updated Alice prompt"
+        }
 
 
 @pytest.mark.asyncio
@@ -428,4 +538,3 @@ async def test_session_isolation_does_not_touch_global_prompt_file_or_state(tmp_
 
         # Verify no file was created at the global prompt path
         assert not fake_prompt_path.exists()
-

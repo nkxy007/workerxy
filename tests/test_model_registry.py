@@ -1,4 +1,5 @@
 import pytest
+from pathlib import Path
 from unittest.mock import patch
 from utils.model_registry import ModelRegistry, ModelCapabilities, ModelEntry
 
@@ -46,6 +47,15 @@ def test_load_registry_from_yaml():
     assert mini is not None
     assert mini.tier == "fast"
     assert mini.capabilities.reasoning == 5
+
+
+def test_bundled_registry_loads_when_process_runs_outside_workerxy(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    registry = ModelRegistry.get_instance("config/model_registry.yaml")
+
+    assert Path(registry._builtin_path).is_absolute()
+    assert registry.get_model("gpt-5.4-nano") is not None
+    assert registry.get_models_by_tier("heavy")
 
 def test_get_models_by_tier():
     registry = ModelRegistry.get_instance("config/model_registry.yaml")

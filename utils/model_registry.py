@@ -70,13 +70,30 @@ class ModelRegistry:
     _instance: Optional["ModelRegistry"] = None
     _lock: threading.Lock = threading.Lock()
 
-    # Default built-in path (resolved relative to CWD at startup)
+    # Default built-in path (resolved against the package when absent from CWD)
     BUILTIN_CONFIG_PATH: str = "config/model_registry.yaml"
 
     def __init__(self, builtin_path: str = BUILTIN_CONFIG_PATH):
         self._models: Dict[str, ModelEntry] = {}
-        self._builtin_path = builtin_path
+        self._builtin_path = self._resolve_builtin_path(builtin_path)
         self._reload()
+
+    @staticmethod
+    def _resolve_builtin_path(builtin_path: str) -> str:
+        """Resolve WorkerXY's bundled registry independently of process CWD.
+
+        Existing absolute paths and relative paths that exist in the caller's
+        working directory retain their current behavior.  The bundled
+        ``config/model_registry.yaml`` falls back to the WorkerXY package root,
+        which is required when WorkerXY is embedded by the NOC application.
+        """
+        candidate = Path(builtin_path).expanduser()
+        if candidate.is_absolute() or candidate.exists():
+            return str(candidate.resolve())
+        package_candidate = Path(__file__).resolve().parents[1] / candidate
+        if package_candidate.exists():
+            return str(package_candidate.resolve())
+        return str(candidate)
 
     # ── Singleton ──────────────────────────────────────────────────────────────
 
