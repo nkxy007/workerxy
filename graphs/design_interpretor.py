@@ -1189,6 +1189,7 @@ def get_design_interpretor_subagent(
     rag_llm: str = None,
     rag_embedding: str = None,
     recursion_limit: Optional[int] = None,
+    vision_model: str = None,
     **kwargs: Any,
 ):
     """Return a CompiledSubAgent configuration.
@@ -1217,6 +1218,7 @@ def get_design_interpretor_subagent(
 
     configurable_dict = {
         "model_name": model_name,
+        "vision_model": vision_model or os.getenv("VISION_MODEL", "gemini-3.5-flash"),
     }
     if api_key is not None:
         configurable_dict["api_key"] = api_key

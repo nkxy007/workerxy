@@ -29,7 +29,7 @@ class FileHandler:
         Args:
             base_upload_dir: Base directory for all file uploads
         """
-        self.base_upload_dir = Path(base_upload_dir)
+        self.base_upload_dir = Path(base_upload_dir).expanduser()
         self.base_upload_dir.mkdir(parents=True, exist_ok=True)
 
     def get_session_dir(self, session_id: str) -> Path:

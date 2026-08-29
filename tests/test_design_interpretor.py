@@ -305,12 +305,14 @@ def test_subagent_rag_config_forwarding():
         model_name="claude-sonnet-4-5-20250929",
         rag_llm="gemini-3.0-flash",
         rag_embedding="models/embedding-001",
+        vision_model="gemini-3.5-flash",
     )
     assert subagent["name"] == "design_interpretor"
     config = subagent["runnable"].config.get("configurable", {})
     assert config.get("rag_llm") == "gemini-3.0-flash"
     assert config.get("rag_embedding") == "models/embedding-001"
     assert config.get("model_name") == "claude-sonnet-4-5-20250929"
+    assert config.get("vision_model") == "gemini-3.5-flash"
     assert subagent["runnable"].config.get("recursion_limit") == 250
     print("Subagent RAG config forwarding test: PASS")
 

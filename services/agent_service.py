@@ -14,6 +14,7 @@ from pathlib import Path
 import os
 import sys
 import hashlib
+from datetime import datetime, timezone
 
 # Configure logging
 logging.basicConfig(
@@ -69,6 +70,7 @@ class AgentService:
             self.agent = None
             self._agent_instances: Dict[str, Any] = {}
             self._agent_configs: Dict[str, dict] = {}
+            self._pending_tool_approvals: Dict[str, Dict[str, Dict[str, Any]]] = {}
             self.file_handler = FileHandler()
             self.session_persistence = SessionPersistence()
             self.session_manager = SessionManager(
@@ -134,6 +136,8 @@ class AgentService:
         custom_system_prompt: Optional[str] = None,
         authz: Optional[Any] = None,
         subagent_prompt_overrides: Optional[Dict[str, str]] = None,
+        vision_model: Optional[str] = None,
+        tool_monitor_mode: str = "legacy",
     ):
         """
         Initialize the agent with specified configuration.
@@ -150,6 +154,8 @@ class AgentService:
             self.default_subagent_model = subagent_model
         if design_model:
             self.default_design_model = design_model
+        if vision_model:
+            self.default_vision_model = vision_model
         if rag_llm:
             self.default_rag_llm = rag_llm
         if rag_embedding:
@@ -205,7 +211,11 @@ class AgentService:
                 os.environ["RAG_EMBEDDING"] = self.default_rag_embedding
 
             from net_deepagent_cli.middleware_manager import DynamicMiddlewareRegistry
-            custom_registry = DynamicMiddlewareRegistry(agent_name="net_deepagent", main_model_name=self.default_main_model)
+            custom_registry = DynamicMiddlewareRegistry(
+                agent_name="net_deepagent",
+                main_model_name=self.default_main_model,
+                tool_monitor_mode=tool_monitor_mode,
+            )
 
             self.agent = await create_network_agent(
                 mcp_server_urls=self.mcp_server_urls,
@@ -224,6 +234,7 @@ class AgentService:
                 intelligent_evaluator=self.intelligent_evaluator,
                 evaluator_model=self.evaluator_model,
                 history_feedback=self.history_feedback,
+                tool_monitor_mode=tool_monitor_mode,
                 authz=authz,
                 subagent_prompt_overrides=self.subagent_prompt_overrides,
             )
@@ -266,6 +277,8 @@ class AgentService:
         history_feedback: Optional[bool] = None,
         force_reload: bool = False,
         subagent_prompt_overrides: Optional[Dict[str, str]] = None,
+        vision_model: Optional[str] = None,
+        tool_monitor_mode: str = "legacy",
     ) -> Any:
         """
         Retrieve or lazily create a session-isolated agent instance.
@@ -274,6 +287,7 @@ class AgentService:
         target_main_model = main_model or self.default_main_model
         target_subagent_model = subagent_model or self.default_subagent_model
         target_design_model = design_model or self.default_design_model
+        target_vision_model = vision_model or self.default_vision_model
         target_rag_llm = rag_llm or self.default_rag_llm
         target_rag_embedding = rag_embedding or self.default_rag_embedding
 
@@ -300,6 +314,7 @@ class AgentService:
             "main_model": target_main_model,
             "subagent_model": target_subagent_model,
             "design_model": target_design_model,
+            "vision_model": target_vision_model,
             "rag_llm": target_rag_llm,
             "rag_embedding": target_rag_embedding,
             "llm_proxy_base_url": llm_proxy_base_url,
@@ -315,6 +330,7 @@ class AgentService:
             "intelligent_evaluator": target_intelligent_evaluator,
             "evaluator_model": target_evaluator_model,
             "history_feedback": target_history_feedback,
+            "tool_monitor_mode": tool_monitor_mode,
         }
 
         if (
@@ -339,13 +355,19 @@ class AgentService:
 
         # Initialize dynamic middleware registry so UI middleware toggles (e.g. Tool Call Monitor) are active
         from net_deepagent_cli.middleware_manager import DynamicMiddlewareRegistry
-        custom_registry = DynamicMiddlewareRegistry(agent_name="net_deepagent", main_model_name=target_main_model)
+        custom_registry = DynamicMiddlewareRegistry(
+            agent_name="net_deepagent",
+            main_model_name=target_main_model,
+            tool_monitor_mode=tool_monitor_mode,
+        )
 
         agent_instance = await create_network_agent(
             mcp_server_urls=self.mcp_server_urls,
             main_model_name=target_main_model,
             subagent_model_name=target_subagent_model,
             design_model_name=target_design_model,
+            vision_model_name=target_vision_model,
+            tool_monitor_mode=tool_monitor_mode,
             custom_system_prompt=custom_system_prompt or self.custom_system_prompt,
             extra_tools=self.a2a_tools,
             custom_middlewares=[custom_registry],
@@ -401,6 +423,9 @@ class AgentService:
         history_feedback: Optional[bool] = None,
         authz: Optional[Any] = None,
         subagent_prompt_overrides: Optional[Dict[str, str]] = None,
+        vision_model: Optional[str] = None,
+        screen_snapshot_id: Optional[str] = None,
+        tool_monitor_mode: str = "legacy",
     ) -> AsyncIterator[Dict[str, Any]]:
         """
         Stream agent response for a user message with session-isolated model and RBAC.
@@ -433,12 +458,20 @@ class AgentService:
         logger.info(f"Stream response started for session {session_id}")
         logger.debug(f"Message: {message[:100]}...")
 
+        # Validate session ownership of any visual attachment before doing the
+        # comparatively expensive work of constructing or rebuilding an agent.
+        if not self.session_manager.session_exists(session_id):
+            logger.debug(f"Creating new session: {session_id}")
+            self.session_manager.create_session(session_id)
+        snapshot_path = self._resolve_session_diagram(session_id, screen_snapshot_id)
+
         target_agent = await self.get_agent_for_session(
             session_id=session_id,
             authz=authz,
             main_model=main_model,
             subagent_model=subagent_model,
             design_model=design_model,
+            vision_model=vision_model,
             llm_proxy_base_url=llm_proxy_base_url,
             llm_proxy_ssl_verify=llm_proxy_ssl_verify,
             custom_system_prompt=custom_system_prompt,
@@ -450,12 +483,8 @@ class AgentService:
             evaluator_model=evaluator_model,
             history_feedback=history_feedback,
             subagent_prompt_overrides=subagent_prompt_overrides,
+            tool_monitor_mode=tool_monitor_mode,
         )
-
-        # Ensure session exists
-        if not self.session_manager.session_exists(session_id):
-            logger.debug(f"Creating new session: {session_id}")
-            self.session_manager.create_session(session_id)
 
         # Add user message to history
         logger.debug("Adding user message to history")
@@ -463,6 +492,23 @@ class AgentService:
 
         # Get full conversation history for context
         conversation_history = self.session_manager.get_messages_for_agent(session_id)
+        if snapshot_path and conversation_history:
+            # Keep the operator-visible/persisted message unchanged.  Only the
+            # agent invocation receives the validated internal path and routing
+            # instruction required by the compiled design interpreter.
+            conversation_history = [dict(item) for item in conversation_history]
+            conversation_history[-1] = {
+                **conversation_history[-1],
+                "content": (
+                    f"{message}\n\n"
+                    "[WorkerXY session screen snapshot]\n"
+                    f"Validated image path: {snapshot_path}\n"
+                    f"Vision model: {vision_model or self.default_vision_model}\n"
+                    "Delegate visual inspection to the design_interpretor subagent "
+                    "before answering the operator. Do not claim to have inspected "
+                    "the screen unless that subagent returns an interpretation."
+                ),
+            }
         logger.info(f"📜 Conversation history length: {len(conversation_history)} messages")
         logger.debug(f"History preview: {[msg['role'] for msg in conversation_history]}")
 
@@ -497,6 +543,18 @@ class AgentService:
             full_response = ""
             chunk_count = 0
 
+            if snapshot_path:
+                yield {
+                    "type": "attachment",
+                    "content": "Screen snapshot attached for visual interpretation",
+                    "metadata": {
+                        "attachment_id": screen_snapshot_id,
+                        "vision_model": vision_model or self.default_vision_model,
+                        "target_subagent": "design_interpretor",
+                    },
+                    "session_id": session_id,
+                }
+
             async for chunk in self._stream_events_to_bus(
                 agent=target_agent,
                 agent_input=agent_input,
@@ -505,6 +563,7 @@ class AgentService:
                 session_id=session_id,
                 user_input=message,
                 tool_tracker=tool_tracker,
+                thread_id=f"{getattr(authz, 'username', 'anonymous')}:{session_id}",
             ):
                 chunk_count += 1
                 chunk_type = chunk.get("type")
@@ -537,6 +596,16 @@ class AgentService:
                         {"tool": tool_name}
                     )
                     continue  # don't yield synthetic intents to Streamlit
+                elif chunk_type == "approval_required":
+                    approval_id = str(metadata.get("approval_id") or "")
+                    if approval_id:
+                        self._pending_tool_approvals.setdefault(session_id, {})[approval_id] = {
+                            **metadata,
+                            "session_id": session_id,
+                            "username": getattr(authz, "username", "anonymous"),
+                            "status": "awaiting_approval",
+                            "thread_id": f"{getattr(authz, 'username', 'anonymous')}:{session_id}",
+                        }
 
                 logger.debug(f"Yielding chunk type: {chunk_type}")
                 yield {
@@ -546,6 +615,10 @@ class AgentService:
                     "raw_chunk": chunk.get("raw_chunk"),
                     "session_id": session_id,
                 }
+
+                if chunk_type == "approval_required":
+                    stop_router_model_tracking(_tracking_token)
+                    return
 
             logger.info(f"Streaming complete. Total chunks: {chunk_count}, Response length: {len(full_response)}")
 
@@ -637,6 +710,31 @@ class AgentService:
                 "session_id": session_id,
             }
 
+    def _resolve_session_diagram(self, session_id: str, attachment_id: Optional[str]) -> Optional[str]:
+        """Resolve one session-owned image identifier without accepting paths."""
+        if not attachment_id:
+            return None
+        if Path(attachment_id).name != attachment_id:
+            raise ValueError("Screen snapshot identifier must not contain a path")
+        match = next(
+            (
+                item for item in self.session_manager.get_uploaded_files(session_id).get("diagrams", [])
+                if isinstance(item, dict) and item.get("filename") == attachment_id
+            ),
+            None,
+        )
+        if not match or not match.get("path"):
+            raise ValueError("Screen snapshot is unavailable in this session")
+        path = Path(match["path"]).resolve()
+        expected_root = (self.file_handler.get_session_dir(session_id) / "diagram").resolve()
+        try:
+            path.relative_to(expected_root)
+        except ValueError as exc:
+            raise ValueError("Screen snapshot resolved outside its session") from exc
+        if path.suffix.lower() not in {".png", ".jpg", ".jpeg"} or not path.is_file():
+            raise ValueError("Screen snapshot is not a readable image")
+        return str(path)
+
     @staticmethod
     def _normalize_payload(obj: Any) -> Any:
         """Convert LangChain message objects, Commands, lists, or dicts into clean JSON-serializable structures."""
@@ -727,6 +825,7 @@ class AgentService:
         session_id: str,
         user_input: str,
         tool_tracker=None,
+        thread_id: Optional[str] = None,
     ):
         """
         Runs agent.astream_events(), publishes per-node EventBus telemetry for TraceDB,
@@ -749,6 +848,7 @@ class AgentService:
         full_response = ""
         total_tokens = 0
         task_cost = 0.0
+        emitted_monitor_decisions: set[str] = set()
 
         await bus.publish(TaskStarted(
             task_id=task_id,
@@ -760,6 +860,7 @@ class AgentService:
 
         config = {
             "recursion_limit": int(os.environ.get("AGENT_RECURSION_LIMIT", "250")),
+            "configurable": {"thread_id": thread_id or session_id},
         }
         if tool_tracker is not None:
             config["callbacks"] = [tool_tracker]
@@ -795,6 +896,27 @@ class AgentService:
                         for tc in out.tool_calls:
                             yield {"type": "tool_intent", "content": None,
                                    "metadata": {"tool_name": tc.get("name", "unknown")}}
+                    monitor = getattr(out, "response_metadata", {}).get("tool_monitor") if out else None
+                    if isinstance(monitor, dict):
+                        monitor_key = json.dumps(monitor, sort_keys=True, default=str)
+                        if monitor_key not in emitted_monitor_decisions:
+                            emitted_monitor_decisions.add(monitor_key)
+                            yield {"type": "monitor_decision", "content": "Tool calls judged SAFE", "metadata": monitor}
+
+                elif kind == "on_chain_stream":
+                    # LangGraph v2 exposes interrupts in the root stream chunk,
+                    # not in the final on_chain_end output.  Convert that
+                    # control-flow signal into the NOC approval contract.
+                    data = event.get("data", {})
+                    pending_values = self._tool_approval_interrupts(data.get("chunk"))
+                    if pending_values:
+                        for value in pending_values:
+                            yield {
+                                "type": "approval_required",
+                                "content": "Tool execution requires operator approval",
+                                "metadata": self._public_tool_approval(value),
+                            }
+                        return
 
                 elif kind == "on_tool_end":
                     # Emit a coarse tool chunk with clean text output for Streamlit UI
@@ -870,6 +992,15 @@ class AgentService:
                 elif kind in ("on_chain_end", "on_tool_end", "on_chat_model_end"):
                     data = event.get("data", {})
                     out = data.get("output", "")
+                    pending_values = self._tool_approval_interrupts(out) if kind == "on_chain_end" else []
+                    if pending_values:
+                        for value in pending_values:
+                            yield {
+                                "type": "approval_required",
+                                "content": "Tool execution requires operator approval",
+                                "metadata": self._public_tool_approval(value),
+                            }
+                        return
                     prompt_tokens = 0
                     comp_tokens = 0
                     span_cost = 0.0
@@ -910,6 +1041,13 @@ class AgentService:
                     elif kind == "on_chain_end" and ui_parent_id is None:
                         if isinstance(out, dict) and "messages" in out:
                             msgs = list(out["messages"])
+                            for message in msgs:
+                                monitor = getattr(message, "response_metadata", {}).get("tool_monitor")
+                                if isinstance(monitor, dict):
+                                    monitor_key = json.dumps(monitor, sort_keys=True, default=str)
+                                    if monitor_key not in emitted_monitor_decisions:
+                                        emitted_monitor_decisions.add(monitor_key)
+                                        yield {"type": "monitor_decision", "content": "Tool calls judged SAFE", "metadata": monitor}
                             last = msgs[-1] if msgs else None
                             if last:
                                 raw_content = getattr(last, "content", str(last))
@@ -959,6 +1097,122 @@ class AgentService:
             await bus.publish(TaskFailed(task_id=task_id, error=str(e)))
             await asyncio.sleep(0)   # same yield for error path
             raise
+
+    def get_pending_tool_approvals(self, session_id: str, authz: Optional[Any] = None) -> List[Dict[str, Any]]:
+        """Return unresolved approvals owned by this user and session."""
+        username = getattr(authz, "username", "anonymous")
+        now = datetime.now(timezone.utc)
+        result = []
+        for approval in self._pending_tool_approvals.get(session_id, {}).values():
+            if approval.get("username") != username:
+                continue
+            expires_at = datetime.fromisoformat(str(approval["expires_at"]).replace("Z", "+00:00"))
+            if approval.get("status") == "awaiting_approval" and expires_at <= now:
+                approval["status"] = "expired"
+            if approval.get("status") == "awaiting_approval":
+                result.append(self._public_tool_approval(approval))
+        return result
+
+    async def resolve_tool_approval(
+        self,
+        session_id: str,
+        approval_id: str,
+        decision: str,
+        authz: Optional[Any] = None,
+    ) -> AsyncIterator[Dict[str, Any]]:
+        """Resolve one pending structured approval and resume its exact graph checkpoint."""
+        if decision not in {"approve", "deny"}:
+            raise ValueError("Tool approval decision must be approve or deny")
+        approval = self._pending_tool_approvals.get(session_id, {}).get(approval_id)
+        username = getattr(authz, "username", "anonymous")
+        if not approval or approval.get("username") != username:
+            raise KeyError("Tool approval not found")
+        if approval.get("status") != "awaiting_approval":
+            raise ValueError("Tool approval is no longer pending")
+        expires_at = datetime.fromisoformat(str(approval["expires_at"]).replace("Z", "+00:00"))
+        if expires_at <= datetime.now(timezone.utc):
+            approval["status"] = "expired"
+            raise ValueError("Tool approval has expired")
+        agent = self._agent_instances.get(session_id)
+        config = self._agent_configs.get(session_id, {})
+        if agent is None or config.get("tool_monitor_mode") != "structured":
+            raise RuntimeError("Structured Tool Call Monitor state is unavailable")
+
+        approval["status"] = "resolving"
+        approval["resolution"] = decision
+        approval["resolved_at"] = datetime.now(timezone.utc).isoformat()
+        from langgraph.types import Command
+        command = Command(resume={"approval_id": approval_id, "decision": decision})
+        task_id = f"approval-{session_id}-{approval_id}"
+        full_response = ""
+        try:
+            async for chunk in self._stream_events_to_bus(
+                agent=agent,
+                agent_input=command,
+                task_id=task_id,
+                task_name=f"Resolve {approval_id}",
+                session_id=session_id,
+                user_input=f"Tool approval {decision}",
+                thread_id=approval["thread_id"],
+            ):
+                if chunk.get("type") == "model" and chunk.get("content"):
+                    full_response += str(chunk["content"])
+                if chunk.get("type") == "approval_required":
+                    metadata = chunk.get("metadata") if isinstance(chunk.get("metadata"), dict) else {}
+                    next_approval_id = str(metadata.get("approval_id") or "")
+                    if next_approval_id:
+                        self._pending_tool_approvals.setdefault(session_id, {})[next_approval_id] = {
+                            **metadata,
+                            "session_id": session_id,
+                            "username": username,
+                            "status": "awaiting_approval",
+                            "thread_id": approval["thread_id"],
+                        }
+                yield chunk
+            approval["status"] = "approved" if decision == "approve" else "denied"
+            if full_response:
+                self.session_manager.add_message(session_id, "assistant", full_response)
+        except Exception:
+            approval["status"] = "awaiting_approval"
+            approval.pop("resolution", None)
+            approval.pop("resolved_at", None)
+            raise
+
+    @staticmethod
+    def _tool_approval_interrupts(payload: Any) -> List[Dict[str, Any]]:
+        """Extract versioned tool approvals from a LangGraph stream/end payload."""
+        if not isinstance(payload, dict):
+            return []
+        pending = payload.get("__interrupt__") or []
+        result = []
+        for item in pending:
+            value = getattr(item, "value", None)
+            if (
+                isinstance(value, dict)
+                and value.get("contract_version") == 1
+                and value.get("approval_id")
+            ):
+                result.append(value)
+        return result
+
+    @staticmethod
+    def _public_tool_approval(payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Bound and redact an approval payload before exposing it outside WorkerXY."""
+        secret_keys = {"password", "passwd", "token", "secret", "api_key", "authorization", "credential"}
+        def clean(value: Any, key: str = "") -> Any:
+            if key.lower() in secret_keys or any(part in key.lower() for part in ("password", "secret", "token", "api_key")):
+                return "[REDACTED]"
+            if isinstance(value, dict):
+                return {str(k)[:100]: clean(v, str(k)) for k, v in list(value.items())[:100]}
+            if isinstance(value, list):
+                return [clean(item) for item in value[:100]]
+            if isinstance(value, str):
+                return value[:4000]
+            return value
+        public = clean(dict(payload))
+        public.pop("thread_id", None)
+        public.pop("username", None)
+        return public
 
     def _extract_artifacts(self, session_id: str, response: str):
 

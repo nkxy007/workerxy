@@ -133,10 +133,11 @@ class DynamicMiddlewareRegistry(AgentMiddleware):
     Allows for hot-reloading configurations without restarting the agent.
     """
     
-    def __init__(self, agent_name: str, main_model_name: str):
+    def __init__(self, agent_name: str, main_model_name: str, tool_monitor_mode: str = "legacy"):
         super().__init__()
         self.agent_name = agent_name
         self.main_model_name = main_model_name
+        self.tool_monitor_mode = tool_monitor_mode
         self.manager = MiddlewareManager(agent_name)
         self._instances = {} # Cache for instantiated middleware objects
 
@@ -149,6 +150,9 @@ class DynamicMiddlewareRegistry(AgentMiddleware):
         for cfg in enabled_configs:
             class_path = cfg["class_path"]
             params = cfg.get("params", {})
+            if class_path.endswith(".ToolMonitorMiddleware"):
+                params = dict(params)
+                params.setdefault("approval_mode", self.tool_monitor_mode)
             
             # Simple cache key based on class_path and params
             instance_key = f"{class_path}_{json.dumps(params, sort_keys=True)}"

@@ -506,6 +506,8 @@ async def create_network_agent(
     authz: Optional[AuthorizedResourceSet] = None,
     recursion_limit: Optional[int] = None,
     subagent_prompt_overrides: Optional[Mapping[str, str]] = None,
+    vision_model_name: Optional[str] = None,
+    tool_monitor_mode: str = "legacy",
 ):
     """
     Create and configure the network deep agent with subagents.
@@ -811,6 +813,13 @@ async def create_network_agent(
         _router = None
         
     design_model = _resolve_model(design_model_name, multi_purpose_model)
+    effective_vision_model = vision_model_name or "gemini-3.5-flash"
+    from utils.model_registry import ModelRegistry
+    vision_registry = ModelRegistry.get_instance("config/model_registry.yaml")
+    if not vision_registry.is_vision_capable(effective_vision_model):
+        raise ValueError(
+            f"Vision model '{effective_vision_model}' is not registered as image-capable"
+        )
     effective_recursion_limit = (
         recursion_limit
         if recursion_limit is not None
@@ -822,6 +831,7 @@ async def create_network_agent(
     from graphs.design_interpretor import get_design_interpretor_subagent
     design_interpretor_subagent = get_design_interpretor_subagent(
         model_name=design_model_name,
+        vision_model=effective_vision_model,
         api_key=get_credential("OPENAI_KEY"),
     )
 
@@ -1012,6 +1022,7 @@ async def create_network_agent(
             backend=FilesystemBackend(),
             store=InMemoryStore(),
             middleware=[log_before_calling_model, log_after_model, announce_tool_call, fallback_middleware] + (custom_middlewares or []),
+            checkpointer=MemorySaver() if tool_monitor_mode == "structured" else None,
         )
         
         # increase recursion limit (with_config returns a new object — must be re-assigned)

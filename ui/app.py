@@ -23,8 +23,16 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Add parent directory to path for imports
-sys.path.append(str(Path(__file__).parent.parent))
+# Streamlit places the script directory (``workerxy/ui``), rather than the
+# repository root, at the front of sys.path.  This environment may also contain
+# older editable checkouts that expose the same generic top-level packages
+# (``graphs``, ``services``, ``utils``).  Appending the root lets those editable
+# finders win and can create a mixed process.  Always make this checkout the
+# authoritative source before importing any WorkerXY module.
+WORKERXY_ROOT = str(Path(__file__).resolve().parents[1])
+while WORKERXY_ROOT in sys.path:
+    sys.path.remove(WORKERXY_ROOT)
+sys.path.insert(0, WORKERXY_ROOT)
 
 # Shared trace store (written by AgentService and TUI TaskManager)
 from services.trace_db import get_trace_db as _get_trace_db
@@ -172,21 +180,8 @@ def get_agent_service():
 @st.cache_resource
 def start_voice_server(_agent_service):
     """Start the aiohttp voice WebSocket server as a daemon thread (once)."""
-    import threading
-    from ui.voice_server import run_server
-
-    def _run():
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            loop.run_until_complete(run_server(_agent_service))
-        except Exception as e:
-            logger.error(f"Voice server crashed: {e}", exc_info=True)
-
-    t = threading.Thread(target=_run, daemon=True, name="voice-server")
-    t.start()
-    logger.info("Voice server daemon thread started on ws://localhost:8765")
-    return t
+    from ui.voice_server import start_server_thread
+    return start_server_thread(_agent_service)
 
 
 @st.cache_resource

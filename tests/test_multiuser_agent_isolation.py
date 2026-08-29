@@ -162,6 +162,49 @@ async def test_subagent_prompt_fingerprint_rebuilds_only_changed_session(alice_a
 
 
 @pytest.mark.asyncio
+async def test_vision_model_is_session_scoped_and_part_of_agent_cache(alice_authz):
+    service = AgentService()
+    service._agent_instances.clear()
+    service._agent_configs.clear()
+
+    with patch("services.agent_service.create_network_agent", new_callable=AsyncMock) as mock_create:
+        first_agent = _create_mock_streamable_agent()
+        changed_agent = _create_mock_streamable_agent()
+        mock_create.side_effect = [first_agent, changed_agent]
+
+        first = await service.get_agent_for_session("vision-session", authz=alice_authz, vision_model="gemini-3.5-flash")
+        reused = await service.get_agent_for_session("vision-session", authz=alice_authz, vision_model="gemini-3.5-flash")
+        changed = await service.get_agent_for_session("vision-session", authz=alice_authz, vision_model="gemini-3.0-pro")
+
+        assert first is reused
+        assert changed is changed_agent and changed is not first
+        assert mock_create.call_count == 2
+        assert mock_create.call_args.kwargs["vision_model_name"] == "gemini-3.0-pro"
+
+
+def test_screen_snapshot_resolution_enforces_session_root_and_image_type(tmp_path, monkeypatch):
+    service = AgentService()
+    session_root = tmp_path / "session-a"
+    diagram_root = session_root / "diagram"
+    diagram_root.mkdir(parents=True)
+    snapshot = diagram_root / "stored-screen.jpg"
+    snapshot.write_bytes(b"jpeg")
+
+    monkeypatch.setattr(service.file_handler, "get_session_dir", lambda session_id: session_root)
+    monkeypatch.setattr(service.session_manager, "get_uploaded_files", lambda session_id: {"diagrams": [{"filename": "stored-screen.jpg", "path": str(snapshot)}]})
+
+    assert service._resolve_session_diagram("session-a", "stored-screen.jpg") == str(snapshot.resolve())
+    with pytest.raises(ValueError, match="must not contain a path"):
+        service._resolve_session_diagram("session-a", "../stored-screen.jpg")
+
+    outside = tmp_path / "outside.jpg"
+    outside.write_bytes(b"jpeg")
+    monkeypatch.setattr(service.session_manager, "get_uploaded_files", lambda session_id: {"diagrams": [{"filename": "outside.jpg", "path": str(outside)}]})
+    with pytest.raises(ValueError, match="outside its session"):
+        service._resolve_session_diagram("session-a", "outside.jpg")
+
+
+@pytest.mark.asyncio
 async def test_concurrent_sessions_model_isolation(alice_authz, bob_authz):
     service = AgentService()
     initial_default_main = service.default_main_model

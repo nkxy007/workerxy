@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 import json
 import logging
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -62,6 +64,49 @@ _UI_COMMAND_READY_TOKEN = "[UI_COMMAND_READY]"
 
 # Global registry of active relays to persist across browser disconnects
 _ACTIVE_RELAYS = {}
+_SERVER_THREAD: Optional[threading.Thread] = None
+_SERVER_THREAD_LOCK = threading.Lock()
+
+
+def start_server_thread(agent_service: Any) -> threading.Thread:
+    """Start at most one voice-server thread per Python process.
+
+    Streamlit may invalidate its resource cache while an earlier daemon thread
+    remains alive.  Keeping lifecycle state in this imported module survives
+    script reruns and prevents a second bind to port 8765.
+    """
+    global _SERVER_THREAD
+    with _SERVER_THREAD_LOCK:
+        if _SERVER_THREAD is not None and _SERVER_THREAD.is_alive():
+            logger.info("Voice server daemon is already running")
+            return _SERVER_THREAD
+
+        def _run() -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                loop.run_until_complete(run_server(agent_service))
+            except OSError as exc:
+                if exc.errno in {errno.EADDRINUSE, 10048}:
+                    logger.warning(
+                        "Voice server port %s is already in use; reusing the existing listener",
+                        PORT,
+                    )
+                else:
+                    logger.exception("Voice server failed to start")
+            except Exception:
+                logger.exception("Voice server crashed")
+            finally:
+                loop.close()
+
+        _SERVER_THREAD = threading.Thread(
+            target=_run,
+            daemon=True,
+            name="voice-server",
+        )
+        _SERVER_THREAD.start()
+        logger.info("Voice server daemon thread started on http://%s:%s", HOST, PORT)
+        return _SERVER_THREAD
 
 
 def _voice_session_key(payload: dict, session_id: str) -> tuple[str, str] | None:
