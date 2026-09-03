@@ -39,6 +39,21 @@ def can_create_subagent(authz: Optional[AuthorizedResourceSet]) -> bool:
     return "*" in authz.capability_ids or "cap_subagent_creator" in authz.capability_ids
 
 
+def can_create_skill(authz: Optional[AuthorizedResourceSet]) -> bool:
+    """Return whether an identity may create or import a custom skill.
+
+    ``cap_skill_*`` remains accepted for compatibility with existing roles
+    that historically used the skill-access wildcard for creation as well.
+    """
+    if authz is None or authz.is_admin:
+        return True
+    return bool(
+        "*" in authz.capability_ids
+        or "cap_skill_creator" in authz.capability_ids
+        or "cap_skill_*" in authz.capability_ids
+    )
+
+
 def get_skill_owner(skill_metadata: dict) -> str:
     """
     Extract owner from skill metadata.
@@ -58,17 +73,14 @@ def can_edit_skill(
 ) -> bool:
     """
     Check if a user can edit a skill.
-    - Viewer role: cannot edit any skill.
     - Admin: can edit any skill.
     - Non-admin: cannot edit system skills (in system_skills_dir).
-    - Non-admin: can only edit custom skills where owner == username.
+    - cap_skill_editor or legacy cap_skill_*: edit any custom skill.
+    - cap_skill_creator: edit only custom skills owned by the caller.
       If owner is missing, defaults to 'admin' (blocking non-admins).
     """
     if authz is None or authz.is_admin:
         return True
-
-    if "viewer" in authz.roles and len(authz.roles) == 1:
-        return False
 
     # System-defined skills in system_skills_dir are read-only for non-admins
     if system_skills_dir is not None:
@@ -78,8 +90,14 @@ def can_edit_skill(
         except Exception:
             pass
 
+    if "cap_skill_editor" in authz.capability_ids or "cap_skill_*" in authz.capability_ids:
+        return True
+
     owner = get_skill_owner(skill_metadata)
-    return owner.lower() == authz.username.lower()
+    return bool(
+        "cap_skill_creator" in authz.capability_ids
+        and owner.lower() == authz.username.lower()
+    )
 
 
 def get_subagent_owner(subagent_data: dict) -> str:

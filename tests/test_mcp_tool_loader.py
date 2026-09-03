@@ -163,6 +163,13 @@ class TestLoadServerConfig:
 
 class TestLoadMcpTools:
 
+    @pytest.fixture(autouse=True)
+    def _isolated_user_config(self, tmp_path, monkeypatch):
+        """Core loader tests must never merge a developer's real MCP file."""
+        user_config = tmp_path / "isolated-user-servers.json"
+        user_config.write_text(json.dumps({"servers": []}))
+        monkeypatch.setattr("utils.mcp_tool_loader._USER_CONFIG", user_config)
+
     def _mock_client(self, tools: list) -> MagicMock:
         """Return a mock MultiServerMCPClient that yields *tools* on get_tools()."""
         client = MagicMock()
@@ -238,6 +245,28 @@ class TestLoadMcpTools:
         assert call_count == 1  # only the enabled server was contacted
         assert len(result) == 1
         assert result[0].name == "tool_a"
+
+    @pytest.mark.asyncio
+    async def test_request_scoped_entries_bypass_global_files_and_do_not_mutate_input(self):
+        entries = [
+            {"name": "selected", "url": "http://selected/mcp", "enabled": True, "prefix": True},
+            {"name": "disabled", "url": "http://disabled/mcp", "enabled": False},
+        ]
+        original = json.loads(json.dumps(entries))
+
+        with (
+            patch("utils.mcp_tool_loader.merge_server_configs") as merge_configs,
+            patch("utils.mcp_tool_loader._ensure_user_config_dir") as ensure_user_dir,
+            patch("utils.mcp_tool_loader.MultiServerMCPClient") as MockClient,
+        ):
+            MockClient.return_value = self._mock_client([make_tool("net_ping")])
+            result = await load_mcp_tools(server_entries=entries)
+
+        merge_configs.assert_not_called()
+        ensure_user_dir.assert_not_called()
+        assert MockClient.call_count == 1
+        assert result[0].name == "selected__net_ping"
+        assert entries == original
 
     @pytest.mark.asyncio
     async def test_non_critical_failure_is_swallowed(self, tmp_path):
@@ -351,6 +380,12 @@ class TestUnwrapExceptionGroup:
 
 
 class TestExceptionHandling:
+
+    @pytest.fixture(autouse=True)
+    def _isolated_user_config(self, tmp_path, monkeypatch):
+        user_config = tmp_path / "isolated-user-servers.json"
+        user_config.write_text(json.dumps({"servers": []}))
+        monkeypatch.setattr("utils.mcp_tool_loader._USER_CONFIG", user_config)
     def _mock_failing_client(self, exc: BaseException) -> MagicMock:
         client = MagicMock()
         client.get_tools = AsyncMock(side_effect=exc)
@@ -562,7 +597,8 @@ class TestRealUserConfig:
 
     def test_dummy_file_all_entries_disabled(self):
         """The shipped dummy has all servers set to enabled=false."""
-        user_cfg = Path.home() / ".net-deepagent" / "mcp" / "servers.json"
+        # Validate the shipped template, never the operator's mutable live file.
+        user_cfg = Path(__file__).parent.parent / "config" / "mcp_servers_user_template.json"
         if not user_cfg.exists():
             pytest.skip("User config not present")
 

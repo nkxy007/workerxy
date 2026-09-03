@@ -27,6 +27,7 @@ from rbac.tokens import (
 
 from rbac.ownership import (
     can_create_resources,
+    can_create_skill,
     can_edit_skill,
     can_edit_subagent,
     get_skill_owner,
@@ -58,6 +59,7 @@ __all__ = [
     "verify_voice_token",
     "get_server_secret_key",
     "can_create_resources",
+    "can_create_skill",
     "can_edit_skill",
     "can_edit_subagent",
     "get_skill_owner",

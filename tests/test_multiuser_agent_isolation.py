@@ -118,6 +118,26 @@ def test_subagent_prompt_catalog_is_rbac_filtered_and_marks_compiled_read_only(a
 
 
 @pytest.mark.asyncio
+async def test_request_scoped_subagent_selection_filters_without_mutating_global_state(alice_authz):
+    """An explicit empty selection disables this request's authorized subagents."""
+    compiled_agent = MagicMock()
+    compiled_agent.with_config.return_value = compiled_agent
+
+    with (
+        patch("net_deepagent.load_mcp_tools", new_callable=AsyncMock, return_value=[]),
+        patch("net_deepagent.create_deep_agent", return_value=compiled_agent) as mock_create,
+    ):
+        await create_network_agent(
+            main_model_name="gpt-5.4-mini",
+            subagent_model_name="gpt-5.4-mini",
+            authz=alice_authz,
+            enabled_subagents=set(),
+        )
+
+    assert mock_create.call_args.kwargs["subagents"] == []
+
+
+@pytest.mark.asyncio
 async def test_subagent_prompt_fingerprint_rebuilds_only_changed_session(alice_authz, bob_authz):
     service = AgentService()
     service.subagent_prompt_overrides = {}
@@ -159,6 +179,57 @@ async def test_subagent_prompt_fingerprint_rebuilds_only_changed_session(alice_a
         assert mock_create.call_args.kwargs["subagent_prompt_overrides"] == {
             "LAN_subagent": "Updated Alice prompt"
         }
+
+
+@pytest.mark.asyncio
+async def test_enabled_subagents_are_cache_scoped_and_forwarded(alice_authz):
+    service = AgentService()
+    service._agent_instances.clear()
+    service._agent_configs.clear()
+
+    with patch("services.agent_service.create_network_agent", new_callable=AsyncMock) as mock_create:
+        first_agent = _create_mock_streamable_agent()
+        changed_agent = _create_mock_streamable_agent()
+        mock_create.side_effect = [first_agent, changed_agent]
+
+        first = await service.get_agent_for_session(
+            "activation-session", authz=alice_authz, enabled_subagents={"LAN_subagent"}
+        )
+        reused = await service.get_agent_for_session(
+            "activation-session", authz=alice_authz, enabled_subagents={"LAN_subagent"}
+        )
+        changed = await service.get_agent_for_session(
+            "activation-session", authz=alice_authz, enabled_subagents=set()
+        )
+
+        assert first is reused
+        assert changed is changed_agent and changed is not first
+        assert mock_create.call_count == 2
+        assert mock_create.call_args.kwargs["enabled_subagents"] == set()
+        assert service._agent_configs["activation-session"]["enabled_subagents"] == ()
+
+
+@pytest.mark.asyncio
+async def test_mcp_server_config_is_request_scoped_and_cache_fingerprinted(alice_authz):
+    service = AgentService()
+    service._agent_instances.clear()
+    service._agent_configs.clear()
+    first_config = [{"name": "lan", "url": "http://lan.test/mcp", "enabled": True}]
+    changed_config = [{"name": "lan", "url": "http://lan-v2.test/mcp", "enabled": True}]
+
+    with patch("services.agent_service.create_network_agent", new_callable=AsyncMock) as mock_create:
+        first_agent = _create_mock_streamable_agent()
+        changed_agent = _create_mock_streamable_agent()
+        mock_create.side_effect = [first_agent, changed_agent]
+
+        first = await service.get_agent_for_session("mcp-session", authz=alice_authz, mcp_server_config=first_config)
+        reused = await service.get_agent_for_session("mcp-session", authz=alice_authz, mcp_server_config=copy.deepcopy(first_config))
+        changed = await service.get_agent_for_session("mcp-session", authz=alice_authz, mcp_server_config=changed_config)
+
+        assert first is reused
+        assert changed is changed_agent and changed is not first
+        assert mock_create.call_count == 2
+        assert mock_create.call_args.kwargs["mcp_server_config"] == changed_config
 
 
 @pytest.mark.asyncio

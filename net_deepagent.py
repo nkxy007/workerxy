@@ -1,6 +1,6 @@
 from typing_extensions import TypedDict
 import operator
-from typing import Optional, Callable, Any, Dict, List, Mapping
+from typing import Collection, Optional, Callable, Any, Dict, List, Mapping, Sequence, Set
 from pathlib import Path
 import logging
 from net_deepagent_cli.communication.logger import setup_logger
@@ -508,6 +508,8 @@ async def create_network_agent(
     subagent_prompt_overrides: Optional[Mapping[str, str]] = None,
     vision_model_name: Optional[str] = None,
     tool_monitor_mode: str = "legacy",
+    enabled_subagents: Optional[Collection[str]] = None,
+    mcp_server_config: Optional[Sequence[Mapping[str, Any]]] = None,
 ):
     """
     Create and configure the network deep agent with subagents.
@@ -567,6 +569,22 @@ async def create_network_agent(
             if len(prompt) > 50_000:
                 raise ValueError(f"Prompt override for '{name}' exceeds 50,000 characters")
             normalized_subagent_prompts[name] = prompt
+
+    normalized_enabled_subagents: Optional[Set[str]] = None
+    if enabled_subagents is not None:
+        if isinstance(enabled_subagents, (str, bytes)):
+            raise TypeError("enabled_subagents must be a collection of names")
+        normalized_enabled_subagents = set()
+        for raw_name in enabled_subagents:
+            name = str(raw_name).strip()
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
+                raise ValueError(f"Invalid enabled subagent name: {name or '(empty)'}")
+            normalized_enabled_subagents.add(name)
+        if len(normalized_enabled_subagents) > 128:
+            raise ValueError("Too many enabled subagents (maximum 128)")
+
+    def activation_allows(name: str) -> bool:
+        return normalized_enabled_subagents is None or name in normalized_enabled_subagents
 
     logger.info("=== create_network_agent() called ===")
     logger.debug(f"Main model: {main_model_name}")
@@ -628,6 +646,7 @@ async def create_network_agent(
             config_path=mcp_config_path,
             prefix_mcp_tools=prefix_mcp_tools,
             extra_servers=extra_server_entries,
+            server_entries=None if mcp_server_config is None else [dict(entry) for entry in mcp_server_config],
         )
         logger.info(f"📡 [MCP] Successfully loaded {len(tools)} total MCP tool(s)")
         if tools:
@@ -912,13 +931,16 @@ async def create_network_agent(
         logger.info(f"Injected network-facts-and-procedures into {len(builtin_dict_subagents)} built-in subagents")
 
     subagents = []
-    if not authz or authz.is_admin or "design_interpretor" in authz.allowed_compiled_subagents:
+    if activation_allows("design_interpretor") and (not authz or authz.is_admin or "design_interpretor" in authz.allowed_compiled_subagents):
         subagents.append(design_interpretor_subagent)
-    if not authz or authz.is_admin or "datacentre" in authz.allowed_compiled_subagents:
+    if activation_allows("datacentre_subagent") and (not authz or authz.is_admin or "datacentre" in authz.allowed_compiled_subagents):
         subagents.append(datacentre_subagent)
 
     for sa in builtin_dict_subagents:
         sa_name = sa.get("name")
+        if sa_name and not activation_allows(sa_name):
+            logger.info("Skipping request-disabled built-in subagent: %s", sa_name)
+            continue
         if sa_name and not get_subagent_state(sa_name):
             logger.info(f"Skipping disabled built-in subagent: {sa_name}")
             continue
@@ -943,6 +965,11 @@ async def create_network_agent(
         _third_party_subagents = [
             sa for sa in _third_party_subagents
             if sa.get("name") in authz.allowed_subagents or f"cap_third_party_{sa.get('name')}" in authz.capability_ids
+        ]
+    if normalized_enabled_subagents is not None:
+        _third_party_subagents = [
+            sa for sa in _third_party_subagents
+            if sa.get("name") in normalized_enabled_subagents
         ]
     # Plugin definitions may contain live model/tool objects (including clients
     # with thread locks), so they must never be deep-copied.  The loader returns

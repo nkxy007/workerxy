@@ -19,6 +19,8 @@ KNOWN_LOCAL_TOOLS = {
     "cap_tools_gui_navigator": "navigate_the_gui",
     "cap_voice": "live_voice_interface",
     "cap_subagent_creator": "create_custom_subagents",
+    "cap_skill_creator": "create_custom_skills",
+    "cap_skill_editor": "edit_custom_skills",
 }
 
 

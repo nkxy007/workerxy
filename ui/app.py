@@ -542,9 +542,9 @@ def save_before_new_task():
             st.rerun()
 
 @st.dialog("Skill Editor", width="large")
-def add_skill_dialog(existing_name=None, existing_content=""):
+def add_skill_dialog(existing_name=None, existing_content="", existing_skill_dir=None):
     active_authz = st.session_state.get("authz")
-    from rbac.ownership import can_create_resources, can_edit_skill, get_skill_owner
+    from rbac.ownership import can_create_skill, can_edit_skill, get_skill_owner
     from utils.skill_importer import (
         load_skill_from_local_path,
         load_skill_from_uploaded_file,
@@ -572,13 +572,13 @@ def add_skill_dialog(existing_name=None, existing_content=""):
             markdown_body = existing_content
 
     # Check permission upfront
-    target_skill_dir = (SKILLS_DIR / existing_name) if existing_name else None
+    target_skill_dir = Path(existing_skill_dir) if existing_skill_dir else ((SKILLS_DIR / existing_name) if existing_name else None)
     if existing_name and target_skill_dir:
         if not can_edit_skill(target_skill_dir, frontmatter.get("metadata", {}), active_authz, system_skills_dir=DEFAULT_SKILLS_DIR):
             st.error("⛔ Access Denied: You do not have permission to edit this skill.")
             st.stop()
     elif not existing_name:
-        if not can_create_resources(active_authz):
+        if not can_create_skill(active_authz):
             st.error("⛔ Access Denied: Your role does not have permission to create skills.")
             st.stop()
 
@@ -686,8 +686,10 @@ def add_skill_dialog(existing_name=None, existing_content=""):
         else:
             # Determine owner (defaulting missing owner to 'admin')
             current_user = active_authz.username if active_authz else "admin"
+            # Imported ownership is untrusted. New skills always belong to the
+            # authenticated creator; edits preserve the server-loaded owner.
             existing_owner = meta.get("owner")
-            skill_owner = existing_owner if existing_owner else (current_user if not existing_name else "admin")
+            skill_owner = (existing_owner or "admin") if existing_name else current_user
 
             # Reconstruct frontmatter
             new_frontmatter = {
@@ -2448,13 +2450,13 @@ with tab_skills:
     # Skills view
     st.markdown("### Agent Skills")
     active_authz = st.session_state.get("authz")
-    from rbac.ownership import can_create_resources, can_edit_skill, get_skill_owner
+    from rbac.ownership import can_create_skill, can_edit_skill, get_skill_owner
     
     col1, col2 = st.columns([4, 1])
     with col1:
         st.caption("Manage skills conforming to the AgentSkills.io specification")
     with col2:
-        if can_create_resources(active_authz):
+        if can_create_skill(active_authz):
             if st.button("➕ Add New Skill", width="stretch"):
                 add_skill_dialog()
         else:
@@ -2528,7 +2530,7 @@ with tab_skills:
                         st.markdown(content)
                         if can_edit_skill(skill_dir, skill_meta, active_authz, system_skills_dir=DEFAULT_SKILLS_DIR):
                             if st.button("✏️ Edit Skill", key=f"edit_skill_{skill_dir.name}"):
-                                add_skill_dialog(existing_name=skill_dir.name, existing_content=content)
+                                add_skill_dialog(existing_name=skill_dir.name, existing_content=content, existing_skill_dir=skill_dir)
                     except Exception as e:
                         st.error(f"Error reading skill file: {e}")
             else:

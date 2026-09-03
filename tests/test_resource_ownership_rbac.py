@@ -7,6 +7,7 @@ import pytest
 from rbac.models import AuthorizedResourceSet
 from rbac.ownership import (
     can_create_resources,
+    can_create_skill,
     can_create_subagent,
     can_edit_skill,
     can_edit_subagent,
@@ -31,7 +32,7 @@ def alice_authz():
     return AuthorizedResourceSet(
         username="alice",
         roles=["noc_engineer"],
-        capability_ids={"cap_tools_lan"},
+        capability_ids={"cap_tools_lan", "cap_skill_creator"},
         is_admin=False,
     )
 
@@ -99,6 +100,21 @@ def test_can_create_subagent(viewer_authz, admin_authz):
     assert can_create_subagent(admin_authz) is True
 
 
+def test_can_create_skill_uses_explicit_capability_and_legacy_wildcard(viewer_authz, admin_authz):
+    explicit = AuthorizedResourceSet(
+        username="skill_author", roles=["viewer"],
+        capability_ids={"cap_skill_creator"}, is_admin=False,
+    )
+    legacy = AuthorizedResourceSet(
+        username="legacy_author", roles=["noc_engineer"],
+        capability_ids={"cap_skill_*"}, is_admin=False,
+    )
+    assert can_create_skill(viewer_authz) is False
+    assert can_create_skill(explicit) is True
+    assert can_create_skill(legacy) is True
+    assert can_create_skill(admin_authz) is True
+
+
 # ── Skill Editing Permissions ──────────────────────────────────────────────────
 
 def test_viewer_cannot_edit_any_skill(viewer_authz, tmp_path):
@@ -128,6 +144,20 @@ def test_user_cannot_edit_other_user_skill(bob_authz, tmp_path):
     custom_dir.mkdir(parents=True)
     metadata = {"owner": "alice"}
     assert can_edit_skill(custom_dir, metadata, bob_authz) is False
+
+
+def test_skill_editor_can_edit_other_custom_but_not_system_skill(tmp_path):
+    editor = AuthorizedResourceSet(
+        username="editor", roles=["skill_editor"],
+        capability_ids={"cap_skill_editor"}, is_admin=False,
+    )
+    custom_dir = tmp_path / "user_skills" / "alice-skill"
+    custom_dir.mkdir(parents=True)
+    system_dir = tmp_path / "system_skills"
+    system_skill = system_dir / "system-skill"
+    system_skill.mkdir(parents=True)
+    assert can_edit_skill(custom_dir, {"owner": "alice"}, editor) is True
+    assert can_edit_skill(system_skill, {"owner": "admin"}, editor, system_skills_dir=system_dir) is False
 
 
 def test_missing_owner_defaults_to_admin_blocking_non_admin(alice_authz, tmp_path):

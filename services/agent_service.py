@@ -9,7 +9,7 @@ import json
 import threading
 import traceback
 import logging
-from typing import Optional, AsyncIterator, Dict, Any, List, Tuple
+from typing import Optional, AsyncIterator, Dict, Any, List, Set, Tuple
 from pathlib import Path
 import os
 import sys
@@ -279,6 +279,8 @@ class AgentService:
         subagent_prompt_overrides: Optional[Dict[str, str]] = None,
         vision_model: Optional[str] = None,
         tool_monitor_mode: str = "legacy",
+        enabled_subagents: Optional[Set[str]] = None,
+        mcp_server_config: Optional[List[Dict[str, Any]]] = None,
     ) -> Any:
         """
         Retrieve or lazily create a session-isolated agent instance.
@@ -306,6 +308,12 @@ class AgentService:
         subagent_prompt_fingerprint = hashlib.sha256(
             json.dumps(target_subagent_prompts, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
+        enabled_subagents_key = (
+            None if enabled_subagents is None else tuple(sorted(set(enabled_subagents)))
+        )
+        mcp_server_config_key = None if mcp_server_config is None else hashlib.sha256(
+            json.dumps(mcp_server_config, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
 
         user_key = authz.username if authz and hasattr(authz, "username") else "anonymous"
         roles_key = tuple(sorted(authz.roles)) if (authz and hasattr(authz, "roles") and authz.roles) else ()
@@ -323,6 +331,8 @@ class AgentService:
             "roles": roles_key,
             "custom_prompt": custom_system_prompt or self.custom_system_prompt,
             "subagent_prompt_fingerprint": subagent_prompt_fingerprint,
+            "enabled_subagents": enabled_subagents_key,
+            "mcp_server_config_fingerprint": mcp_server_config_key,
             "router_enabled": target_router_enabled,
             "routing_bias": target_routing_bias,
             "intelligent_analyzer": target_intelligent_analyzer,
@@ -382,6 +392,8 @@ class AgentService:
             history_feedback=target_history_feedback,
             authz=authz,
             subagent_prompt_overrides=target_subagent_prompts,
+            enabled_subagents=enabled_subagents,
+            mcp_server_config=mcp_server_config,
         )
 
         self._agent_instances[session_id] = agent_instance
@@ -426,6 +438,8 @@ class AgentService:
         vision_model: Optional[str] = None,
         screen_snapshot_id: Optional[str] = None,
         tool_monitor_mode: str = "legacy",
+        enabled_subagents: Optional[Set[str]] = None,
+        mcp_server_config: Optional[List[Dict[str, Any]]] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """
         Stream agent response for a user message with session-isolated model and RBAC.
@@ -483,6 +497,8 @@ class AgentService:
             evaluator_model=evaluator_model,
             history_feedback=history_feedback,
             subagent_prompt_overrides=subagent_prompt_overrides,
+            enabled_subagents=enabled_subagents,
+            mcp_server_config=mcp_server_config,
             tool_monitor_mode=tool_monitor_mode,
         )
 

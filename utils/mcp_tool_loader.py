@@ -317,6 +317,7 @@ async def load_mcp_tools(
     config_path: str | Path = _DEFAULT_CONFIG,
     prefix_mcp_tools: bool = True,
     extra_servers: list[dict[str, Any]] | None = None,
+    server_entries: list[dict[str, Any]] | None = None,
 ) -> list[BaseTool]:
     """
     Load tools from all enabled MCP servers defined in *config_path*.
@@ -331,6 +332,9 @@ async def load_mcp_tools(
                           They are appended *after* config-file servers and follow the
                           same schema.  If ``"name"`` is absent the URL host+port is
                           used as a synthetic name.
+        server_entries:   Optional request-scoped, fully resolved server list. When
+                          provided, bundled and user configuration files are not read.
+                          ``None`` preserves the legacy Streamlit/CLI/TUI behavior.
 
     Returns:
         Flat list of (optionally prefixed) ``BaseTool`` objects.
@@ -339,11 +343,19 @@ async def load_mcp_tools(
         Exception: Re-raised for any server whose entry has ``"critical": true``
                    and whose connection fails.
     """
-    _ensure_user_config_dir()   # create ~/.net-deepagent/mcp/ if needed
-    servers = merge_server_configs(
-        project_config_path=config_path,
-        user_config_path=_USER_CONFIG,
-    )
+    if server_entries is None:
+        _ensure_user_config_dir()   # legacy config discovery and bootstrap
+        servers = merge_server_configs(
+            project_config_path=config_path,
+            user_config_path=_USER_CONFIG,
+        )
+    else:
+        # Copy request data before deriving names so caller-owned policy state is
+        # never mutated by the loader.
+        servers = [dict(entry) for entry in server_entries if entry.get("enabled", True)]
+        for entry in servers:
+            _ensure_name(entry)
+        logger.info("Using %d request-scoped MCP server entry(ies)", len(servers))
 
     # Append runtime-injected servers (e.g. from mcp_server_urls kwarg).
     if extra_servers:
