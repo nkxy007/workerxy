@@ -43,6 +43,7 @@ PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS traces (
     trace_id         TEXT PRIMARY KEY,
     session_id       TEXT NOT NULL,
+    owner            TEXT,
     task_input       TEXT,
     task_output      TEXT,
     error_message    TEXT,
@@ -107,6 +108,7 @@ CREATE TABLE IF NOT EXISTS session_token_usage (
     PRIMARY KEY (session_id, model, agent_name)
 );
 CREATE INDEX IF NOT EXISTS idx_session_token_usage_session ON session_token_usage(session_id);
+CREATE INDEX IF NOT EXISTS idx_traces_session_started ON traces(session_id, start_time DESC);
 """
 
 # Type alias for writer jobs
@@ -146,6 +148,18 @@ class _TraceWriter:
             conn.execute("ALTER TABLE traces ADD COLUMN error_message TEXT;")
         except sqlite3.OperationalError:
             pass  # column already exists
+        try:
+            conn.execute("ALTER TABLE traces ADD COLUMN owner TEXT;")
+        except sqlite3.OperationalError:
+            pass  # column already exists
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_traces_owner_started "
+            "ON traces(owner, start_time DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_traces_session_started "
+            "ON traces(session_id, start_time DESC)"
+        )
         conn.commit()
         logger.debug(f"[TraceWriter] ready at {self._db_path}")
         self._ready.set()
@@ -221,6 +235,7 @@ class TraceDB:
         source: str = "workerxy",
         status: str = "running",
         start_time: Optional[float] = None,
+        owner: Optional[str] = None,
     ) -> None:
         """Create or upsert a trace record. Returns immediately."""
         start = start_time if start_time is not None else time.time()
@@ -233,15 +248,16 @@ class TraceDB:
         self._writer.put((
             """
             INSERT INTO traces
-                (trace_id, session_id, task_input, task_output, source, status,
+                (trace_id, session_id, owner, task_input, task_output, source, status,
                  start_time, end_time, duration_seconds, total_spans, total_tokens,
                  total_cost_usd, error_count)
-            VALUES (?, ?, ?, NULL, ?, ?, ?, NULL, NULL, 0, 0, 0.0, 0)
+            VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, 0, 0, 0.0, 0)
             ON CONFLICT(trace_id) DO UPDATE SET
                 task_input = excluded.task_input,
-                status     = excluded.status
+                status     = excluded.status,
+                owner      = COALESCE(excluded.owner, traces.owner)
             """,
-            (trace_id, session_id, input_str, source, status, start),
+            (trace_id, session_id, owner or None, input_str, source, status, start),
         ))
 
     async def save_span(
@@ -430,23 +446,56 @@ class TraceDB:
     # Declared async def for TUI backward compat (TaskManager does `await db.get_trace()`).
     # Implemented with synchronous sqlite3 — safe on any event loop, no aiosqlite.
 
-    async def get_trace(self, trace_id: str) -> Optional[Dict[str, Any]]:
-        """Fetch a full trace by ID including all spans."""
+    async def get_trace(
+        self,
+        trace_id: str,
+        *,
+        owner: Optional[str] = None,
+        is_admin: bool = True,
+        span_limit: Optional[int] = None,
+        span_offset: int = 0,
+    ) -> Optional[Dict[str, Any]]:
+        """Fetch a trace, optionally enforcing owner scope and bounding spans.
+
+        ``is_admin=True`` remains the default for compatibility with existing
+        Streamlit, CLI and TUI callers. Multi-user surfaces must pass their
+        authenticated owner and explicit administrator state.
+        """
         self.flush()
         conn = sqlite3.connect(str(self.db_path), timeout=5)
         conn.row_factory = sqlite3.Row
         try:
-            row = conn.execute(
-                "SELECT * FROM traces WHERE trace_id = ?", (trace_id,)
-            ).fetchone()
+            if is_admin:
+                row = conn.execute(
+                    "SELECT * FROM traces WHERE trace_id = ?", (trace_id,)
+                ).fetchone()
+            elif owner:
+                row = conn.execute(
+                    "SELECT * FROM traces WHERE trace_id = ? AND owner = ?",
+                    (trace_id, owner),
+                ).fetchone()
+            else:
+                row = None
             if not row:
                 return None
             trace = dict(row)
-            span_rows = conn.execute(
-                "SELECT * FROM spans WHERE trace_id = ? ORDER BY start_time ASC",
-                (trace_id,),
-            ).fetchall()
+            span_total = int(conn.execute(
+                "SELECT COUNT(*) FROM spans WHERE trace_id = ?", (trace_id,)
+            ).fetchone()[0])
+            if span_limit is None:
+                span_rows = conn.execute(
+                    "SELECT * FROM spans WHERE trace_id = ? ORDER BY start_time ASC",
+                    (trace_id,),
+                ).fetchall()
+            else:
+                bounded_limit = max(1, min(int(span_limit), 200))
+                bounded_offset = max(0, int(span_offset))
+                span_rows = conn.execute(
+                    "SELECT * FROM spans WHERE trace_id = ? ORDER BY start_time ASC LIMIT ? OFFSET ?",
+                    (trace_id, bounded_limit, bounded_offset),
+                ).fetchall()
             trace["spans"] = [dict(s) for s in span_rows]
+            trace["span_total"] = span_total
             return trace
         finally:
             conn.close()
@@ -541,16 +590,37 @@ class TraceDB:
             conn.close()
 
     async def list_traces(
-        self, limit: int = 50, offset: int = 0
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        *,
+        owner: Optional[str] = None,
+        is_admin: bool = True,
+        session_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """List summary trace records ordered by start_time DESC."""
+        """List trace summaries with an optional explicit authorization scope."""
         self.flush()
         conn = sqlite3.connect(str(self.db_path), timeout=5)
         conn.row_factory = sqlite3.Row
         try:
+            # Keep the low-level local API backward compatible. Multi-user
+            # callers are bounded by AgentService.telemetry_list_traces().
+            bounded_limit = max(1, int(limit))
+            bounded_offset = max(0, int(offset))
+            clauses: List[str] = []
+            params: List[Any] = []
+            if not is_admin:
+                if not owner:
+                    return []
+                clauses.append("owner = ?")
+                params.append(owner)
+            if session_id:
+                clauses.append("session_id = ?")
+                params.append(session_id)
+            where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
             rows = conn.execute(
-                "SELECT * FROM traces ORDER BY start_time DESC LIMIT ? OFFSET ?",
-                (limit, offset),
+                f"SELECT * FROM traces{where} ORDER BY start_time DESC LIMIT ? OFFSET ?",
+                (*params, bounded_limit, bounded_offset),
             ).fetchall()
             return [dict(r) for r in rows]
         finally:

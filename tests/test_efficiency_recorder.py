@@ -61,6 +61,24 @@ async def test_create_event_and_get_metrics(tmp_path):
     
     assert metrics["status_breakdown"] == {"success": 1, "failed": 1, "critical": 0, "normal": 0}
     assert len(metrics["trend"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_efficiency_metrics_are_scoped_to_authenticated_owner(tmp_path):
+    db = EfficiencyDB(tmp_path / "test_efficiency.db")
+    await db.initialise()
+    for owner in ("alice", "bob", ""):
+        await db.create_event(
+            task_id=f"task-{owner or 'legacy'}", session_id="s",
+            tool_call_count=1, duration_seconds=2.0, task_status="success",
+            tool_details=[], username=owner,
+        )
+
+    alice = await db.get_metrics(owner="alice", is_admin=False)
+    admin = await db.get_metrics(owner="admin", is_admin=True)
+    assert alice["total_events"] == 1
+    assert [item["task_id"] for item in alice["trend"]] == ["task-alice"]
+    assert admin["total_events"] == 3
     
 @pytest.mark.asyncio
 async def test_empty_metrics(tmp_path):

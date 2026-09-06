@@ -79,6 +79,7 @@ class TraceListener:
             source=e.source,
             status="running",
             start_time=e.timestamp,
+            owner=e.owner or None,
         )
 
     async def _on_task_completed(self, e: TaskCompleted) -> None:

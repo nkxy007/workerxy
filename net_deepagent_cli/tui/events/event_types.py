@@ -24,6 +24,7 @@ class TaskStarted(_BaseEvent):
     source: str = "deep_agent"   # "deep_agent" | "automata" | "streamlit_ui"
     user_input: str = ""
     session_id: str = ""         # Streamlit session_id or "tui_session" for TUI tasks
+    owner: str = ""              # Authenticated owner; blank legacy traces are admin-only
 
 
 @dataclass

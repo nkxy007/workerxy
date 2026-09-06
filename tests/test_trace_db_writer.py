@@ -71,6 +71,39 @@ async def test_single_writer_basic_write_and_read(temp_db):
     assert trace["spans"][0]["name"] == "test_span"
 
 
+@pytest.mark.asyncio
+async def test_scoped_trace_reads_isolate_owners_and_legacy_records(temp_db):
+    db = temp_db
+    await db.save_trace(trace_id="alice-1", session_id="sa", owner="alice")
+    await db.save_trace(trace_id="bob-1", session_id="sb", owner="bob")
+    await db.save_trace(trace_id="legacy-1", session_id="legacy")
+    db.flush()
+
+    alice = await db.list_traces(owner="alice", is_admin=False)
+    assert [item["trace_id"] for item in alice] == ["alice-1"]
+    assert await db.get_trace("bob-1", owner="alice", is_admin=False) is None
+    assert await db.get_trace("legacy-1", owner="alice", is_admin=False) is None
+
+    admin = await db.list_traces(owner="admin", is_admin=True)
+    assert {item["trace_id"] for item in admin} == {"alice-1", "bob-1", "legacy-1"}
+
+
+@pytest.mark.asyncio
+async def test_trace_span_page_is_bounded(temp_db):
+    db = temp_db
+    await db.save_trace(trace_id="paged", session_id="sa", owner="alice")
+    for index in range(4):
+        await db.save_span(span_id=f"span-{index}", trace_id="paged", name=f"Span {index}")
+    db.flush()
+
+    trace = await db.get_trace(
+        "paged", owner="alice", is_admin=False, span_limit=2, span_offset=1
+    )
+    assert trace is not None
+    assert trace["span_total"] == 4
+    assert [span["span_id"] for span in trace["spans"]] == ["span-1", "span-2"]
+
+
 def test_high_concurrency_multi_thread_writes(temp_db):
     """Simulate 20 concurrent threads doing 50 write ops each without locking."""
     db = temp_db

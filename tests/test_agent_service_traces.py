@@ -178,6 +178,79 @@ class TestStreamEventsToBus:
         assert len(completed) == 1
 
     @pytest.mark.asyncio
+    async def test_publishes_authenticated_trace_owner(self):
+        from services.agent_service import AgentService
+        from net_deepagent_cli.tui.events.event_types import TaskStarted
+
+        published = []
+        mock_bus = AsyncMock()
+        mock_bus.publish.side_effect = lambda event: published.append(event)
+        svc = object.__new__(AgentService)
+        with patch("services.event_bus.get_event_bus", return_value=mock_bus):
+            async for _ in svc._stream_events_to_bus(
+                agent=self._make_agent([]), agent_input={"messages": []},
+                task_id="owned", task_name="Owned", session_id="session-a",
+                user_input="test", owner="alice",
+            ):
+                pass
+
+        started = next(event for event in published if isinstance(event, TaskStarted))
+        assert started.owner == "alice"
+
+
+class TestScopedTelemetryContract:
+    def _make_agent(self, events: list):
+        agent = MagicMock()
+        agent.astream_events = MagicMock(return_value=_fake_astream_events(events))
+        return agent
+
+    @pytest.mark.asyncio
+    async def test_list_is_scoped_paginated_and_redacted(self):
+        from services.agent_service import AgentService
+
+        authz = MagicMock(username="alice", is_admin=False)
+        database = AsyncMock()
+        database.list_traces.return_value = [
+            {
+                "trace_id": "t1", "session_id": "s1", "owner": "alice",
+                "task_input": "password=do-not-leak", "status": "done",
+            },
+            {"trace_id": "t2", "session_id": "s2", "owner": "alice"},
+        ]
+        with patch("services.trace_db.get_trace_db", return_value=database):
+            service = object.__new__(AgentService)
+            page = await service.telemetry_list_traces(
+                authz, limit=1, offset=0, session_id="s1"
+            )
+
+        database.list_traces.assert_awaited_once_with(
+            limit=2, offset=0, owner="alice", is_admin=False, session_id="s1"
+        )
+        assert page["has_more"] is True
+        assert page["next_offset"] == 1
+        assert "do-not-leak" not in page["items"][0]["task_input"]
+
+    @pytest.mark.asyncio
+    async def test_detail_is_scoped_and_has_span_page(self):
+        from services.agent_service import AgentService
+
+        authz = MagicMock(username="admin", is_admin=True)
+        database = AsyncMock()
+        database.get_trace.return_value = {
+            "trace_id": "legacy", "owner": None, "span_total": 3,
+            "spans": [{"span_id": "s1", "output_payload": "token=hidden"}],
+        }
+        with patch("services.trace_db.get_trace_db", return_value=database):
+            service = object.__new__(AgentService)
+            trace = await service.telemetry_get_trace(
+                "legacy", authz, span_limit=1, span_offset=0
+            )
+
+        assert trace["legacy_unattributed"] is True
+        assert trace["span_page"]["has_more"] is True
+        assert "hidden" not in trace["spans"][0]["output_payload"]
+
+    @pytest.mark.asyncio
     async def test_yields_model_chunk_from_on_chat_model_stream(self):
         from services.agent_service import AgentService
 
@@ -406,4 +479,3 @@ class TestPayloadNormalizationAndToolExtraction:
         finished = [e for e in published if isinstance(e, AgentFinished) and e.node_id == "tool-run-1"]
         assert len(finished) == 1
         assert finished[0].raw_output == "64 bytes from 8.8.8.8"
-

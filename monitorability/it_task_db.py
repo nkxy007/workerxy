@@ -435,7 +435,9 @@ class ITTaskDB:
             rows = await cursor.fetchall()
         return [dict(row) for row in rows]
 
-    async def compute_quality_stats(self) -> Dict[str, Any]:
+    async def compute_quality_stats(
+        self, owner: Optional[str] = None, is_admin: bool = True
+    ) -> Dict[str, Any]:
         """Compute aggregate quality metrics across all evaluations.
 
         Returns:
@@ -444,7 +446,7 @@ class ITTaskDB:
             verdict_breakdown, solution_type_breakdown, weekly_trend,
             per_category_stats.
         """
-        evals = await self.get_all_evaluations()
+        evals = await self.get_all_evaluations(owner=owner, is_admin=is_admin)
         total = len(evals)
 
         empty = {
@@ -456,7 +458,7 @@ class ITTaskDB:
             "optimal_solution_rate": 0.0,
             "avg_overall_score": 0.0,
             "total_evaluated": 0,
-            "total_pending": await self._count_pending(),
+            "total_pending": await self._count_pending(owner=owner, is_admin=is_admin),
             "verdict_breakdown": {},
             "solution_type_breakdown": {},
             "weekly_trend": [],
@@ -511,7 +513,7 @@ class ITTaskDB:
             "optimal_solution_rate": round(optimal_solutions / total, 4),
             "avg_overall_score": round(score_sum / total, 4),
             "total_evaluated": total,
-            "total_pending": await self._count_pending(),
+            "total_pending": await self._count_pending(owner=owner, is_admin=is_admin),
             "verdict_breakdown": verdicts,
             "solution_type_breakdown": solution_types,
             "weekly_trend": [
@@ -527,15 +529,21 @@ class ITTaskDB:
             },
         }
 
-    async def _count_pending(self) -> int:
+    async def _count_pending(
+        self, owner: Optional[str] = None, is_admin: bool = True
+    ) -> int:
         async with aiosqlite.connect(self.db_path) as conn:
+            scope = "" if is_admin else " AND t.owner = ?"
+            params = () if is_admin else (owner or "",)
             cursor = await conn.execute(
-                """
+                f"""
                 SELECT COUNT(*) FROM it_tasks t
                 WHERE NOT EXISTS (
                     SELECT 1 FROM it_task_evaluations e WHERE e.task_id = t.task_id
                 )
-                """
+                {scope}
+                """,
+                params,
             )
             row = await cursor.fetchone()
         return row[0] if row else 0

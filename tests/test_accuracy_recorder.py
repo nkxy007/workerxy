@@ -108,6 +108,23 @@ async def test_get_pending_reviews_excludes_reviewed(tmp_path, monkeypatch):
     assert len(pending2) == 1
     assert pending2[0]["task_id"] == "t2"
 
+
+@pytest.mark.asyncio
+async def test_accuracy_reads_are_scoped_to_authenticated_owner(tmp_path):
+    db = AccuracyDB(tmp_path / "test.db")
+    await db.initialise()
+    for owner in ("alice", "bob", ""):
+        await db.create_task_record(
+            task_id=f"task-{owner or 'legacy'}", session_id="s",
+            agent_output="result", confidence=1.0, tool_outputs=[],
+            severity="critical", username=owner,
+        )
+
+    pending = await db.get_pending_reviews(owner="alice", is_admin=False)
+    assert [item["task_id"] for item in pending] == ["task-alice"]
+    assert (await db.compute_accuracy_stats(owner="alice", is_admin=False))["total_pending"] == 1
+    assert len(await db.get_pending_reviews(owner="admin", is_admin=True)) == 3
+
 @pytest.mark.asyncio
 async def test_compute_accuracy_correct_only(tmp_path):
     db = AccuracyDB(tmp_path / "test.db")

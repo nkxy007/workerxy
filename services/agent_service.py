@@ -9,6 +9,7 @@ import json
 import threading
 import traceback
 import logging
+import re
 from typing import Optional, AsyncIterator, Dict, Any, List, Set, Tuple
 from pathlib import Path
 import os
@@ -580,6 +581,7 @@ class AgentService:
                 user_input=message,
                 tool_tracker=tool_tracker,
                 thread_id=f"{getattr(authz, 'username', 'anonymous')}:{session_id}",
+                owner=getattr(authz, "username", None),
             ):
                 chunk_count += 1
                 chunk_type = chunk.get("type")
@@ -842,6 +844,7 @@ class AgentService:
         user_input: str,
         tool_tracker=None,
         thread_id: Optional[str] = None,
+        owner: Optional[str] = None,
     ):
         """
         Runs agent.astream_events(), publishes per-node EventBus telemetry for TraceDB,
@@ -872,6 +875,7 @@ class AgentService:
             source="streamlit_ui",
             user_input=user_input,
             session_id=session_id,
+            owner=owner or "",
         ))
 
         config = {
@@ -2097,4 +2101,201 @@ class AgentService:
             "estimated_cost_usd": 0.0,
             "by_model": {},
             "by_agent": {},
+        }
+
+    # ── Multi-user telemetry contract ────────────────────────────────────────
+
+    @staticmethod
+    def _redact_telemetry(value: Any, key: str = "", max_chars: int = 16_000) -> Any:
+        """Redact common credential fields and bound persisted trace payloads."""
+        sensitive = {
+            "authorization", "cookie", "credential", "password", "secret",
+            "token", "api_key", "apikey", "private_key",
+        }
+        lowered = key.lower()
+        if lowered in sensitive or lowered.endswith(
+            ("_credential", "_password", "_secret", "_token", "_api_key", "_private_key")
+        ):
+            return "[REDACTED]"
+        if isinstance(value, dict):
+            return {
+                str(item_key): AgentService._redact_telemetry(item_value, str(item_key), max_chars)
+                for item_key, item_value in value.items()
+            }
+        if isinstance(value, list):
+            return [AgentService._redact_telemetry(item, max_chars=max_chars) for item in value]
+        if isinstance(value, str):
+            clean = re.sub(
+                r"(?i)\b(password|secret|token|api[_-]?key|authorization)\s*[:=]\s*([^\s,;]+)",
+                r"\1=[REDACTED]",
+                value,
+            )
+            if len(clean) > max_chars:
+                return clean[:max_chars] + f"\n… payload truncated at {max_chars} characters"
+            return clean
+        return value
+
+    async def telemetry_list_traces(
+        self,
+        authz: Any,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        session_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Return a bounded trace page scoped to the authenticated WorkerXY user."""
+        if authz is None or not getattr(authz, "username", ""):
+            raise PermissionError("Authenticated telemetry scope is required")
+        bounded_limit = max(1, min(int(limit), 100))
+        bounded_offset = max(0, int(offset))
+        from services.trace_db import get_trace_db
+
+        rows = await get_trace_db().list_traces(
+            limit=bounded_limit + 1,
+            offset=bounded_offset,
+            owner=authz.username,
+            is_admin=bool(getattr(authz, "is_admin", False)),
+            session_id=session_id,
+        )
+        has_more = len(rows) > bounded_limit
+        items = []
+        for row in rows[:bounded_limit]:
+            items.append(self._redact_telemetry({
+                "trace_id": row.get("trace_id"),
+                "session_id": row.get("session_id"),
+                "owner": row.get("owner"),
+                "legacy_unattributed": not bool(row.get("owner")),
+                "source": row.get("source"),
+                "status": row.get("status"),
+                "start_time": row.get("start_time"),
+                "end_time": row.get("end_time"),
+                "duration_seconds": row.get("duration_seconds"),
+                "total_spans": row.get("total_spans", 0),
+                "total_tokens": row.get("total_tokens", 0),
+                "total_cost_usd": row.get("total_cost_usd", 0.0),
+                "error_count": row.get("error_count", 0),
+                "task_input": row.get("task_input") or "",
+                "error_message": row.get("error_message"),
+            }, max_chars=2_000))
+        return {
+            "items": items,
+            "limit": bounded_limit,
+            "offset": bounded_offset,
+            "next_offset": bounded_offset + bounded_limit if has_more else None,
+            "has_more": has_more,
+        }
+
+    async def telemetry_get_trace(
+        self,
+        trace_id: str,
+        authz: Any,
+        *,
+        span_limit: int = 100,
+        span_offset: int = 0,
+    ) -> Optional[Dict[str, Any]]:
+        """Return one authorized trace with a bounded, redacted span page."""
+        if authz is None or not getattr(authz, "username", ""):
+            raise PermissionError("Authenticated telemetry scope is required")
+        bounded_limit = max(1, min(int(span_limit), 200))
+        bounded_offset = max(0, int(span_offset))
+        from services.trace_db import get_trace_db
+
+        trace = await get_trace_db().get_trace(
+            trace_id,
+            owner=authz.username,
+            is_admin=bool(getattr(authz, "is_admin", False)),
+            span_limit=bounded_limit,
+            span_offset=bounded_offset,
+        )
+        if trace is None:
+            return None
+        span_total = int(trace.get("span_total", len(trace.get("spans", []))))
+        result = self._redact_telemetry(trace)
+        result["legacy_unattributed"] = not bool(trace.get("owner"))
+        result["span_page"] = {
+            "limit": bounded_limit,
+            "offset": bounded_offset,
+            "next_offset": bounded_offset + bounded_limit
+            if bounded_offset + len(trace.get("spans", [])) < span_total else None,
+            "has_more": bounded_offset + len(trace.get("spans", [])) < span_total,
+            "total": span_total,
+        }
+        return result
+
+    async def telemetry_monitorability_summary(self, authz: Any) -> Dict[str, Any]:
+        """Return owner-scoped quality and efficiency aggregates for NOC dashboards."""
+        if authz is None or not getattr(authz, "username", ""):
+            raise PermissionError("Authenticated monitorability scope is required")
+        from monitorability.monitorability_config import monitorability_enabled
+        from monitorability.accuracy_recorder import get_recorder, get_db
+        from monitorability.efficiency_recorder import (
+            get_efficiency_recorder, get_efficiency_db,
+        )
+        from monitorability.it_task_db import get_it_task_recorder, get_it_task_db
+
+        # Initializers are idempotent and make persisted metrics available after
+        # a process restart, even before a new task has been recorded.
+        await get_recorder()
+        await get_efficiency_recorder()
+        await get_it_task_recorder()
+        accuracy_db = get_db()
+        efficiency_db = get_efficiency_db()
+        task_db = get_it_task_db()
+        is_admin = bool(getattr(authz, "is_admin", False))
+        owner = authz.username
+        accuracy, efficiency, task_quality = await asyncio.gather(
+            accuracy_db.compute_accuracy_stats(owner=owner, is_admin=is_admin),
+            efficiency_db.get_metrics(owner=owner, is_admin=is_admin),
+            task_db.compute_quality_stats(owner=owner, is_admin=is_admin),
+        )
+        # Trends can grow indefinitely; the dashboard contract only exposes the
+        # most recent bounded window. Full raw stores remain internal.
+        efficiency["trend"] = efficiency.get("trend", [])[-100:]
+        accuracy["weekly_trend"] = accuracy.get("weekly_trend", [])[-100:]
+        task_quality["weekly_trend"] = task_quality.get("weekly_trend", [])[-100:]
+        return self._redact_telemetry({
+            "recording_enabled": bool(monitorability_enabled()),
+            "scope": "all" if is_admin else "owner",
+            "accuracy": accuracy,
+            "efficiency": efficiency,
+            "task_quality": task_quality,
+        }, max_chars=2_000)
+
+    async def telemetry_monitorability_reviews(
+        self,
+        authz: Any,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        """Return a bounded, owner-scoped union of pending review queues."""
+        if authz is None or not getattr(authz, "username", ""):
+            raise PermissionError("Authenticated monitorability scope is required")
+        from monitorability.accuracy_recorder import get_recorder, get_db
+        from monitorability.it_task_db import get_it_task_recorder, get_it_task_db
+
+        await get_recorder()
+        await get_it_task_recorder()
+        is_admin = bool(getattr(authz, "is_admin", False))
+        owner = authz.username
+        accuracy_items, quality_items = await asyncio.gather(
+            get_db().get_pending_reviews(owner=owner, is_admin=is_admin),
+            get_it_task_db().get_pending_evaluations(owner=owner, is_admin=is_admin),
+        )
+        combined = [
+            {**item, "review_type": "accuracy"} for item in accuracy_items
+        ] + [
+            {**item, "review_type": "task_quality"} for item in quality_items
+        ]
+        combined.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
+        bounded_limit = max(1, min(int(limit), 100))
+        bounded_offset = max(0, int(offset))
+        page = combined[bounded_offset:bounded_offset + bounded_limit]
+        has_more = bounded_offset + len(page) < len(combined)
+        return {
+            "items": self._redact_telemetry(page, max_chars=4_000),
+            "limit": bounded_limit,
+            "offset": bounded_offset,
+            "next_offset": bounded_offset + bounded_limit if has_more else None,
+            "has_more": has_more,
         }

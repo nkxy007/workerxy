@@ -95,11 +95,21 @@ class EfficiencyDB:
             )
             await conn.commit()
 
-    async def get_metrics(self) -> Dict[str, Any]:
+    async def get_metrics(
+        self, owner: Optional[str] = None, is_admin: bool = True
+    ) -> Dict[str, Any]:
         """Compute high-level efficiency metrics."""
         async with aiosqlite.connect(self.db_path) as conn:
             conn.row_factory = aiosqlite.Row
-            cursor = await conn.execute("SELECT * FROM efficiency_events ORDER BY timestamp ASC")
+            if is_admin:
+                cursor = await conn.execute(
+                    "SELECT * FROM efficiency_events ORDER BY timestamp ASC"
+                )
+            else:
+                cursor = await conn.execute(
+                    "SELECT * FROM efficiency_events WHERE username = ? ORDER BY timestamp ASC",
+                    (owner or "",),
+                )
             rows = await cursor.fetchall()
 
         if not rows:
