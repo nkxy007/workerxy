@@ -164,6 +164,10 @@ class TestReadOnlyProxies:
         mock_manager.list_tasks.return_value = tasks
         assert wired_service.automata_list_tasks() == tasks
 
+    def test_list_tasks_forwards_optional_owner_scope(self, wired_service, mock_manager):
+        wired_service.automata_list_tasks(owner="alice", is_admin=False)
+        mock_manager.list_tasks.assert_called_with(owner="alice", is_admin=False)
+
     def test_get_logs_empty(self, wired_service, mock_manager):
         mock_manager.get_task_logs.return_value = []
         assert wired_service.automata_get_logs("abc12345") == []
@@ -185,6 +189,13 @@ class TestMutatingProxies:
         result = wired_service.automata_add_task("ping test", 300)
         assert result == "abc12345"
 
+    def test_add_task_forwards_optional_noc_attribution(self, wired_service, mock_manager):
+        wired_service.automata_add_task("ping test", 300, owner="alice", session_id="session-a")
+        mock_manager.add_task.assert_called_with(
+            prompt="ping test", interval_seconds=300, end_time=None,
+            run_immediately=True, owner="alice", session_id="session-a",
+        )
+
     def test_stop_task_success(self, wired_service, mock_manager):
         mock_manager.stop_task.return_value = True
         assert wired_service.automata_stop_task("abc12345") is True
@@ -204,6 +215,30 @@ class TestMutatingProxies:
     def test_update_interval_success(self, wired_service, mock_manager):
         mock_manager.update_task_interval.return_value = True
         assert wired_service.automata_update_interval("abc12345", 600) is True
+
+    def test_mutations_forward_optional_owner_scope(self, wired_service, mock_manager):
+        assert wired_service.automata_stop_task("abc12345", owner="alice", is_admin=False) is True
+        mock_manager.stop_task.assert_called_with("abc12345", "alice", False)
+
+
+def test_automata_manager_filters_and_protects_attributed_tasks():
+    from net_deepagent_cli.automata import AutomataManager
+
+    manager = AutomataManager.__new__(AutomataManager)
+    manager.tasks = {
+        "alice-task": {"id": "alice-task", "owner": "alice", "enabled": True},
+        "bob-task": {"id": "bob-task", "owner": "bob", "enabled": True},
+        "legacy-task": {"id": "legacy-task", "enabled": True},
+    }
+    manager.scheduler = MagicMock()
+    manager.save_tasks = MagicMock()
+
+    assert [task["id"] for task in manager.list_tasks(owner="alice", is_admin=False)] == ["alice-task"]
+    assert manager.stop_task("bob-task", owner="alice", is_admin=False) is False
+    assert manager.tasks["bob-task"]["enabled"] is True
+    assert manager.stop_task("alice-task", owner="alice", is_admin=False) is True
+    assert manager.tasks["alice-task"]["enabled"] is False
+    assert {task["id"] for task in manager.list_tasks()} == {"alice-task", "bob-task", "legacy-task"}
 
 
 # ---------------------------------------------------------------------------
@@ -344,4 +379,3 @@ class TestNLPParsing:
         parsed = asyncio.run(mgr.get_agent_help_for_parsing("ping 8.8.8.8 every 5 minutes"))
         assert parsed.get("interval_seconds") == 300
         assert parsed.get("prompt") == "ping 8.8.8.8"
-

@@ -1918,11 +1918,11 @@ class AgentService:
 
     # -- Read-only proxies (safe to call directly — no scheduler mutation) ----
 
-    def automata_list_tasks(self) -> List[Dict[str, Any]]:
+    def automata_list_tasks(self, owner: Optional[str] = None, is_admin: bool = True) -> List[Dict[str, Any]]:
         """Return all automata tasks sorted by active status."""
         if self.automata_manager is None:
             return []
-        return self.automata_manager.list_tasks()
+        return self.automata_manager.list_tasks(owner=owner, is_admin=is_admin)
 
     def automata_get_logs(self, task_id: str) -> List[Any]:
         """Return a list of ``Path`` objects for log files of *task_id*."""
@@ -1944,6 +1944,8 @@ class AgentService:
         interval_seconds: int,
         end_time: Optional[str] = None,
         run_immediately: bool = True,
+        owner: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> str:
         """Schedule a new recurring task.  Returns the 8-char task ID."""
         if self.automata_manager is None:
@@ -1955,34 +1957,36 @@ class AgentService:
                 interval_seconds=interval_seconds,
                 end_time=end_time,
                 run_immediately=run_immediately,
+                owner=owner,
+                session_id=session_id,
             )
 
         return self._run_in_automata_loop(_add)
 
-    def automata_stop_task(self, task_id: str) -> bool:
+    def automata_stop_task(self, task_id: str, owner: Optional[str] = None, is_admin: bool = True) -> bool:
         """Pause a task without removing it."""
         if self.automata_manager is None:
             return False
-        return self._run_in_automata_loop(self.automata_manager.stop_task, task_id)
+        return self._run_in_automata_loop(self.automata_manager.stop_task, task_id, owner, is_admin)
 
-    def automata_resume_task(self, task_id: str) -> bool:
+    def automata_resume_task(self, task_id: str, owner: Optional[str] = None, is_admin: bool = True) -> bool:
         """Resume a stopped or stale task."""
         if self.automata_manager is None:
             return False
-        return self._run_in_automata_loop(self.automata_manager.resume_task, task_id)
+        return self._run_in_automata_loop(self.automata_manager.resume_task, task_id, owner, is_admin)
 
-    def automata_remove_task(self, task_id: str) -> bool:
+    def automata_remove_task(self, task_id: str, owner: Optional[str] = None, is_admin: bool = True) -> bool:
         """Permanently delete a task."""
         if self.automata_manager is None:
             return False
-        return self._run_in_automata_loop(self.automata_manager.remove_task, task_id)
+        return self._run_in_automata_loop(self.automata_manager.remove_task, task_id, owner, is_admin)
 
-    def automata_update_interval(self, task_id: str, interval_seconds: int) -> bool:
+    def automata_update_interval(self, task_id: str, interval_seconds: int, owner: Optional[str] = None, is_admin: bool = True) -> bool:
         """Change the repeat interval of an existing task."""
         if self.automata_manager is None:
             return False
         return self._run_in_automata_loop(
-            self.automata_manager.update_task_interval, task_id, interval_seconds
+            self.automata_manager.update_task_interval, task_id, interval_seconds, owner, is_admin
         )
 
     def automata_parse_natural_language(self, user_input: str) -> Dict[str, Any]:

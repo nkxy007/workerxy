@@ -71,7 +71,7 @@ def test_list_table_uses_bright_column_styles():
     ui = _make_mock_ui()
 
     # process_automata_command is async, run it synchronously
-    asyncio.get_event_loop().run_until_complete(
+    asyncio.run(
         process_automata_command(mgr, "list", ui)
     )
 
@@ -105,7 +105,7 @@ def test_list_empty_no_table():
     mgr.list_tasks.return_value = []
     ui = _make_mock_ui()
 
-    asyncio.get_event_loop().run_until_complete(
+    asyncio.run(
         process_automata_command(mgr, "list", ui)
     )
 
@@ -147,7 +147,7 @@ def test_list_brief_truncates_prompt():
     ])
     ui = _make_mock_ui()
 
-    asyncio.get_event_loop().run_until_complete(
+    asyncio.run(
         process_automata_command(mgr, "list brief", ui)
     )
 
@@ -187,7 +187,7 @@ def test_list_full_does_not_truncate():
     ])
     ui = _make_mock_ui()
 
-    asyncio.get_event_loop().run_until_complete(
+    asyncio.run(
         process_automata_command(mgr, "list", ui)
     )
 
@@ -287,4 +287,3 @@ if __name__ == "__main__":
     test_list_brief_tab_completion()
     test_automata_list_brief_3level_completion()
     print("\n✅ All automata list color tests passed!")
-

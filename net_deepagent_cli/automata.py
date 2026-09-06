@@ -133,7 +133,7 @@ class AutomataManager:
              return filepath.read_text()
         return "Log file not found."
 
-    def add_task(self, prompt: str, interval_seconds: int = 0, cron: str = None, end_time: str = None, run_immediately: bool = True) -> str:
+    def add_task(self, prompt: str, interval_seconds: int = 0, cron: str = None, end_time: str = None, run_immediately: bool = True, owner: str | None = None, session_id: str | None = None) -> str:
         """Add a new task"""
         import uuid
         task_id = str(uuid.uuid4())[:8]
@@ -145,7 +145,9 @@ class AutomataManager:
             "interval_seconds": interval_seconds,
             "cron": cron,
             "end_time": end_time,
-            "enabled": True
+            "enabled": True,
+            "owner": owner,
+            "session_id": session_id,
         }
         
         self.tasks[task_id] = task_info
@@ -153,9 +155,15 @@ class AutomataManager:
         self.schedule_task_internal(task_id, task_info, is_new=run_immediately)
         return task_id
 
-    def remove_task(self, task_id: str):
+    def _can_access(self, task_id: str, owner: str | None, is_admin: bool) -> bool:
+        """Keep legacy callers global while allowing scoped service adapters."""
+        if task_id not in self.tasks:
+            return False
+        return is_admin or owner is None or self.tasks[task_id].get("owner") == owner
+
+    def remove_task(self, task_id: str, owner: str | None = None, is_admin: bool = True):
         """Remove a task"""
-        if task_id in self.tasks:
+        if self._can_access(task_id, owner, is_admin):
             try:
                 self.scheduler.remove_job(task_id)
             except Exception:
@@ -165,9 +173,9 @@ class AutomataManager:
             return True
         return False
 
-    def stop_task(self, task_id: str):
+    def stop_task(self, task_id: str, owner: str | None = None, is_admin: bool = True):
         """Stop/Disable a task without removing it"""
-        if task_id in self.tasks:
+        if self._can_access(task_id, owner, is_admin):
             try:
                 self.scheduler.remove_job(task_id)
             except Exception:
@@ -179,9 +187,9 @@ class AutomataManager:
             return True
         return False
         
-    def resume_task(self, task_id: str):
+    def resume_task(self, task_id: str, owner: str | None = None, is_admin: bool = True):
         """Resume a stale/disabled task"""
-        if task_id in self.tasks:
+        if self._can_access(task_id, owner, is_admin):
             self.tasks[task_id]["enabled"] = True
             self.tasks[task_id]["stale"] = False
             self.tasks[task_id]["last_status"] = "Resumed"
@@ -190,9 +198,9 @@ class AutomataManager:
             return True
         return False
 
-    def update_task_interval(self, task_id: str, interval_seconds: int):
+    def update_task_interval(self, task_id: str, interval_seconds: int, owner: str | None = None, is_admin: bool = True):
         """Update the interval of an existing task and reschedule if active."""
-        if task_id in self.tasks:
+        if self._can_access(task_id, owner, is_admin):
             self.tasks[task_id]["interval_seconds"] = interval_seconds
             # If the task is currently enabled, re-schedule to immediately apply new interval
             if self.tasks[task_id].get("enabled", True):
@@ -354,9 +362,9 @@ class AutomataManager:
             logger.error(f"LLM parsing failed: {e}")
             return {}
 
-    def list_tasks(self) -> List[Dict]:
+    def list_tasks(self, owner: str | None = None, is_admin: bool = True) -> List[Dict]:
         """List tasks, sorted by active status first"""
-        tasks_list = list(self.tasks.values())
+        tasks_list = [task for task in self.tasks.values() if is_admin or owner is None or task.get("owner") == owner]
         # Sort: Enabled (True) -> Disabled (False). 
         # Since False < True, and we want True first, we use reverse=True on the boolean key
         tasks_list.sort(key=lambda t: t.get("enabled", False), reverse=True)
