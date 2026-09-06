@@ -63,6 +63,25 @@ class TestSessionPersistence(unittest.TestCase):
         self.assertEqual(metadata["title"], "Hello agent")
         self.assertEqual(metadata["message_count"], 1)
 
+    def test_implicit_autosave_preserves_existing_owner(self):
+        explicit = {"owner": "sso-admin", "title": "Owned investigation"}
+        success, _ = self.persistence.save_session(
+            self.session_id, self.session_data, metadata=explicit
+        )
+        self.assertTrue(success)
+
+        # A later save without explicit metadata may execute outside the
+        # request identity context; it must not rewrite the security owner.
+        updated = {**self.session_data, "messages": [
+            *self.session_data["messages"],
+            {"role": "assistant", "content": "Done"},
+        ]}
+        success, _ = self.persistence.save_session(self.session_id, updated)
+        self.assertTrue(success)
+        metadata = self.persistence.get_metadata(self.session_id)
+        self.assertEqual(metadata["owner"], "sso-admin")
+        self.assertEqual(metadata["message_count"], 2)
+
     def test_invalid_session_id(self):
         success, error = self.persistence.save_session("../invalid", self.session_data)
         self.assertFalse(success)

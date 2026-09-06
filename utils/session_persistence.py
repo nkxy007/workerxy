@@ -93,6 +93,23 @@ class SessionPersistence:
                 # Generate or update metadata
                 if metadata is None:
                     metadata = self._generate_metadata(session_id, session_data)
+                    # Owner attribution is an authorization boundary, not
+                    # disposable display metadata. Autosave often runs outside
+                    # the originating HTTP/Streamlit identity context, so keep
+                    # the canonical owner already persisted for this session.
+                    metadata_file = session_dir / "metadata.json"
+                    if metadata_file.exists():
+                        try:
+                            with open(metadata_file, 'r', encoding='utf-8') as f:
+                                existing_metadata = json.load(f)
+                            existing_owner = existing_metadata.get('owner')
+                            if isinstance(existing_owner, str) and existing_owner.strip():
+                                metadata['owner'] = existing_owner.strip()
+                        except (OSError, json.JSONDecodeError, AttributeError):
+                            logger.warning(
+                                "Could not preserve existing owner metadata for session %s",
+                                session_id,
+                            )
                 else:
                     # Ensure required fields are present
                     metadata.setdefault('session_id', session_id)
