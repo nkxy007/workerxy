@@ -251,6 +251,46 @@ class TestScopedTelemetryContract:
         assert "hidden" not in trace["spans"][0]["output_payload"]
 
     @pytest.mark.asyncio
+    async def test_accuracy_review_requires_capability_and_owner_scope(self):
+        from services.agent_service import AgentService
+
+        authz = MagicMock()
+        authz.username = "alice"
+        authz.is_admin = False
+        authz.capability_ids = {"cap_monitorability_reviewer"}
+        database = AsyncMock()
+        database.get_pending_reviews.return_value = [{"task_id": "owned-task"}]
+        database.add_review.return_value = "review-1"
+        with (
+            patch("monitorability.accuracy_recorder.get_recorder", new=AsyncMock()),
+            patch("monitorability.accuracy_recorder.get_db", return_value=database),
+        ):
+            service = object.__new__(AgentService)
+            result = await service.telemetry_submit_accuracy_review(
+                "owned-task", authz, review_result="CORRECT",
+                efficiency_result="OPTIMAL", comments="Evidence checked",
+            )
+
+        assert result["review_id"] == "review-1"
+        database.get_pending_reviews.assert_awaited_once_with(owner="alice", is_admin=False)
+        database.add_review.assert_awaited_once_with(
+            task_id="owned-task", review_result="CORRECT",
+            efficiency_result="OPTIMAL", reviewer="alice",
+            comments="Evidence checked",
+        )
+
+    @pytest.mark.asyncio
+    async def test_accuracy_review_denies_user_without_reviewer_capability(self):
+        from services.agent_service import AgentService
+
+        authz = MagicMock(username="viewer", is_admin=False)
+        authz.capability_ids = {"cap_tools_search"}
+        with pytest.raises(PermissionError, match="cap_monitorability_reviewer"):
+            await object.__new__(AgentService).telemetry_submit_accuracy_review(
+                "task", authz, review_result="CORRECT"
+            )
+
+    @pytest.mark.asyncio
     async def test_yields_model_chunk_from_on_chat_model_stream(self):
         from services.agent_service import AgentService
 

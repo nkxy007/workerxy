@@ -2256,6 +2256,14 @@ class AgentService:
         return self._redact_telemetry({
             "recording_enabled": bool(monitorability_enabled()),
             "scope": "all" if is_admin else "owner",
+            "permissions": {
+                "can_review": bool(
+                    is_admin
+                    or "*" in set(getattr(authz, "capability_ids", set()))
+                    or "cap_monitorability_reviewer"
+                    in set(getattr(authz, "capability_ids", set()))
+                ),
+            },
             "accuracy": accuracy,
             "efficiency": efficiency,
             "task_quality": task_quality,
@@ -2298,4 +2306,55 @@ class AgentService:
             "offset": bounded_offset,
             "next_offset": bounded_offset + bounded_limit if has_more else None,
             "has_more": has_more,
+        }
+
+    async def telemetry_submit_accuracy_review(
+        self,
+        task_id: str,
+        authz: Any,
+        *,
+        review_result: str,
+        efficiency_result: str = "UNKNOWN",
+        comments: str = "",
+    ) -> Dict[str, Any]:
+        """Submit one authorized human judgement to the accuracy recorder."""
+        if authz is None or not getattr(authz, "username", ""):
+            raise PermissionError("Authenticated monitorability scope is required")
+        capabilities = set(getattr(authz, "capability_ids", set()))
+        is_admin = bool(getattr(authz, "is_admin", False))
+        if not (is_admin or "*" in capabilities or "cap_monitorability_reviewer" in capabilities):
+            raise PermissionError("Submitting reviews requires cap_monitorability_reviewer")
+        valid_efficiency = {"OPTIMAL", "SUBOPTIMAL", "INEFFICIENT", "UNKNOWN"}
+        if efficiency_result not in valid_efficiency:
+            raise ValueError(f"efficiency_result must be one of {sorted(valid_efficiency)}")
+
+        from monitorability.accuracy_recorder import get_recorder, get_db
+        await get_recorder()
+        database = get_db()
+        pending = await database.get_pending_reviews(
+            owner=authz.username, is_admin=is_admin
+        )
+        if not any(str(item.get("task_id")) == task_id for item in pending):
+            # Missing, already reviewed, and cross-owner IDs intentionally share
+            # one result so callers cannot probe another user's review queue.
+            raise KeyError(task_id)
+        review_id = await database.add_review(
+            task_id=task_id,
+            review_result=review_result,
+            efficiency_result=efficiency_result,
+            reviewer=authz.username,
+            comments=str(comments or "")[:4_000],
+        )
+        logger.info(
+            "Monitorability review submitted task=%s reviewer=%s result=%s",
+            task_id,
+            authz.username,
+            review_result,
+        )
+        return {
+            "review_id": review_id,
+            "task_id": task_id,
+            "review_result": review_result,
+            "efficiency_result": efficiency_result,
+            "reviewer": authz.username,
         }
