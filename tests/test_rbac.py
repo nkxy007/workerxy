@@ -380,12 +380,26 @@ async def test_it_task_db_owner_isolation():
             objective="Add VLAN",
             owner="bob",
         )
+        task_legacy = await recorder.record_task(
+            session_id="sess_legacy",
+            task_category="configuration_change",
+            objective="Legacy task",
+            owner="",
+        )
 
         # Alice lists tasks
         alice_pending = await db.get_pending_evaluations(owner="alice", is_admin=False)
         alice_ids = [t["task_id"] for t in alice_pending]
         assert task_alice in alice_ids
         assert task_bob not in alice_ids
+
+        attributed_pending = await db.get_pending_evaluations(
+            owner="lead", is_admin=False, include_all_attributed=True
+        )
+        attributed_ids = [task["task_id"] for task in attributed_pending]
+        assert task_alice in attributed_ids
+        assert task_bob in attributed_ids
+        assert task_legacy not in attributed_ids
 
         # Admin lists tasks
         admin_pending = await db.get_pending_evaluations(owner="alice", is_admin=True)

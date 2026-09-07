@@ -209,6 +209,7 @@ class TestScopedTelemetryContract:
         from services.agent_service import AgentService
 
         authz = MagicMock(username="alice", is_admin=False)
+        authz.capability_ids = set()
         database = AsyncMock()
         database.list_traces.return_value = [
             {
@@ -224,7 +225,8 @@ class TestScopedTelemetryContract:
             )
 
         database.list_traces.assert_awaited_once_with(
-            limit=2, offset=0, owner="alice", is_admin=False, session_id="s1"
+            limit=2, offset=0, owner="alice", is_admin=False,
+            include_all_attributed=False, session_id="s1"
         )
         assert page["has_more"] is True
         assert page["next_offset"] == 1
@@ -251,6 +253,24 @@ class TestScopedTelemetryContract:
         assert "hidden" not in trace["spans"][0]["output_payload"]
 
     @pytest.mark.asyncio
+    async def test_monitorability_viewer_can_read_all_attributed_traces(self):
+        from services.agent_service import AgentService
+
+        authz = MagicMock()
+        authz.username = "lead"
+        authz.is_admin = False
+        authz.capability_ids = {"cap_monitorability_viewer"}
+        database = AsyncMock()
+        database.list_traces.return_value = []
+        with patch("services.trace_db.get_trace_db", return_value=database):
+            await object.__new__(AgentService).telemetry_list_traces(authz)
+
+        database.list_traces.assert_awaited_once_with(
+            limit=51, offset=0, owner="lead", is_admin=False,
+            include_all_attributed=True, session_id=None,
+        )
+
+    @pytest.mark.asyncio
     async def test_accuracy_review_requires_capability_and_owner_scope(self):
         from services.agent_service import AgentService
 
@@ -272,7 +292,9 @@ class TestScopedTelemetryContract:
             )
 
         assert result["review_id"] == "review-1"
-        database.get_pending_reviews.assert_awaited_once_with(owner="alice", is_admin=False)
+        database.get_pending_reviews.assert_awaited_once_with(
+            owner="alice", is_admin=False, include_all_attributed=False
+        )
         database.add_review.assert_awaited_once_with(
             task_id="owned-task", review_result="CORRECT",
             efficiency_result="OPTIMAL", reviewer="alice",
@@ -324,7 +346,9 @@ class TestScopedTelemetryContract:
             )
 
         assert result["evaluation_id"] == "evaluation-1"
-        database.get_pending_evaluations.assert_awaited_once_with(owner="alice", is_admin=False)
+        database.get_pending_evaluations.assert_awaited_once_with(
+            owner="alice", is_admin=False, include_all_attributed=False
+        )
         call = database.add_evaluation.await_args.kwargs
         assert call["reviewer"] == "alice"
         assert call["solution_type"] == "acceptable"

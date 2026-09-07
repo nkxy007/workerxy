@@ -96,7 +96,8 @@ class EfficiencyDB:
             await conn.commit()
 
     async def get_metrics(
-        self, owner: Optional[str] = None, is_admin: bool = True
+        self, owner: Optional[str] = None, is_admin: bool = True,
+        include_all_attributed: bool = False,
     ) -> Dict[str, Any]:
         """Compute high-level efficiency metrics."""
         async with aiosqlite.connect(self.db_path) as conn:
@@ -104,6 +105,10 @@ class EfficiencyDB:
             if is_admin:
                 cursor = await conn.execute(
                     "SELECT * FROM efficiency_events ORDER BY timestamp ASC"
+                )
+            elif include_all_attributed:
+                cursor = await conn.execute(
+                    "SELECT * FROM efficiency_events WHERE COALESCE(username, '') <> '' ORDER BY timestamp ASC"
                 )
             else:
                 cursor = await conn.execute(

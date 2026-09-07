@@ -242,7 +242,8 @@ class AccuracyDB:
     # ── Read operations ────────────────────────────────────────────────────────
 
     async def get_pending_reviews(
-        self, owner: Optional[str] = None, is_admin: bool = True
+        self, owner: Optional[str] = None, is_admin: bool = True,
+        include_all_attributed: bool = False,
     ) -> List[Dict[str, Any]]:
         """Return tasks that have not been reviewed yet.
 
@@ -255,8 +256,12 @@ class AccuracyDB:
         """
         async with aiosqlite.connect(self.db_path) as conn:
             conn.row_factory = aiosqlite.Row
-            scope = "" if is_admin else " AND t.username = ?"
-            params = () if is_admin else (owner or "",)
+            if is_admin:
+                scope, params = "", ()
+            elif include_all_attributed:
+                scope, params = " AND COALESCE(t.username, '') <> ''", ()
+            else:
+                scope, params = " AND t.username = ?", (owner or "",)
             cursor = await conn.execute(
                 f"""
                 SELECT t.*
@@ -281,7 +286,8 @@ class AccuracyDB:
         return results
 
     async def get_all_reviews(
-        self, owner: Optional[str] = None, is_admin: bool = True
+        self, owner: Optional[str] = None, is_admin: bool = True,
+        include_all_attributed: bool = False,
     ) -> List[Dict[str, Any]]:
         """Return all accuracy reviews joined with task data.
 
@@ -290,8 +296,12 @@ class AccuracyDB:
         """
         async with aiosqlite.connect(self.db_path) as conn:
             conn.row_factory = aiosqlite.Row
-            scope = "" if is_admin else " WHERE t.username = ?"
-            params = () if is_admin else (owner or "",)
+            if is_admin:
+                scope, params = "", ()
+            elif include_all_attributed:
+                scope, params = " WHERE COALESCE(t.username, '') <> ''", ()
+            else:
+                scope, params = " WHERE t.username = ?", (owner or "",)
             cursor = await conn.execute(
                 f"""
                 SELECT r.*, t.severity, t.agent_id, t.tool_outputs,
@@ -324,7 +334,8 @@ class AccuracyDB:
         return [dict(row) for row in rows]
 
     async def compute_accuracy_stats(
-        self, owner: Optional[str] = None, is_admin: bool = True
+        self, owner: Optional[str] = None, is_admin: bool = True,
+        include_all_attributed: bool = False,
     ) -> Dict[str, Any]:
         """Compute accuracy metrics across all reviews.
 
@@ -337,7 +348,10 @@ class AccuracyDB:
               - per_agent (dict): weighted accuracy per agent_id
               - weekly_trend (list): list of {week, weighted_accuracy} dicts
         """
-        reviews = await self.get_all_reviews(owner=owner, is_admin=is_admin)
+        reviews = await self.get_all_reviews(
+            owner=owner, is_admin=is_admin,
+            include_all_attributed=include_all_attributed,
+        )
         total = len(reviews)
 
         if total == 0:
@@ -345,7 +359,10 @@ class AccuracyDB:
                 "overall_accuracy": 0.0,
                 "weighted_accuracy": 0.0,
                 "total_reviewed": 0,
-                "total_pending": await self._count_pending(owner=owner, is_admin=is_admin),
+                "total_pending": await self._count_pending(
+                    owner=owner, is_admin=is_admin,
+                    include_all_attributed=include_all_attributed,
+                ),
                 "per_agent": {},
                 "weekly_trend": [],
                 "efficiency_breakdown": {},
@@ -388,20 +405,28 @@ class AccuracyDB:
             "overall_accuracy": round(correct / total, 4),
             "weighted_accuracy": round(weighted_sum / total, 4),
             "total_reviewed": total,
-            "total_pending": await self._count_pending(owner=owner, is_admin=is_admin),
+            "total_pending": await self._count_pending(
+                owner=owner, is_admin=is_admin,
+                include_all_attributed=include_all_attributed,
+            ),
             "per_agent": per_agent,
             "weekly_trend": weekly_trend,
             "efficiency_breakdown": efficiency_breakdown,
         }
 
     async def _count_pending(
-        self, owner: Optional[str] = None, is_admin: bool = True
+        self, owner: Optional[str] = None, is_admin: bool = True,
+        include_all_attributed: bool = False,
     ) -> int:
         """Return number of tasks with no review yet that are sampled for review."""
         async with aiosqlite.connect(self.db_path) as conn:
             conn.row_factory = aiosqlite.Row
-            scope = "" if is_admin else " AND t.username = ?"
-            params = () if is_admin else (owner or "",)
+            if is_admin:
+                scope, params = "", ()
+            elif include_all_attributed:
+                scope, params = " AND COALESCE(t.username, '') <> ''", ()
+            else:
+                scope, params = " AND t.username = ?", (owner or "",)
             cursor = await conn.execute(
                 f"""
                 SELECT t.task_id, t.severity FROM tasks t

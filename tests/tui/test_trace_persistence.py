@@ -101,6 +101,33 @@ async def test_trace_db_operations(temp_db_path):
 
 
 @pytest.mark.asyncio
+async def test_cross_user_trace_scope_excludes_legacy_records(temp_db_path):
+    db = TraceDB(temp_db_path)
+    await db.initialize()
+    for trace_id, owner in (("alice-trace", "alice"), ("bob-trace", "bob"), ("legacy", None)):
+        await db.save_trace(
+            trace_id=trace_id,
+            session_id=f"session-{trace_id}",
+            task_input=trace_id,
+            source="test",
+            status="done",
+            owner=owner,
+        )
+    db.flush()
+
+    rows = await db.list_traces(
+        owner="lead", is_admin=False, include_all_attributed=True
+    )
+    assert {row["trace_id"] for row in rows} == {"alice-trace", "bob-trace"}
+    assert await db.get_trace(
+        "bob-trace", owner="lead", is_admin=False, include_all_attributed=True
+    ) is not None
+    assert await db.get_trace(
+        "legacy", owner="lead", is_admin=False, include_all_attributed=True
+    ) is None
+
+
+@pytest.mark.asyncio
 async def test_trace_listener_event_recording(temp_db_path):
     db = TraceDB(temp_db_path)
     listener = TraceListener(db)

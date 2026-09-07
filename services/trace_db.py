@@ -452,6 +452,7 @@ class TraceDB:
         *,
         owner: Optional[str] = None,
         is_admin: bool = True,
+        include_all_attributed: bool = False,
         span_limit: Optional[int] = None,
         span_offset: int = 0,
     ) -> Optional[Dict[str, Any]]:
@@ -468,6 +469,11 @@ class TraceDB:
             if is_admin:
                 row = conn.execute(
                     "SELECT * FROM traces WHERE trace_id = ?", (trace_id,)
+                ).fetchone()
+            elif include_all_attributed:
+                row = conn.execute(
+                    "SELECT * FROM traces WHERE trace_id = ? AND COALESCE(owner, '') <> ''",
+                    (trace_id,),
                 ).fetchone()
             elif owner:
                 row = conn.execute(
@@ -596,6 +602,7 @@ class TraceDB:
         *,
         owner: Optional[str] = None,
         is_admin: bool = True,
+        include_all_attributed: bool = False,
         session_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """List trace summaries with an optional explicit authorization scope."""
@@ -609,7 +616,9 @@ class TraceDB:
             bounded_offset = max(0, int(offset))
             clauses: List[str] = []
             params: List[Any] = []
-            if not is_admin:
+            if not is_admin and include_all_attributed:
+                clauses.append("COALESCE(owner, '') <> ''")
+            elif not is_admin:
                 if not owner:
                     return []
                 clauses.append("owner = ?")

@@ -123,6 +123,10 @@ async def test_accuracy_reads_are_scoped_to_authenticated_owner(tmp_path):
     pending = await db.get_pending_reviews(owner="alice", is_admin=False)
     assert [item["task_id"] for item in pending] == ["task-alice"]
     assert (await db.compute_accuracy_stats(owner="alice", is_admin=False))["total_pending"] == 1
+    attributed = await db.get_pending_reviews(
+        owner="lead", is_admin=False, include_all_attributed=True
+    )
+    assert {item["task_id"] for item in attributed} == {"task-alice", "task-bob"}
     assert len(await db.get_pending_reviews(owner="admin", is_admin=True)) == 3
 
 @pytest.mark.asyncio

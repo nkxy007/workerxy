@@ -75,9 +75,13 @@ async def test_efficiency_metrics_are_scoped_to_authenticated_owner(tmp_path):
         )
 
     alice = await db.get_metrics(owner="alice", is_admin=False)
+    attributed = await db.get_metrics(
+        owner="lead", is_admin=False, include_all_attributed=True
+    )
     admin = await db.get_metrics(owner="admin", is_admin=True)
     assert alice["total_events"] == 1
     assert [item["task_id"] for item in alice["trend"]] == ["task-alice"]
+    assert {item["task_id"] for item in attributed["trend"]} == {"task-alice", "task-bob"}
     assert admin["total_events"] == 3
     
 @pytest.mark.asyncio

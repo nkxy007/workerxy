@@ -378,7 +378,10 @@ class ITTaskDB:
 
     # ── Read operations ────────────────────────────────────────────────────────
 
-    async def get_pending_evaluations(self, owner: Optional[str] = None, is_admin: bool = False) -> List[Dict[str, Any]]:
+    async def get_pending_evaluations(
+        self, owner: Optional[str] = None, is_admin: bool = False,
+        include_all_attributed: bool = False,
+    ) -> List[Dict[str, Any]]:
         """Return task records that have not been evaluated yet."""
         async with aiosqlite.connect(self.db_path) as conn:
             conn.row_factory = aiosqlite.Row
@@ -387,6 +390,16 @@ class ITTaskDB:
                     SELECT t.*
                     FROM it_tasks t
                     WHERE NOT EXISTS (
+                        SELECT 1 FROM it_task_evaluations e WHERE e.task_id = t.task_id
+                    )
+                    ORDER BY t.timestamp DESC
+                """
+                params = ()
+            elif include_all_attributed:
+                query = """
+                    SELECT t.*
+                    FROM it_tasks t
+                    WHERE COALESCE(t.owner, '') <> '' AND NOT EXISTS (
                         SELECT 1 FROM it_task_evaluations e WHERE e.task_id = t.task_id
                     )
                     ORDER BY t.timestamp DESC
@@ -406,7 +419,10 @@ class ITTaskDB:
             rows = await cursor.fetchall()
         return [dict(row) for row in rows]
 
-    async def get_all_evaluations(self, owner: Optional[str] = None, is_admin: bool = False) -> List[Dict[str, Any]]:
+    async def get_all_evaluations(
+        self, owner: Optional[str] = None, is_admin: bool = False,
+        include_all_attributed: bool = False,
+    ) -> List[Dict[str, Any]]:
         """Return all evaluations joined with task metadata."""
         async with aiosqlite.connect(self.db_path) as conn:
             conn.row_factory = aiosqlite.Row
@@ -417,6 +433,17 @@ class ITTaskDB:
                            t.timestamp as task_timestamp
                     FROM it_task_evaluations e
                     JOIN it_tasks t ON e.task_id = t.task_id
+                    ORDER BY e.timestamp DESC
+                """
+                params = ()
+            elif include_all_attributed:
+                query = """
+                    SELECT e.*, t.task_category, t.objective, t.agent_id,
+                           t.environment, t.priority, t.owner,
+                           t.timestamp as task_timestamp
+                    FROM it_task_evaluations e
+                    JOIN it_tasks t ON e.task_id = t.task_id
+                    WHERE COALESCE(t.owner, '') <> ''
                     ORDER BY e.timestamp DESC
                 """
                 params = ()
@@ -436,7 +463,8 @@ class ITTaskDB:
         return [dict(row) for row in rows]
 
     async def compute_quality_stats(
-        self, owner: Optional[str] = None, is_admin: bool = True
+        self, owner: Optional[str] = None, is_admin: bool = True,
+        include_all_attributed: bool = False,
     ) -> Dict[str, Any]:
         """Compute aggregate quality metrics across all evaluations.
 
@@ -446,7 +474,10 @@ class ITTaskDB:
             verdict_breakdown, solution_type_breakdown, weekly_trend,
             per_category_stats.
         """
-        evals = await self.get_all_evaluations(owner=owner, is_admin=is_admin)
+        evals = await self.get_all_evaluations(
+            owner=owner, is_admin=is_admin,
+            include_all_attributed=include_all_attributed,
+        )
         total = len(evals)
 
         empty = {
@@ -458,7 +489,10 @@ class ITTaskDB:
             "optimal_solution_rate": 0.0,
             "avg_overall_score": 0.0,
             "total_evaluated": 0,
-            "total_pending": await self._count_pending(owner=owner, is_admin=is_admin),
+            "total_pending": await self._count_pending(
+                owner=owner, is_admin=is_admin,
+                include_all_attributed=include_all_attributed,
+            ),
             "verdict_breakdown": {},
             "solution_type_breakdown": {},
             "weekly_trend": [],
@@ -513,7 +547,10 @@ class ITTaskDB:
             "optimal_solution_rate": round(optimal_solutions / total, 4),
             "avg_overall_score": round(score_sum / total, 4),
             "total_evaluated": total,
-            "total_pending": await self._count_pending(owner=owner, is_admin=is_admin),
+            "total_pending": await self._count_pending(
+                owner=owner, is_admin=is_admin,
+                include_all_attributed=include_all_attributed,
+            ),
             "verdict_breakdown": verdicts,
             "solution_type_breakdown": solution_types,
             "weekly_trend": [
@@ -530,11 +567,16 @@ class ITTaskDB:
         }
 
     async def _count_pending(
-        self, owner: Optional[str] = None, is_admin: bool = True
+        self, owner: Optional[str] = None, is_admin: bool = True,
+        include_all_attributed: bool = False,
     ) -> int:
         async with aiosqlite.connect(self.db_path) as conn:
-            scope = "" if is_admin else " AND t.owner = ?"
-            params = () if is_admin else (owner or "",)
+            if is_admin:
+                scope, params = "", ()
+            elif include_all_attributed:
+                scope, params = " AND COALESCE(t.owner, '') <> ''", ()
+            else:
+                scope, params = " AND t.owner = ?", (owner or "",)
             cursor = await conn.execute(
                 f"""
                 SELECT COUNT(*) FROM it_tasks t

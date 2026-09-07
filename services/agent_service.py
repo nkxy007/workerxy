@@ -2150,11 +2150,19 @@ class AgentService:
         bounded_offset = max(0, int(offset))
         from services.trace_db import get_trace_db
 
+        capabilities = set(getattr(authz, "capability_ids", set()))
+        is_admin = bool(getattr(authz, "is_admin", False))
+        include_all_attributed = bool(
+            not is_admin
+            and ("*" in capabilities or "cap_monitorability_viewer" in capabilities)
+        )
+
         rows = await get_trace_db().list_traces(
             limit=bounded_limit + 1,
             offset=bounded_offset,
             owner=authz.username,
-            is_admin=bool(getattr(authz, "is_admin", False)),
+            is_admin=is_admin,
+            include_all_attributed=include_all_attributed,
             session_id=session_id,
         )
         has_more = len(rows) > bounded_limit
@@ -2200,10 +2208,18 @@ class AgentService:
         bounded_offset = max(0, int(span_offset))
         from services.trace_db import get_trace_db
 
+        capabilities = set(getattr(authz, "capability_ids", set()))
+        is_admin = bool(getattr(authz, "is_admin", False))
+        include_all_attributed = bool(
+            not is_admin
+            and ("*" in capabilities or "cap_monitorability_viewer" in capabilities)
+        )
+
         trace = await get_trace_db().get_trace(
             trace_id,
             owner=authz.username,
-            is_admin=bool(getattr(authz, "is_admin", False)),
+            is_admin=is_admin,
+            include_all_attributed=include_all_attributed,
             span_limit=bounded_limit,
             span_offset=bounded_offset,
         )
@@ -2242,11 +2258,27 @@ class AgentService:
         efficiency_db = get_efficiency_db()
         task_db = get_it_task_db()
         is_admin = bool(getattr(authz, "is_admin", False))
+        capabilities = set(getattr(authz, "capability_ids", set()))
+        can_view_all = bool(
+            is_admin
+            or "*" in capabilities
+            or "cap_monitorability_viewer" in capabilities
+        )
+        include_all_attributed = can_view_all and not is_admin
         owner = authz.username
         accuracy, efficiency, task_quality = await asyncio.gather(
-            accuracy_db.compute_accuracy_stats(owner=owner, is_admin=is_admin),
-            efficiency_db.get_metrics(owner=owner, is_admin=is_admin),
-            task_db.compute_quality_stats(owner=owner, is_admin=is_admin),
+            accuracy_db.compute_accuracy_stats(
+                owner=owner, is_admin=is_admin,
+                include_all_attributed=include_all_attributed,
+            ),
+            efficiency_db.get_metrics(
+                owner=owner, is_admin=is_admin,
+                include_all_attributed=include_all_attributed,
+            ),
+            task_db.compute_quality_stats(
+                owner=owner, is_admin=is_admin,
+                include_all_attributed=include_all_attributed,
+            ),
         )
         # Trends can grow indefinitely; the dashboard contract only exposes the
         # most recent bounded window. Full raw stores remain internal.
@@ -2255,13 +2287,14 @@ class AgentService:
         task_quality["weekly_trend"] = task_quality.get("weekly_trend", [])[-100:]
         return self._redact_telemetry({
             "recording_enabled": bool(monitorability_enabled()),
-            "scope": "all" if is_admin else "owner",
+            "scope": "all" if is_admin else ("all_attributed" if can_view_all else "owner"),
             "permissions": {
+                "can_view_all": can_view_all,
                 "can_review": bool(
                     is_admin
-                    or "*" in set(getattr(authz, "capability_ids", set()))
+                    or "*" in capabilities
                     or "cap_monitorability_reviewer"
-                    in set(getattr(authz, "capability_ids", set()))
+                    in capabilities
                 ),
             },
             "accuracy": accuracy,
@@ -2285,10 +2318,21 @@ class AgentService:
         await get_recorder()
         await get_it_task_recorder()
         is_admin = bool(getattr(authz, "is_admin", False))
+        capabilities = set(getattr(authz, "capability_ids", set()))
+        include_all_attributed = bool(
+            not is_admin
+            and ("*" in capabilities or "cap_monitorability_viewer" in capabilities)
+        )
         owner = authz.username
         accuracy_items, quality_items = await asyncio.gather(
-            get_db().get_pending_reviews(owner=owner, is_admin=is_admin),
-            get_it_task_db().get_pending_evaluations(owner=owner, is_admin=is_admin),
+            get_db().get_pending_reviews(
+                owner=owner, is_admin=is_admin,
+                include_all_attributed=include_all_attributed,
+            ),
+            get_it_task_db().get_pending_evaluations(
+                owner=owner, is_admin=is_admin,
+                include_all_attributed=include_all_attributed,
+            ),
         )
         combined = [
             {**item, "review_type": "accuracy"} for item in accuracy_items
@@ -2332,7 +2376,12 @@ class AgentService:
         await get_recorder()
         database = get_db()
         pending = await database.get_pending_reviews(
-            owner=authz.username, is_admin=is_admin
+            owner=authz.username,
+            is_admin=is_admin,
+            include_all_attributed=bool(
+                not is_admin
+                and ("*" in capabilities or "cap_monitorability_viewer" in capabilities)
+            ),
         )
         if not any(str(item.get("task_id")) == task_id for item in pending):
             # Missing, already reviewed, and cross-owner IDs intentionally share
@@ -2407,7 +2456,12 @@ class AgentService:
         if database is None:
             raise RuntimeError("IT task evaluation database is unavailable")
         pending = await database.get_pending_evaluations(
-            owner=authz.username, is_admin=is_admin
+            owner=authz.username,
+            is_admin=is_admin,
+            include_all_attributed=bool(
+                not is_admin
+                and ("*" in capabilities or "cap_monitorability_viewer" in capabilities)
+            ),
         )
         if not any(str(item.get("task_id")) == task_id for item in pending):
             raise KeyError(task_id)
