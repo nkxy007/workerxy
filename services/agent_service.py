@@ -2498,3 +2498,77 @@ class AgentService:
             "task_id": task_id,
             "reviewer": authz.username,
         }
+
+    async def fgs_list_campaigns(
+        self,
+        authz: Any,
+        *,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        """Return a bounded FGS result page under least-privilege scope."""
+        if authz is None or not getattr(authz, "username", ""):
+            raise PermissionError("Authenticated FGS scope is required")
+        capabilities = set(getattr(authz, "capability_ids", set()))
+        is_admin = bool(getattr(authz, "is_admin", False))
+        if not (
+            is_admin or "*" in capabilities
+            or "cap_fgs_results_viewer" in capabilities
+            or "cap_fgs_results_viewer_all" in capabilities
+        ):
+            raise PermissionError("Viewing FGS results requires cap_fgs_results_viewer")
+        include_all_attributed = bool(
+            not is_admin
+            and ("*" in capabilities or "cap_fgs_results_viewer_all" in capabilities)
+        )
+        bounded_limit = max(1, min(int(limit), 100))
+        bounded_offset = max(0, int(offset))
+        from evaluator.fgs_db import get_fgs_db
+        database = await get_fgs_db()
+        rows = await database.get_campaign_history(
+            owner=authz.username,
+            is_admin=is_admin,
+            include_all_attributed=include_all_attributed,
+            limit=bounded_limit + 1,
+            offset=bounded_offset,
+        )
+        has_more = len(rows) > bounded_limit
+        return self._redact_telemetry({
+            "items": rows[:bounded_limit],
+            "scope": "all" if is_admin else (
+                "all_attributed" if include_all_attributed else "owner"
+            ),
+            "limit": bounded_limit,
+            "offset": bounded_offset,
+            "next_offset": bounded_offset + bounded_limit if has_more else None,
+            "has_more": has_more,
+        }, max_chars=2_000)
+
+    async def fgs_get_campaign_detail(
+        self,
+        run_id: str,
+        authz: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Return one authorized FGS result with bounded, redacted evidence."""
+        if authz is None or not getattr(authz, "username", ""):
+            raise PermissionError("Authenticated FGS scope is required")
+        capabilities = set(getattr(authz, "capability_ids", set()))
+        is_admin = bool(getattr(authz, "is_admin", False))
+        if not (
+            is_admin or "*" in capabilities
+            or "cap_fgs_results_viewer" in capabilities
+            or "cap_fgs_results_viewer_all" in capabilities
+        ):
+            raise PermissionError("Viewing FGS results requires cap_fgs_results_viewer")
+        include_all_attributed = bool(
+            not is_admin
+            and ("*" in capabilities or "cap_fgs_results_viewer_all" in capabilities)
+        )
+        from evaluator.fgs_db import get_fgs_db
+        result = await (await get_fgs_db()).get_campaign_detail_scoped(
+            run_id,
+            owner=authz.username,
+            is_admin=is_admin,
+            include_all_attributed=include_all_attributed,
+        )
+        return self._redact_telemetry(result, max_chars=8_000) if result else None

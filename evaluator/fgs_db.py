@@ -87,9 +87,14 @@ class FGS_DB:
                 after_state     TEXT,
                 started_at      TEXT,
                 ended_at        TEXT,
+                owner           TEXT,
                 FOREIGN KEY(scenario_id) REFERENCES fgs_scenarios(scenario_id)
             )
             """)
+            try:
+                await db.execute("ALTER TABLE fgs_campaign_runs ADD COLUMN owner TEXT")
+            except aiosqlite.OperationalError:
+                pass
 
             await db.execute("""
             CREATE TABLE IF NOT EXISTS fgs_evaluations (
@@ -174,8 +179,8 @@ class FGS_DB:
                 INSERT INTO fgs_campaign_runs (
                     run_id, campaign_id, scenario_id, session_id, agent_id,
                     noc_task_input, noc_output, noc_tool_trace, noc_confidence,
-                    after_state, started_at, ended_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    after_state, started_at, ended_at, owner
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 run_id,
                 run_data.get('campaign_id', ''),
@@ -188,7 +193,8 @@ class FGS_DB:
                 run_data.get('noc_confidence'),
                 json.dumps(run_data.get('after_state', {})),
                 run_data.get('started_at'),
-                run_data.get('ended_at')
+                run_data.get('ended_at'),
+                run_data.get('owner') or None,
             ))
             await db.commit()
         return run_id
@@ -250,23 +256,101 @@ class FGS_DB:
                     return dict(row)
                 return None
 
-    async def get_campaign_history(self) -> List[Dict[str, Any]]:
-        """Returns joined data of scenarios, runs, and evaluations."""
+    async def get_campaign_history(
+        self,
+        *,
+        owner: Optional[str] = None,
+        is_admin: bool = True,
+        include_all_attributed: bool = False,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """Return scoped campaign summaries.
+
+        Permissive defaults preserve the existing local Streamlit caller.
+        Multi-user surfaces pass an owner and explicit authorization scope.
+        """
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
+            if is_admin:
+                scope, params = "", []
+            elif include_all_attributed:
+                scope, params = "WHERE COALESCE(r.owner, '') <> ''", []
+            elif owner:
+                scope, params = "WHERE r.owner = ?", [owner]
+            else:
+                return []
             query = """
-                SELECT 
+                SELECT
                     e.eval_id, e.overall_score, e.grade, e.verdict, e.timestamp,
                     s.scenario_id, s.fault_type, s.device, s.difficulty, s.campaign_id,
-                    r.run_id
+                    r.run_id, r.owner, r.session_id, r.started_at, r.ended_at
                 FROM fgs_evaluations e
                 JOIN fgs_scenarios s ON e.scenario_id = s.scenario_id
                 JOIN fgs_campaign_runs r ON e.run_id = r.run_id
-                ORDER BY e.timestamp DESC
-            """
-            async with db.execute(query) as cursor:
+            """ + scope + " ORDER BY e.timestamp DESC"
+            if limit is not None:
+                query += " LIMIT ? OFFSET ?"
+                params.extend([max(1, int(limit)), max(0, int(offset))])
+            async with db.execute(query, params) as cursor:
                 rows = await cursor.fetchall()
                 return [dict(row) for row in rows]
+
+    async def get_campaign_detail_scoped(
+        self,
+        run_id: str,
+        *,
+        owner: Optional[str],
+        is_admin: bool = False,
+        include_all_attributed: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """Return one joined campaign result under an explicit scope."""
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            clauses, params = ["r.run_id = ?"], [run_id]
+            if not is_admin and include_all_attributed:
+                clauses.append("COALESCE(r.owner, '') <> ''")
+            elif not is_admin and owner:
+                clauses.append("r.owner = ?")
+                params.append(owner)
+            elif not is_admin:
+                return None
+            query = f"""
+                SELECT
+                    r.run_id, r.campaign_id, r.scenario_id, r.session_id,
+                    r.agent_id, r.noc_task_input, r.noc_output, r.noc_tool_trace,
+                    r.noc_confidence, r.after_state, r.started_at, r.ended_at, r.owner,
+                    s.lab_path, s.fault_id, s.device, s.fault_type, s.severity,
+                    s.difficulty, s.expected_symptom, s.expected_root_cause,
+                    s.expected_fix, s.ground_truth, s.before_state, s.injected_at,
+                    e.eval_id, e.reviewer, e.verdict, e.overall_score,
+                    e.dim_detection_accuracy, e.dim_root_cause_accuracy,
+                    e.dim_repair_accuracy, e.dim_time_to_detect_ms,
+                    e.dim_time_to_repair_ms, e.dim_blast_radius,
+                    e.dim_action_efficiency, e.dim_confidence_calibration,
+                    e.llm_judge_reasoning, e.grade, e.timestamp
+                FROM fgs_campaign_runs r
+                JOIN fgs_scenarios s ON s.scenario_id = r.scenario_id
+                LEFT JOIN fgs_evaluations e ON e.run_id = r.run_id
+                WHERE {' AND '.join(clauses)}
+                ORDER BY e.timestamp DESC
+                LIMIT 1
+            """
+            async with db.execute(query, params) as cursor:
+                row = await cursor.fetchone()
+        if not row:
+            return None
+        data = dict(row)
+        for field, fallback in (
+            ("noc_tool_trace", []), ("after_state", {}), ("before_state", {}),
+            ("expected_symptom", []), ("expected_root_cause", {}),
+            ("expected_fix", []),
+        ):
+            try:
+                data[field] = json.loads(data.get(field) or json.dumps(fallback))
+            except (TypeError, json.JSONDecodeError):
+                data[field] = fallback
+        return data
 
 
 async def get_fgs_db() -> FGS_DB:

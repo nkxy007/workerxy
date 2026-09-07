@@ -140,3 +140,53 @@ async def test_scenario_run_and_eval(temp_db):
     assert history[0]["eval_id"] == eval_id
     assert history[0]["scenario_id"] == scenario_id
     assert history[0]["run_id"] == run_id
+
+
+async def _save_scoped_result(db, suffix, owner):
+    scenario_id = await db.save_scenario({
+        "campaign_id": f"campaign-{suffix}",
+        "lab_path": "/lab.unl",
+        "fault_id": f"fault-{suffix}",
+        "device": "R1",
+        "fault_type": "interface_shutdown",
+    })
+    run_id = await db.save_campaign_run({
+        "campaign_id": f"campaign-{suffix}",
+        "scenario_id": scenario_id,
+        "session_id": f"session-{suffix}",
+        "noc_output": f"result-{suffix}",
+        "owner": owner,
+    })
+    await db.save_evaluation({
+        "run_id": run_id,
+        "scenario_id": scenario_id,
+        "verdict": "success",
+        "overall_score": 0.9,
+        "grade": "A",
+    })
+    return run_id
+
+
+@pytest.mark.asyncio
+async def test_fgs_history_owner_and_attributed_scopes_exclude_legacy(temp_db):
+    alice_run = await _save_scoped_result(temp_db, "alice", "alice")
+    bob_run = await _save_scoped_result(temp_db, "bob", "bob")
+    legacy_run = await _save_scoped_result(temp_db, "legacy", "")
+
+    own = await temp_db.get_campaign_history(owner="alice", is_admin=False)
+    attributed = await temp_db.get_campaign_history(
+        owner="lead", is_admin=False, include_all_attributed=True
+    )
+    admin = await temp_db.get_campaign_history(owner="admin", is_admin=True)
+    assert [item["run_id"] for item in own] == [alice_run]
+    assert {item["run_id"] for item in attributed} == {alice_run, bob_run}
+    assert {item["run_id"] for item in admin} == {alice_run, bob_run, legacy_run}
+    assert await temp_db.get_campaign_detail_scoped(
+        bob_run, owner="alice", is_admin=False
+    ) is None
+    assert await temp_db.get_campaign_detail_scoped(
+        bob_run, owner="lead", is_admin=False, include_all_attributed=True
+    ) is not None
+    assert await temp_db.get_campaign_detail_scoped(
+        legacy_run, owner="lead", is_admin=False, include_all_attributed=True
+    ) is None
