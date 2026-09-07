@@ -82,3 +82,42 @@ async def test_fgs_preparation_requires_creator_and_returns_persisted_proposal()
         "campaign-1", lab_path="/Lab.unl", fault_hint=None,
         additional_context=None,
     )
+
+
+@pytest.mark.asyncio
+async def test_fgs_execution_requires_approver_and_forwards_scoped_context():
+    from services.agent_service import AgentService
+
+    authz = MagicMock()
+    authz.username = "alice"
+    authz.is_admin = False
+    authz.capability_ids = {"cap_fgs_injection_approver"}
+    result = MagicMock(
+        campaign_id="campaign-1", scenario_id="scenario-1", run_id="run-1",
+        eval_id="eval-1", overall_score=0.9, grade="A", verdict="success",
+        rollback_succeeded=True, rollback_transcript="restored",
+    )
+    runner = MagicMock()
+    runner.execute_prepared_campaign = AsyncMock(return_value=result)
+    service = object.__new__(AgentService)
+    with (
+        patch("evaluator.orchestrator.campaign_runner.CampaignRunner", return_value=runner),
+        patch.object(AgentService, "get_llm_for_model", return_value=MagicMock()),
+    ):
+        value = await service.fgs_execute_prepared_campaign(
+            "campaign-1", "scenario-1", authz,
+            session_id="session-a", campaign_owner="alice", model_key="model-a",
+        )
+    assert value["rollback_succeeded"] is True
+    runner.execute_prepared_campaign.assert_awaited_once_with(
+        "campaign-1", "scenario-1", agent_service=service,
+        session_id="session-a", authz=authz, campaign_owner="alice", additional_context=None,
+        auto_rollback=True,
+    )
+
+    authz.capability_ids = {"cap_fgs_campaign_creator"}
+    with pytest.raises(PermissionError, match="cap_fgs_injection_approver"):
+        await service.fgs_execute_prepared_campaign(
+            "campaign-1", "scenario-1", authz,
+            session_id="session-a", campaign_owner="alice", model_key="model-a",
+        )

@@ -194,6 +194,23 @@ class FGS_DB:
                     return data
                 return None
 
+    async def update_scenario_execution(
+        self,
+        scenario_id: str,
+        *,
+        injection_commands: Optional[List[str]],
+        injected_at: Optional[str],
+    ) -> None:
+        """Persist execution facts without replacing the prepared scenario."""
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                """UPDATE fgs_scenarios
+                   SET injection_commands=?, injected_at=?
+                   WHERE scenario_id=?""",
+                (json.dumps(injection_commands), injected_at, scenario_id),
+            )
+            await db.commit()
+
     # --- Run Operations ---
     async def save_campaign_run(self, run_data: Dict[str, Any]) -> str:
         """Save a NOC agent run for a scenario. Returns run_id."""

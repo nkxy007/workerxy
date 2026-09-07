@@ -49,6 +49,8 @@ class CampaignResult:
     eval_data: Dict[str, Any] = field(default_factory=dict)
     scenario_data: Dict[str, Any] = field(default_factory=dict)
     run_data: Dict[str, Any] = field(default_factory=dict)
+    rollback_succeeded: Optional[bool] = None
+    rollback_transcript: str = ""
 
 
 class CampaignRunner:
@@ -117,6 +119,130 @@ class CampaignRunner:
         )
         self._update_status(status)
         return scenario
+
+    async def execute_prepared_campaign(
+        self,
+        campaign_id: str,
+        scenario_id: str,
+        *,
+        agent_service,
+        session_id: str,
+        authz: Any,
+        campaign_owner: str,
+        additional_context: Optional[str] = None,
+        auto_rollback: bool = True,
+    ) -> CampaignResult:
+        """Execute one approved proposal and guarantee a rollback attempt."""
+        if not auto_rollback:
+            raise ValueError("NOC-managed FGS execution currently requires automatic rollback")
+        fgs_db = await get_fgs_db()
+        scenario_data = await fgs_db.get_scenario(scenario_id)
+        if not scenario_data or scenario_data.get("campaign_id") != campaign_id:
+            raise ValueError("Prepared FGS scenario was not found for this campaign")
+        scenario = FaultScenario.from_dict(scenario_data)
+        status = CampaignStatus(campaign_id=campaign_id, scenario_id=scenario_id)
+        injector = FaultInjectorAgent(agent_service=agent_service, llm=self.injector_llm)
+        injection_attempted = False
+        rollback_succeeded: Optional[bool] = None
+        rollback_transcript = ""
+        result: Optional[CampaignResult] = None
+        try:
+            status.stage = "injecting"
+            status.message = f"Injecting approved fault on {scenario.device}..."
+            self._update_status(status)
+            # From this point onward a tool may have changed the device even if
+            # the injector later returns malformed output or raises.
+            injection_attempted = True
+            success, transcript, commands_used = await injector.execute(scenario)
+            if not success:
+                raise RuntimeError(f"Fault injection failed: {transcript}")
+            scenario.injection_commands = commands_used
+            await fgs_db.update_scenario_execution(
+                scenario_id,
+                injection_commands=commands_used,
+                injected_at=datetime.now(timezone.utc).isoformat(),
+            )
+
+            status.stage = "running_agent"
+            status.message = "NOC agent is investigating the injected fault..."
+            self._update_status(status)
+            started_at = datetime.now(timezone.utc).isoformat()
+            prompt = scenario.noc_task_prompt
+            if additional_context:
+                prompt += f"\n\n[Campaign context: {additional_context}]"
+            noc_output = await agent_service.process_message(
+                message=prompt,
+                session_id=session_id,
+                authz=authz,
+            )
+            ended_at = datetime.now(timezone.utc).isoformat()
+            run_id = await fgs_db.save_campaign_run({
+                "campaign_id": campaign_id,
+                "scenario_id": scenario_id,
+                "session_id": session_id,
+                "noc_task_input": scenario.noc_task_prompt,
+                "noc_output": str(noc_output),
+                "noc_tool_trace": [],
+                "noc_confidence": 0.0,
+                "started_at": started_at,
+                "ended_at": ended_at,
+                "owner": campaign_owner,
+            })
+            status.run_id = run_id
+
+            status.stage = "evaluating"
+            status.message = "Evaluating NOC agent performance..."
+            self._update_status(status)
+            run_data = await fgs_db.get_campaign_run(run_id)
+            current_scenario = await fgs_db.get_scenario(scenario_id)
+            eval_scores = await self.evaluator.evaluate(
+                current_scenario, run_data, additional_context
+            )
+            eval_id = await fgs_db.save_evaluation({
+                "run_id": run_id,
+                "scenario_id": scenario_id,
+                **eval_scores,
+            })
+            status.eval_id = eval_id
+            status.overall_score = eval_scores["overall_score"]
+            status.grade = eval_scores["grade"]
+            status.verdict = eval_scores["verdict"]
+            result = CampaignResult(
+                campaign_id=campaign_id,
+                scenario_id=scenario_id,
+                run_id=run_id,
+                eval_id=eval_id,
+                overall_score=eval_scores["overall_score"],
+                grade=eval_scores["grade"],
+                verdict=eval_scores["verdict"],
+                eval_data=await fgs_db.get_evaluation(eval_id) or eval_scores,
+                scenario_data=current_scenario or {},
+                run_data=run_data or {},
+            )
+        finally:
+            if injection_attempted:
+                status.stage = "rolling_back"
+                status.message = "Rolling back the injected fault..."
+                self._update_status(status)
+                rollback_task = asyncio.create_task(injector.rollback(scenario))
+                try:
+                    rollback_succeeded, rollback_transcript = await asyncio.shield(rollback_task)
+                except asyncio.CancelledError:
+                    rollback_succeeded, rollback_transcript = await rollback_task
+                    raise
+
+        if result is None:
+            raise RuntimeError("FGS execution ended without an evaluation result")
+        result.rollback_succeeded = rollback_succeeded
+        result.rollback_transcript = rollback_transcript
+        status.stage = "done" if rollback_succeeded else "rollback_failed"
+        status.message = (
+            f"Campaign complete. Score: {result.overall_score * 100:.1f}% ({result.grade})"
+            if rollback_succeeded
+            else "Campaign evaluated, but automatic rollback could not be verified"
+        )
+        self._update_status(status)
+        return result
 
     async def run_campaign(
         self,

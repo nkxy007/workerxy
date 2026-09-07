@@ -2615,3 +2615,56 @@ class AgentService:
             scenario.scenario_id,
         )
         return self._redact_telemetry(scenario.to_dict(), max_chars=8_000)
+
+    async def fgs_execute_prepared_campaign(
+        self,
+        campaign_id: str,
+        scenario_id: str,
+        authz: Any,
+        *,
+        session_id: str,
+        campaign_owner: str,
+        model_key: str,
+        additional_context: Optional[str] = None,
+        auto_rollback: bool = True,
+        status_callback: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Execute an explicitly approved proposal under the caller's scope."""
+        capabilities = set(getattr(authz, "capability_ids", set()))
+        if not (
+            getattr(authz, "is_admin", False)
+            or "*" in capabilities
+            or "cap_fgs_injection_approver" in capabilities
+        ):
+            raise PermissionError("FGS execution requires cap_fgs_injection_approver")
+        if not getattr(authz, "is_admin", False) and campaign_owner != authz.username:
+            raise PermissionError("FGS campaign owner scope does not match the caller")
+        from evaluator.orchestrator.campaign_runner import CampaignRunner
+        llm = self.get_llm_for_model(model_key)
+        runner = CampaignRunner(
+            generator_llm=llm,
+            evaluator_llm=llm,
+            human_in_the_loop=False,
+            status_callback=status_callback,
+        )
+        result = await runner.execute_prepared_campaign(
+            campaign_id,
+            scenario_id,
+            agent_service=self,
+            session_id=session_id,
+            authz=authz,
+            campaign_owner=campaign_owner,
+            additional_context=additional_context,
+            auto_rollback=auto_rollback,
+        )
+        return self._redact_telemetry({
+            "campaign_id": result.campaign_id,
+            "scenario_id": result.scenario_id,
+            "run_id": result.run_id,
+            "eval_id": result.eval_id,
+            "overall_score": result.overall_score,
+            "grade": result.grade,
+            "verdict": result.verdict,
+            "rollback_succeeded": result.rollback_succeeded,
+            "rollback_transcript": result.rollback_transcript,
+        }, max_chars=8_000)
