@@ -121,3 +121,35 @@ async def test_fgs_execution_requires_approver_and_forwards_scoped_context():
             "campaign-1", "scenario-1", authz,
             session_id="session-a", campaign_owner="alice", model_key="model-a",
         )
+
+
+@pytest.mark.asyncio
+async def test_fgs_recovery_requires_dedicated_capability_and_owner_scope():
+    from services.agent_service import AgentService
+
+    authz = MagicMock()
+    authz.username = "alice"
+    authz.is_admin = False
+    authz.capability_ids = {"cap_fgs_recovery_operator"}
+    runner = MagicMock()
+    runner.rollback_prepared_campaign = AsyncMock(return_value={
+        "rollback_succeeded": True, "rollback_transcript": "restored"
+    })
+    service = object.__new__(AgentService)
+    with (
+        patch("evaluator.orchestrator.campaign_runner.CampaignRunner", return_value=runner),
+        patch.object(AgentService, "get_llm_for_model", return_value=MagicMock()),
+    ):
+        result = await service.fgs_rollback_prepared_campaign(
+            "campaign-1", "scenario-1", authz,
+            campaign_owner="alice", model_key="model-a",
+        )
+    assert result["rollback_succeeded"] is True
+    runner.rollback_prepared_campaign.assert_awaited_once_with(
+        "campaign-1", "scenario-1", agent_service=service
+    )
+    with pytest.raises(PermissionError, match="owner scope"):
+        await service.fgs_rollback_prepared_campaign(
+            "campaign-1", "scenario-1", authz,
+            campaign_owner="bob", model_key="model-a",
+        )

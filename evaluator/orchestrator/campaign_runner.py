@@ -244,6 +244,39 @@ class CampaignRunner:
         self._update_status(status)
         return result
 
+    async def rollback_prepared_campaign(
+        self,
+        campaign_id: str,
+        scenario_id: str,
+        *,
+        agent_service,
+    ) -> Dict[str, Any]:
+        """Run an explicitly requested recovery rollback for one proposal."""
+        fgs_db = await get_fgs_db()
+        scenario_data = await fgs_db.get_scenario(scenario_id)
+        if not scenario_data or scenario_data.get("campaign_id") != campaign_id:
+            raise ValueError("Prepared FGS scenario was not found for this campaign")
+        scenario = FaultScenario.from_dict(scenario_data)
+        status = CampaignStatus(campaign_id=campaign_id, scenario_id=scenario_id)
+        status.stage = "rolling_back"
+        status.message = f"Running explicit recovery rollback on {scenario.device}..."
+        self._update_status(status)
+        injector = FaultInjectorAgent(agent_service=agent_service, llm=self.injector_llm)
+        success, transcript = await injector.rollback(scenario)
+        status.stage = "recovered" if success else "recovery_failed"
+        status.message = (
+            "Recovery rollback was verified"
+            if success
+            else "Recovery rollback could not be verified"
+        )
+        self._update_status(status)
+        return {
+            "campaign_id": campaign_id,
+            "scenario_id": scenario_id,
+            "rollback_succeeded": success,
+            "rollback_transcript": transcript,
+        }
+
     async def run_campaign(
         self,
         lab_path: str,

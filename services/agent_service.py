@@ -2668,3 +2668,38 @@ class AgentService:
             "rollback_succeeded": result.rollback_succeeded,
             "rollback_transcript": result.rollback_transcript,
         }, max_chars=8_000)
+
+    async def fgs_rollback_prepared_campaign(
+        self,
+        campaign_id: str,
+        scenario_id: str,
+        authz: Any,
+        *,
+        campaign_owner: str,
+        model_key: str,
+        status_callback: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Run a separately authorized recovery rollback for a campaign."""
+        capabilities = set(getattr(authz, "capability_ids", set()))
+        if not (
+            getattr(authz, "is_admin", False)
+            or "*" in capabilities
+            or "cap_fgs_recovery_operator" in capabilities
+        ):
+            raise PermissionError("FGS recovery requires cap_fgs_recovery_operator")
+        if not getattr(authz, "is_admin", False) and campaign_owner != authz.username:
+            raise PermissionError("FGS campaign owner scope does not match the caller")
+        from evaluator.orchestrator.campaign_runner import CampaignRunner
+        llm = self.get_llm_for_model(model_key)
+        runner = CampaignRunner(
+            generator_llm=llm,
+            evaluator_llm=llm,
+            human_in_the_loop=False,
+            status_callback=status_callback,
+        )
+        result = await runner.rollback_prepared_campaign(
+            campaign_id,
+            scenario_id,
+            agent_service=self,
+        )
+        return self._redact_telemetry(result, max_chars=8_000)

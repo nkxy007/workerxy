@@ -98,3 +98,19 @@ async def test_prepared_campaign_rolls_back_after_unconfirmed_injection_attempt(
             auto_rollback=True,
         )
     injector.rollback.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_explicit_recovery_rolls_back_only_the_persisted_campaign():
+    runner, database = runner_and_db()
+    injector = MagicMock()
+    injector.rollback = AsyncMock(return_value=(True, "restored"))
+    with (
+        patch("evaluator.orchestrator.campaign_runner.get_fgs_db", AsyncMock(return_value=database)),
+        patch("evaluator.orchestrator.campaign_runner.FaultInjectorAgent", return_value=injector),
+    ):
+        result = await runner.rollback_prepared_campaign(
+            "campaign-1", "scenario-1", agent_service=MagicMock()
+        )
+    assert result["rollback_succeeded"] is True
+    injector.rollback.assert_awaited_once()
