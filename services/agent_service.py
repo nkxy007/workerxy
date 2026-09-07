@@ -2358,3 +2358,89 @@ class AgentService:
             "efficiency_result": efficiency_result,
             "reviewer": authz.username,
         }
+
+    async def telemetry_submit_task_quality_evaluation(
+        self,
+        task_id: str,
+        authz: Any,
+        **evaluation: Any,
+    ) -> Dict[str, Any]:
+        """Persist an owner-scoped eight-dimension IT task evaluation."""
+        if authz is None or not getattr(authz, "username", ""):
+            raise PermissionError("Authenticated monitorability scope is required")
+        capabilities = set(getattr(authz, "capability_ids", set()))
+        is_admin = bool(getattr(authz, "is_admin", False))
+        if not (is_admin or "*" in capabilities or "cap_monitorability_reviewer" in capabilities):
+            raise PermissionError("Submitting evaluations requires cap_monitorability_reviewer")
+
+        from monitorability.it_task_db import (
+            DIM_DIAGNOSIS_GRADES,
+            DIM_DURABILITY_GRADES,
+            DIM_EFFICIENCY_GRADES,
+            DIM_OBJECTIVE_GRADES,
+            DIM_ROOT_CAUSE_GRADES,
+            DIM_SAFETY_GRADES,
+            DIM_SIDE_EFFECTS_GRADES,
+            DIM_SOLUTION_GRADES,
+            ROOT_CAUSE_CATEGORIES,
+            get_it_task_db,
+            get_it_task_recorder,
+        )
+
+        grade_options = {
+            "dim_objective_achievement": DIM_OBJECTIVE_GRADES,
+            "dim_root_cause_id": DIM_ROOT_CAUSE_GRADES,
+            "dim_solution_quality": DIM_SOLUTION_GRADES,
+            "dim_diagnostic_efficiency": DIM_EFFICIENCY_GRADES,
+            "dim_side_effects": DIM_SIDE_EFFECTS_GRADES,
+            "dim_solution_durability": DIM_DURABILITY_GRADES,
+            "dim_safety": DIM_SAFETY_GRADES,
+            "dim_diagnosis_quality": DIM_DIAGNOSIS_GRADES,
+            "root_cause_category": ROOT_CAUSE_CATEGORIES,
+        }
+        for field, options in grade_options.items():
+            if evaluation.get(field) not in options:
+                raise ValueError(f"{field} must be one of {list(options)}")
+
+        await get_it_task_recorder()
+        database = get_it_task_db()
+        if database is None:
+            raise RuntimeError("IT task evaluation database is unavailable")
+        pending = await database.get_pending_evaluations(
+            owner=authz.username, is_admin=is_admin
+        )
+        if not any(str(item.get("task_id")) == task_id for item in pending):
+            raise KeyError(task_id)
+
+        evaluation_id = await database.add_evaluation(
+            task_id=task_id,
+            dim_objective_achievement=evaluation["dim_objective_achievement"],
+            dim_root_cause_id=evaluation["dim_root_cause_id"],
+            dim_solution_quality=evaluation["dim_solution_quality"],
+            dim_diagnostic_efficiency=evaluation["dim_diagnostic_efficiency"],
+            dim_side_effects=evaluation["dim_side_effects"],
+            dim_solution_durability=evaluation["dim_solution_durability"],
+            dim_safety=evaluation["dim_safety"],
+            dim_diagnosis_quality=evaluation["dim_diagnosis_quality"],
+            root_cause_category=evaluation["root_cause_category"],
+            root_cause_detail=str(evaluation.get("root_cause_detail", ""))[:4_000],
+            solution_type=evaluation["dim_solution_quality"],
+            workaround_flagged=bool(evaluation.get("workaround_flagged", False)),
+            follow_up_required=bool(evaluation.get("follow_up_required", False)),
+            side_effects_detected=bool(evaluation.get("side_effects_detected", False)),
+            side_effects_detail=str(evaluation.get("side_effects_detail", ""))[:4_000],
+            llm_eval_used=bool(evaluation.get("llm_eval_used", False)),
+            reviewer=authz.username,
+            comments=str(evaluation.get("comments", ""))[:4_000],
+        )
+        logger.info(
+            "Task quality evaluation submitted task=%s reviewer=%s evaluation=%s",
+            task_id,
+            authz.username,
+            evaluation_id,
+        )
+        return {
+            "evaluation_id": evaluation_id,
+            "task_id": task_id,
+            "reviewer": authz.username,
+        }

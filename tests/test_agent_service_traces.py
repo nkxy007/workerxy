@@ -291,6 +291,59 @@ class TestScopedTelemetryContract:
             )
 
     @pytest.mark.asyncio
+    async def test_task_quality_evaluation_reuses_workerxy_contract_and_owner_scope(self):
+        from services.agent_service import AgentService
+
+        authz = MagicMock()
+        authz.username = "alice"
+        authz.is_admin = False
+        authz.capability_ids = {"cap_monitorability_reviewer"}
+        database = AsyncMock()
+        database.get_pending_evaluations.return_value = [{"task_id": "owned-task"}]
+        database.add_evaluation.return_value = "evaluation-1"
+        values = {
+            "dim_objective_achievement": "partial",
+            "dim_root_cause_id": "proximate_cause_only",
+            "dim_solution_quality": "acceptable",
+            "dim_diagnostic_efficiency": "adequate",
+            "dim_side_effects": "none_detected",
+            "dim_solution_durability": "semi_durable",
+            "dim_safety": "full",
+            "dim_diagnosis_quality": "partially_correct",
+            "root_cause_category": "network_unreachable",
+            "root_cause_detail": "Upstream route missing",
+            "follow_up_required": True,
+            "comments": "Evidence reviewed",
+        }
+        with (
+            patch("monitorability.it_task_db.get_it_task_recorder", new=AsyncMock()),
+            patch("monitorability.it_task_db.get_it_task_db", return_value=database),
+        ):
+            result = await object.__new__(AgentService).telemetry_submit_task_quality_evaluation(
+                "owned-task", authz, **values
+            )
+
+        assert result["evaluation_id"] == "evaluation-1"
+        database.get_pending_evaluations.assert_awaited_once_with(owner="alice", is_admin=False)
+        call = database.add_evaluation.await_args.kwargs
+        assert call["reviewer"] == "alice"
+        assert call["solution_type"] == "acceptable"
+        assert call["follow_up_required"] is True
+
+    @pytest.mark.asyncio
+    async def test_task_quality_evaluation_rejects_invalid_grade_before_write(self):
+        from services.agent_service import AgentService
+
+        authz = MagicMock()
+        authz.username = "alice"
+        authz.is_admin = True
+        authz.capability_ids = {"*"}
+        with pytest.raises(ValueError, match="dim_objective_achievement"):
+            await object.__new__(AgentService).telemetry_submit_task_quality_evaluation(
+                "task", authz, dim_objective_achievement="invented"
+            )
+
+    @pytest.mark.asyncio
     async def test_yields_model_chunk_from_on_chat_model_stream(self):
         from services.agent_service import AgentService
 
