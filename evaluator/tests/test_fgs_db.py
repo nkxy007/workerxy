@@ -78,6 +78,11 @@ async def test_scenario_run_and_eval(temp_db):
         "expected_fix": ["interface GigabitEthernet0/0", "no shutdown"],
         "ground_truth_yaml": "some yaml data",
         "before_state": {"interfaces": {"GigabitEthernet0/0": "up"}},
+        "injection_intent": "Shut the interface",
+        "rollback_intent": "Restore the interface",
+        "injection_commands": ["interface GigabitEthernet0/0", "shutdown"],
+        "rollback_commands": ["interface GigabitEthernet0/0", "no shutdown"],
+        "noc_task_prompt": "Restore R1 connectivity",
     }
     scenario_id = await temp_db.save_scenario(scenario_data)
     assert scenario_id is not None
@@ -87,6 +92,8 @@ async def test_scenario_run_and_eval(temp_db):
     assert retrieved_scenario is not None
     assert retrieved_scenario["lab_path"] == "/test_lab.unl"
     assert retrieved_scenario["expected_symptom"] == ["Ping fails"]
+    assert retrieved_scenario["injection_intent"] == "Shut the interface"
+    assert retrieved_scenario["rollback_commands"][-1] == "no shutdown"
 
     # 2. Save campaign run
     run_data = {

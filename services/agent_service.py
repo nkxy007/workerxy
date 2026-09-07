@@ -2572,3 +2572,46 @@ class AgentService:
             include_all_attributed=include_all_attributed,
         )
         return self._redact_telemetry(result, max_chars=8_000) if result else None
+
+    async def fgs_prepare_campaign(
+        self,
+        campaign_id: str,
+        authz: Any,
+        *,
+        lab_path: str,
+        model_key: str,
+        fault_hint: Optional[str] = None,
+        additional_context: Optional[str] = None,
+        status_callback: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Generate and persist an FGS proposal without executing commands."""
+        if authz is None or not getattr(authz, "username", ""):
+            raise PermissionError("Authenticated FGS scope is required")
+        capabilities = set(getattr(authz, "capability_ids", set()))
+        if not (
+            getattr(authz, "is_admin", False)
+            or "*" in capabilities
+            or "cap_fgs_campaign_creator" in capabilities
+        ):
+            raise PermissionError("Preparing a campaign requires cap_fgs_campaign_creator")
+        from evaluator.orchestrator.campaign_runner import CampaignRunner
+        llm = self.get_llm_for_model(model_key)
+        runner = CampaignRunner(
+            generator_llm=llm,
+            evaluator_llm=llm,
+            human_in_the_loop=False,
+            status_callback=status_callback,
+        )
+        scenario = await runner.prepare_campaign(
+            campaign_id,
+            lab_path=lab_path,
+            fault_hint=fault_hint,
+            additional_context=additional_context,
+        )
+        logger.info(
+            "FGS proposal prepared campaign=%s owner=%s scenario=%s",
+            campaign_id,
+            authz.username,
+            scenario.scenario_id,
+        )
+        return self._redact_telemetry(scenario.to_dict(), max_chars=8_000)

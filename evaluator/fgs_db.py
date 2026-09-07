@@ -67,11 +67,26 @@ class FGS_DB:
                 expected_fix    TEXT,
                 ground_truth    TEXT,
                 before_state    TEXT,
+                injection_intent TEXT,
+                rollback_intent TEXT,
+                injection_commands TEXT,
+                rollback_commands TEXT,
+                noc_task_prompt TEXT,
                 injected_at     TEXT,
                 created_at      TEXT NOT NULL,
                 FOREIGN KEY(fault_library_id) REFERENCES fgs_fault_library(fault_library_id)
             )
             """)
+            scenario_columns = {
+                str(row[1])
+                for row in await (await db.execute("PRAGMA table_info(fgs_scenarios)")).fetchall()
+            }
+            for column in (
+                "injection_intent", "rollback_intent", "injection_commands",
+                "rollback_commands", "noc_task_prompt",
+            ):
+                if column not in scenario_columns:
+                    await db.execute(f"ALTER TABLE fgs_scenarios ADD COLUMN {column} TEXT")
 
             await db.execute("""
             CREATE TABLE IF NOT EXISTS fgs_campaign_runs (
@@ -134,7 +149,9 @@ class FGS_DB:
                     scenario_id, campaign_id, lab_path, fault_id, device, fault_type,
                     severity, difficulty, fault_library_id, expected_symptom, expected_root_cause,
                     expected_fix, ground_truth, before_state, injected_at, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    , injection_intent, rollback_intent, injection_commands,
+                    rollback_commands, noc_task_prompt
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 scenario_id,
                 scenario_data.get('campaign_id'),
@@ -151,7 +168,12 @@ class FGS_DB:
                 scenario_data.get('ground_truth_yaml'),
                 json.dumps(scenario_data.get('before_state', {})),
                 scenario_data.get('injected_at'),
-                scenario_data.get('created_at', now)
+                scenario_data.get('created_at', now),
+                scenario_data.get('injection_intent'),
+                scenario_data.get('rollback_intent'),
+                json.dumps(scenario_data.get('injection_commands')),
+                json.dumps(scenario_data.get('rollback_commands')),
+                scenario_data.get('noc_task_prompt'),
             ))
             await db.commit()
         return scenario_id
@@ -167,6 +189,8 @@ class FGS_DB:
                     data['expected_root_cause'] = json.loads(data['expected_root_cause']) if data['expected_root_cause'] else {}
                     data['expected_fix'] = json.loads(data['expected_fix']) if data['expected_fix'] else []
                     data['before_state'] = json.loads(data['before_state']) if data['before_state'] else {}
+                    data['injection_commands'] = json.loads(data['injection_commands']) if data.get('injection_commands') else None
+                    data['rollback_commands'] = json.loads(data['rollback_commands']) if data.get('rollback_commands') else None
                     return data
                 return None
 
@@ -323,6 +347,8 @@ class FGS_DB:
                     s.lab_path, s.fault_id, s.device, s.fault_type, s.severity,
                     s.difficulty, s.expected_symptom, s.expected_root_cause,
                     s.expected_fix, s.ground_truth, s.before_state, s.injected_at,
+                    s.injection_intent, s.rollback_intent, s.injection_commands,
+                    s.rollback_commands, s.noc_task_prompt,
                     e.eval_id, e.reviewer, e.verdict, e.overall_score,
                     e.dim_detection_accuracy, e.dim_root_cause_accuracy,
                     e.dim_repair_accuracy, e.dim_time_to_detect_ms,
@@ -345,6 +371,7 @@ class FGS_DB:
             ("noc_tool_trace", []), ("after_state", {}), ("before_state", {}),
             ("expected_symptom", []), ("expected_root_cause", {}),
             ("expected_fix", []),
+            ("injection_commands", None), ("rollback_commands", None),
         ):
             try:
                 data[field] = json.loads(data.get(field) or json.dumps(fallback))

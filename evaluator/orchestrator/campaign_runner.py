@@ -79,6 +79,45 @@ class CampaignRunner:
             self.status_callback(status)
         logger.info(f"[Campaign {status.campaign_id}] {status.stage}: {status.message}")
 
+    async def prepare_campaign(
+        self,
+        campaign_id: str,
+        *,
+        lab_path: Optional[str] = None,
+        image_path: Optional[str] = None,
+        fault_hint: Optional[str] = None,
+        additional_context: Optional[str] = None,
+    ) -> FaultScenario:
+        """Analyze topology and persist a proposal without injecting a fault."""
+        if not lab_path and not image_path:
+            raise ValueError("A lab path or topology image is required")
+        status = CampaignStatus(campaign_id=campaign_id)
+        status.stage = "analyzing"
+        status.message = "Analyzing topology..."
+        self._update_status(status)
+        graph = (
+            await self.topology_analyzer.analyze_from_image(image_path)
+            if image_path
+            else await self.topology_analyzer.analyze_from_eveng(lab_path)
+        )
+        status.stage = "generating"
+        status.message = "LLM generating fault intent..."
+        self._update_status(status)
+        scenario = await self.fault_generator.generate(
+            graph, campaign_id, fault_hint, additional_context
+        )
+        scenario.campaign_id = campaign_id
+        scenario.lab_path = lab_path or image_path
+        scenario_id = await (await get_fgs_db()).save_scenario(scenario.to_dict())
+        scenario.scenario_id = scenario_id
+        status.stage = "awaiting_injection_approval"
+        status.scenario_id = scenario_id
+        status.message = (
+            f"Fault proposal ready: {scenario.fault_type} on {scenario.device}"
+        )
+        self._update_status(status)
+        return scenario
+
     async def run_campaign(
         self,
         lab_path: str,
