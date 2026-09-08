@@ -282,6 +282,7 @@ class AgentService:
         tool_monitor_mode: str = "legacy",
         enabled_subagents: Optional[Set[str]] = None,
         mcp_server_config: Optional[List[Dict[str, Any]]] = None,
+        extra_lab_tools: Optional[List[Any]] = None,
     ) -> Any:
         """
         Retrieve or lazily create a session-isolated agent instance.
@@ -334,6 +335,7 @@ class AgentService:
             "subagent_prompt_fingerprint": subagent_prompt_fingerprint,
             "enabled_subagents": enabled_subagents_key,
             "mcp_server_config_fingerprint": mcp_server_config_key,
+            "has_request_scoped_lab_tools": bool(extra_lab_tools),
             "router_enabled": target_router_enabled,
             "routing_bias": target_routing_bias,
             "intelligent_analyzer": target_intelligent_analyzer,
@@ -395,6 +397,7 @@ class AgentService:
             subagent_prompt_overrides=target_subagent_prompts,
             enabled_subagents=enabled_subagents,
             mcp_server_config=mcp_server_config,
+            extra_lab_tools=extra_lab_tools,
         )
 
         self._agent_instances[session_id] = agent_instance
@@ -441,6 +444,7 @@ class AgentService:
         tool_monitor_mode: str = "legacy",
         enabled_subagents: Optional[Set[str]] = None,
         mcp_server_config: Optional[List[Dict[str, Any]]] = None,
+        extra_lab_tools: Optional[List[Any]] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """
         Stream agent response for a user message with session-isolated model and RBAC.
@@ -500,6 +504,7 @@ class AgentService:
             subagent_prompt_overrides=subagent_prompt_overrides,
             enabled_subagents=enabled_subagents,
             mcp_server_config=mcp_server_config,
+            extra_lab_tools=extra_lab_tools,
             tool_monitor_mode=tool_monitor_mode,
         )
 
@@ -2582,6 +2587,7 @@ class AgentService:
         model_key: str,
         fault_hint: Optional[str] = None,
         additional_context: Optional[str] = None,
+        eveng_credentials: Optional[Dict[str, Any]] = None,
         status_callback: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Generate and persist an FGS proposal without executing commands."""
@@ -2602,12 +2608,14 @@ class AgentService:
             human_in_the_loop=False,
             status_callback=status_callback,
         )
-        scenario = await runner.prepare_campaign(
-            campaign_id,
-            lab_path=lab_path,
-            fault_hint=fault_hint,
-            additional_context=additional_context,
-        )
+        prepare_kwargs = {
+            "lab_path": lab_path,
+            "fault_hint": fault_hint,
+            "additional_context": additional_context,
+        }
+        if eveng_credentials is not None:
+            prepare_kwargs["eveng_credentials"] = eveng_credentials
+        scenario = await runner.prepare_campaign(campaign_id, **prepare_kwargs)
         logger.info(
             "FGS proposal prepared campaign=%s owner=%s scenario=%s",
             campaign_id,
@@ -2615,6 +2623,180 @@ class AgentService:
             scenario.scenario_id,
         )
         return self._redact_telemetry(scenario.to_dict(), max_chars=8_000)
+
+    async def fgs_run_lab_agent(
+        self,
+        *,
+        campaign_id: str,
+        scenario: Any,
+        authz: Any,
+        action: str,
+        model_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Run one approved FGS action through WorkerXY's net_lab_agent only."""
+        if action not in {"inject", "rollback"}:
+            raise ValueError("FGS lab action must be inject or rollback")
+        if not getattr(authz, "is_admin", False):
+            missing = []
+            if "net_lab_agent" not in getattr(authz, "allowed_subagents", set()):
+                missing.append("cap_subagent_net_lab_agent")
+            if "lab" not in getattr(authz, "allowed_tool_categories", set()):
+                missing.append("cap_tools_lab")
+            if "eve-ng" not in getattr(authz, "allowed_mcp_servers", set()):
+                missing.append("cap_mcp_eve-ng")
+            if missing:
+                raise PermissionError("FGS lab execution requires " + ", ".join(missing))
+
+        operation_session = f"fgs-lab-{campaign_id}-{scenario.scenario_id}-{action}"
+        requested_intent = scenario.injection_intent if action == "inject" else scenario.rollback_intent
+        operation_prompt = f"""Perform one approved FGS {action} operation.
+
+You MUST delegate this operation to the `net_lab_agent`; do not answer from
+general knowledge and do not delegate to any other agent. The lab agent must
+authenticate and inspect this exact lab and target node first. If the node is
+not running or has no console, stop and report the precondition failure; do not
+create, delete, start, stop, or alter topology.
+
+Campaign: {campaign_id}
+Lab path: {scenario.lab_path}
+Target node: {scenario.device}
+Approved {action} intent: {requested_intent}
+Original injection commands (rollback context): {scenario.injection_commands or []}
+
+Issue only commands needed for the approved intent, verify the resulting state,
+and make the delegated task report itself end with a JSON code block containing
+`success`, `commands`, and `reason`. Set success to false if any preflight or
+tool operation fails."""
+        controller_prompt = """You are the controlled FGS lab-action router. Delegate every request to net_lab_agent. Never claim an EVE-NG action completed without tool evidence. Do not use any other subagent. After the delegated task returns, preserve its structured FGS result in your final response."""
+        response_parts: list[str] = []
+        tool_events: list[dict[str, Any]] = []
+        errors: list[str] = []
+        from langchain_core.tools import tool
+        from net_lab_mcp_server import (
+            eveng_describe_lab,
+            eveng_list_nodes,
+            eveng_send_commands,
+            eveng_server_status,
+        )
+
+        # These wrappers deliberately retain the standard EVE tool names and
+        # schemas.  Unlike the shared localhost:8001 MCP process, they execute
+        # within this campaign's ContextVar credential scope.
+        @tool("eveng_server_status")
+        async def scoped_eveng_server_status() -> str:
+            """Return EVE-NG server status using this campaign's profile."""
+            return await eveng_server_status()
+
+        @tool("eveng_describe_lab")
+        async def scoped_eveng_describe_lab(lab_path: str) -> str:
+            """Read EVE-NG metadata for one lab path."""
+            return await eveng_describe_lab(lab_path)
+
+        @tool("eveng_list_nodes")
+        async def scoped_eveng_list_nodes(lab_path: str) -> str:
+            """List nodes in one EVE-NG lab."""
+            return await eveng_list_nodes(lab_path)
+
+        @tool("eveng_send_commands")
+        async def scoped_eveng_send_commands(
+            lab_path: str, node_name: str, commands: list[str]
+        ) -> str:
+            """Send approved console commands to a named EVE-NG lab node."""
+            return await eveng_send_commands(lab_path, node_name, commands)
+
+        async for chunk in self.stream_response(
+            operation_prompt,
+            operation_session,
+            main_model=model_key,
+            authz=authz,
+            custom_system_prompt=controller_prompt,
+            router_enabled=False,
+            enabled_subagents={"net_lab_agent"},
+            # Do not load the globally configured EVE MCP process for FGS. It
+            # cannot receive a per-campaign credential context. The wrappers
+            # above are injected only into net_lab_agent.
+            mcp_server_config=[],
+            extra_lab_tools=[
+                scoped_eveng_server_status,
+                scoped_eveng_describe_lab,
+                scoped_eveng_list_nodes,
+                scoped_eveng_send_commands,
+            ],
+        ):
+            kind = chunk.get("type")
+            if kind == "model" and chunk.get("content"):
+                response_parts.append(str(chunk["content"]))
+            elif kind == "tool":
+                tool_events.append({
+                    "name": str(chunk.get("metadata", {}).get("tool_name", "unknown")),
+                    # The delegated `task` result is the subagent's final
+                    # report. Preserve enough of it for its structured result
+                    # and verification evidence to survive the FGS boundary.
+                    "content": str(chunk.get("content", ""))[:12_000],
+                })
+            elif kind == "error":
+                errors.append(str(chunk.get("content", "FGS lab-agent execution failed")))
+
+        response = "".join(response_parts).strip()
+        delegated_reports = [
+            event["content"] for event in tool_events
+            if event["name"] == "task" and event["content"]
+        ]
+        report_text = "\n".join([response, *delegated_reports]).strip()
+        commands: list[str] = []
+        reported_success = False
+
+        # A task delegation emits the subagent's final response as the `task`
+        # tool output, not necessarily as a top-level model event. Parse both
+        # locations so valid rollback evidence is not discarded.
+        json_matches = re.findall(r"```json\s*(\{.*?\})\s*```", report_text, re.DOTALL)
+        if json_matches:
+            try:
+                report = json.loads(json_matches[-1])
+                reported_success = report.get("success") is True
+                commands = [str(command) for command in report.get("commands", []) if str(command).strip()]
+            except (json.JSONDecodeError, AttributeError):
+                errors.append("net_lab_agent returned invalid FGS JSON")
+        else:
+            # Backward-compatible fallback for the existing net_lab_agent
+            # report format. It remains evidence based: a console command tool,
+            # listed commands, and a verification section are all required.
+            command_section = re.search(
+                r"(?:Exact )?commands(?: issued| used)?[^\n]*:\s*(.*?)(?=\n\s*\d+\)|\Z)",
+                report_text,
+                re.IGNORECASE | re.DOTALL,
+            )
+            if command_section:
+                commands = [
+                    match.strip()
+                    for match in re.findall(r"^\s*[-*]\s+(.+?)\s*$", command_section.group(1), re.MULTILINE)
+                    if match.strip()
+                ]
+            has_console_evidence = any(event["name"] == "eveng_send_commands" for event in tool_events)
+            has_verification_evidence = bool(re.search(
+                r"\bverification(?:\s+outputs?|\s+result)?\b|\bverified\b|\bup\s+up\b",
+                report_text,
+                re.IGNORECASE,
+            ))
+            reported_success = bool(commands) and has_console_evidence and has_verification_evidence
+            if not reported_success:
+                errors.append("net_lab_agent did not return structured completion or sufficient verified fallback evidence")
+        evidence = "\n".join(
+            [f"[tool:{event['name']}] {event['content']}" for event in tool_events] + [response]
+        ).strip()
+        success = reported_success and bool(commands) and bool(tool_events) and not errors
+        if not success and not errors:
+            errors.append("net_lab_agent did not provide verified tool-backed completion")
+        logger.info(
+            "FGS lab-agent action campaign=%s action=%s success=%s tools=%s",
+            campaign_id, action, success, [event["name"] for event in tool_events],
+        )
+        return {
+            "success": success,
+            "commands": commands,
+            "transcript": evidence[:12_000],
+            "error": "; ".join(errors)[:4_000] if errors else "",
+        }
 
     async def fgs_execute_prepared_campaign(
         self,
@@ -2627,7 +2809,10 @@ class AgentService:
         model_key: str,
         additional_context: Optional[str] = None,
         auto_rollback: bool = True,
+        eveng_credentials: Optional[Dict[str, Any]] = None,
         status_callback: Optional[Any] = None,
+        pause_after_injection: bool = False,
+        resume_after_injection: bool = False,
     ) -> Dict[str, Any]:
         """Execute an explicitly approved proposal under the caller's scope."""
         capabilities = set(getattr(authz, "capability_ids", set()))
@@ -2639,7 +2824,7 @@ class AgentService:
             raise PermissionError("FGS execution requires cap_fgs_injection_approver")
         if not getattr(authz, "is_admin", False) and campaign_owner != authz.username:
             raise PermissionError("FGS campaign owner scope does not match the caller")
-        from evaluator.orchestrator.campaign_runner import CampaignRunner
+        from evaluator.orchestrator.campaign_runner import CampaignPausedForVerification, CampaignRunner
         llm = self.get_llm_for_model(model_key)
         runner = CampaignRunner(
             generator_llm=llm,
@@ -2647,16 +2832,19 @@ class AgentService:
             human_in_the_loop=False,
             status_callback=status_callback,
         )
-        result = await runner.execute_prepared_campaign(
-            campaign_id,
-            scenario_id,
-            agent_service=self,
-            session_id=session_id,
-            authz=authz,
-            campaign_owner=campaign_owner,
-            additional_context=additional_context,
-            auto_rollback=auto_rollback,
-        )
+        execute_kwargs = {
+            "agent_service": self, "session_id": session_id, "authz": authz,
+            "campaign_owner": campaign_owner, "additional_context": additional_context,
+            "auto_rollback": auto_rollback, "model_key": model_key,
+        }
+        if eveng_credentials is not None:
+            execute_kwargs["eveng_credentials"] = eveng_credentials
+        execute_kwargs["pause_after_injection"] = pause_after_injection
+        execute_kwargs["resume_after_injection"] = resume_after_injection
+        try:
+            result = await runner.execute_prepared_campaign(campaign_id, scenario_id, **execute_kwargs)
+        except CampaignPausedForVerification as paused:
+            return {"paused_for_verification": True, "injection_transcript": paused.transcript[:12_000], "injection_commands": paused.commands}
         return self._redact_telemetry({
             "campaign_id": result.campaign_id,
             "scenario_id": result.scenario_id,
@@ -2677,6 +2865,7 @@ class AgentService:
         *,
         campaign_owner: str,
         model_key: str,
+        eveng_credentials: Optional[Dict[str, Any]] = None,
         status_callback: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Run a separately authorized recovery rollback for a campaign."""
@@ -2697,9 +2886,8 @@ class AgentService:
             human_in_the_loop=False,
             status_callback=status_callback,
         )
-        result = await runner.rollback_prepared_campaign(
-            campaign_id,
-            scenario_id,
-            agent_service=self,
-        )
+        rollback_kwargs = {"agent_service": self, "authz": authz, "model_key": model_key}
+        if eveng_credentials is not None:
+            rollback_kwargs["eveng_credentials"] = eveng_credentials
+        result = await runner.rollback_prepared_campaign(campaign_id, scenario_id, **rollback_kwargs)
         return self._redact_telemetry(result, max_chars=8_000)

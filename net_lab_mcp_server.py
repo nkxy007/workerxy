@@ -15,7 +15,8 @@ Environment variables required:
   EVE_NG_PASSWORD    API password  (default: eve)
   EVE_NG_PORT        HTTP port     (default: 80)
   EVE_NG_PROTOCOL    http | https  (default: http)
-  EVE_NG_VERIFY_SSL  true | false  (default: false)
+  EVE_NG_SSL_VERIFY  true | false  (default: false)
+  EVE_NG_VERIFY_SSL  legacy alias for EVE_NG_SSL_VERIFY
 
 Usage:
   pip install fastmcp httpx
@@ -26,8 +27,11 @@ import os
 import json
 import asyncio
 import logging
-from typing import Optional
-from urllib.parse import quote
+from contextlib import contextmanager
+from contextvars import ContextVar
+from hashlib import sha256
+from typing import Any, Optional
+from urllib.parse import quote_plus
 import traceback
 
 import httpx
@@ -58,7 +62,30 @@ log = logging.getLogger("eveng-mcp")
 # ---------------------------------------------------------------------------
 # Credential resolution (never exposed to LLM context)
 # ---------------------------------------------------------------------------
+_credential_context: ContextVar[dict[str, str] | None] = ContextVar(
+    "eveng_credential_context", default=None
+)
+
+
+@contextmanager
+def eveng_credential_context(credentials: dict[str, Any] | None):
+    """Scope EVE-NG configuration to one async campaign without mutating env."""
+    clean = {
+        str(key): str(value)
+        for key, value in (credentials or {}).items()
+        if value is not None and str(key).startswith("EVE_NG_")
+    }
+    token = _credential_context.set(clean or None)
+    try:
+        yield
+    finally:
+        _credential_context.reset(token)
+
+
 def _cfg(key: str, default: str = "") -> str:
+    scoped = _credential_context.get()
+    if scoped and key in scoped:
+        return scoped[key]
     return os.environ.get(key, default)
 
 def _base_url() -> str:
@@ -70,54 +97,127 @@ def _base_url() -> str:
     return f"{proto}://{host}:{port}/api"
 
 def _ssl_verify() -> bool:
-    return _cfg("EVE_NG_VERIFY_SSL", "false").lower() == "true"
+    """Return the documented TLS setting, accepting the legacy alias too."""
+    configured = _cfg("EVE_NG_SSL_VERIFY", "")
+    if not configured:
+        configured = _cfg("EVE_NG_VERIFY_SSL", "false")
+    return configured.lower() == "true"
 
 def _encode_path(path: str) -> str:
-    """Encode a lab/folder path for EVE-NG API URLs.
-    Preserves slashes (EVE-NG needs them raw); only encodes spaces etc.
-    E.g.  '/test_lab.unl'  ->  '/test_lab.unl'
-          '/My Lab.unl'    ->  '/My%20Lab.unl'
-    """
+    """Normalize a lab path exactly as WorkerXY's supported EVE client does."""
     if not path.startswith('/'):
         path = '/' + path
-    return quote(path, safe="/:@!$&'()*+,;=")
+    normalized = Path(path).resolve().with_suffix(".unl")
+    return "/" + "/".join(quote_plus(part) for part in normalized.parts[1:])
 
 # ---------------------------------------------------------------------------
 # Shared HTTP session with EVE-NG cookie auth
 # ---------------------------------------------------------------------------
-_session: Optional[httpx.AsyncClient] = None
+_sessions: dict[str, httpx.AsyncClient] = {}
 _session_lock = asyncio.Lock()
 
+
+def _session_key() -> str:
+    values = "\x00".join(
+        _cfg(key, default)
+        for key, default in (
+            ("EVE_NG_PROTOCOL", "http"), ("EVE_NG_HOST", ""),
+            ("EVE_NG_PORT", "80"), ("EVE_NG_USERNAME", "admin"),
+            ("EVE_NG_PASSWORD", "eve"),
+            ("EVE_NG_SSL_VERIFY", _cfg("EVE_NG_VERIFY_SSL", "false")),
+        )
+    )
+    return sha256(values.encode()).hexdigest()
+
 async def _get_session() -> httpx.AsyncClient:
-    global _session
+    key = _session_key()
     async with _session_lock:
-        if _session is None or _session.is_closed:
-            _session = httpx.AsyncClient(verify=_ssl_verify(), timeout=30)
-            await _login(_session)
-    return _session
+        client = _sessions.get(key)
+        if client is None or client.is_closed:
+            client = httpx.AsyncClient(
+                verify=_ssl_verify(),
+                timeout=30,
+                follow_redirects=True,
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                },
+            )
+            await _login(client)
+            _sessions[key] = client
+    return client
 
 async def _login(client: httpx.AsyncClient) -> None:
     url = f"{_base_url()}/auth/login"
     payload = {
         "username": _cfg("EVE_NG_USERNAME", "admin"),
         "password": _cfg("EVE_NG_PASSWORD", "eve"),
-        "html5": "-1",
+        "html5": -1,
     }
-    r = await client.post(url, json=payload)
-    r.raise_for_status()
-    log.info("EVE-NG session established")
+    # Keep the same JSON wire contract as utils.eveng_helper.EvengClient.
+    r = await client.post(url, content=json.dumps(payload))
+    _raise_for_eveng_error(r, operation="EVE-NG login")
+
+    # EVE-NG permits a single active login for a user. Verify that the cookie
+    # issued by this login is usable before a lab operation consumes it.
+    session_check = await client.get(f"{_base_url()}/auth")
+    _raise_for_eveng_error(session_check, operation="EVE-NG session verification")
+    log.info("EVE-NG session established and verified")
+
+
+class EvengAPIError(RuntimeError):
+    """An EVE-NG JSend API failure with a safe, actionable error message."""
+
+
+def _eveng_error_message(response: httpx.Response) -> str:
+    """Extract EVE-NG's JSend message without logging credentials or cookies."""
+    try:
+        payload = response.json()
+    except (json.JSONDecodeError, ValueError):
+        payload = None
+    if isinstance(payload, dict):
+        message = str(payload.get("message") or payload.get("status") or "")
+        code = payload.get("code")
+        if message:
+            return f"{code if code is not None else response.status_code}: {message}"
+    body = response.text.strip().replace("\n", " ")
+    return f"{response.status_code}: {body[:500] or response.reason_phrase}"
+
+
+def _raise_for_eveng_error(response: httpx.Response, *, operation: str) -> None:
+    if response.is_success:
+        return
+    raise EvengAPIError(f"{operation} failed: {_eveng_error_message(response)}")
+
+
+def _requires_session_refresh(method: str, response: httpx.Response) -> bool:
+    """Return whether a failed read is safe to retry after a fresh EVE login.
+
+    EVE-NG documents expired/replaced sessions as 400/401 and can return 412
+    from authorization before a lab route is evaluated. Never retry mutations.
+    """
+    return method.upper() in {"GET", "HEAD"} and response.status_code in {400, 401, 412}
 
 async def _api(method: str, path: str, **kwargs) -> dict:
-    """Thin wrapper — re-authenticates once on 401."""
+    """Call EVE-NG with verified cookie auth and one safe stale-session retry."""
     client = await _get_session()
     url = f"{_base_url()}{path}"
     r = await client.request(method, url, **kwargs)
-    if r.status_code == 401:
-        log.info("Session expired — re-authenticating")
+    if _requires_session_refresh(method, r):
+        log.warning(
+            "EVE-NG read request rejected with status=%s; refreshing session once path=%s",
+            r.status_code,
+            path,
+        )
         await _login(client)
         r = await client.request(method, url, **kwargs)
-    r.raise_for_status()
-    return r.json()
+    _raise_for_eveng_error(r, operation=f"EVE-NG {method.upper()} {path}")
+    try:
+        return r.json()
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise EvengAPIError(
+            f"EVE-NG {method.upper()} {path} returned a non-JSON response"
+        ) from exc
 
 # ---------------------------------------------------------------------------
 # FastMCP app
@@ -185,11 +285,11 @@ async def eveng_set_env_var(key: str, value: str) -> str:
     os.environ[key] = value
     
     # Reset httpx cache to pick up new creds on next use
-    global _session
     async with _session_lock:
-        if _session and not _session.is_closed:
-            await _session.aclose()
-        _session = None
+        for client in _sessions.values():
+            if not client.is_closed:
+                await client.aclose()
+        _sessions.clear()
         
     result = f"Environment variable {key} set to {value} successfully. Client will re-initialize on next use."
     log.debug(f"Tool eveng_set_env_var output: {result}")

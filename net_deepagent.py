@@ -491,6 +491,7 @@ async def create_network_agent(
     design_model_name: str = "gpt-5.1",
     custom_system_prompt: Optional[str] = None,
     extra_tools: List[Any] = [],
+    extra_lab_tools: Optional[List[Any]] = None,
     tool_wrapper: Optional[Callable[[List[Any]], List[Any]]] = None,
     custom_middlewares: List[Any] = None,
     use_hashicorp: bool = False,
@@ -694,6 +695,14 @@ async def create_network_agent(
         f"lab={len(lab_tools)}, servicenow={len(servicenow_tools)}, jira={len(jira_tools)}, "
         f"main_agent_tools={len(main_agent_tools)}"
     )
+
+    # FGS supplies a small, request-scoped EVE-NG tool set here.  These tools
+    # run in-process so a campaign credential context is never lost at the
+    # boundary to the shared streamable-HTTP MCP server.
+    if extra_lab_tools:
+        tools.extend(extra_lab_tools)
+        lab_tools.extend(extra_lab_tools)
+        logger.info("Added %d request-scoped lab tool(s) to net_lab_agent", len(extra_lab_tools))
 
     # Add extra tools if provided (e.g. A2A communicate_with_* tools).
     # These must be added to BOTH main_agent_tools (so the main LLM can see them)

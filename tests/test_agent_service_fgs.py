@@ -111,9 +111,10 @@ async def test_fgs_execution_requires_approver_and_forwards_scoped_context():
     assert value["rollback_succeeded"] is True
     runner.execute_prepared_campaign.assert_awaited_once_with(
         "campaign-1", "scenario-1", agent_service=service,
-        session_id="session-a", authz=authz, campaign_owner="alice", additional_context=None,
-        auto_rollback=True,
-    )
+            session_id="session-a", authz=authz, campaign_owner="alice", additional_context=None,
+            auto_rollback=True, model_key="model-a", pause_after_injection=False,
+            resume_after_injection=False,
+        )
 
     authz.capability_ids = {"cap_fgs_campaign_creator"}
     with pytest.raises(PermissionError, match="cap_fgs_injection_approver"):
@@ -146,10 +147,92 @@ async def test_fgs_recovery_requires_dedicated_capability_and_owner_scope():
         )
     assert result["rollback_succeeded"] is True
     runner.rollback_prepared_campaign.assert_awaited_once_with(
-        "campaign-1", "scenario-1", agent_service=service
+        "campaign-1", "scenario-1", agent_service=service, authz=authz,
+        model_key="model-a",
     )
     with pytest.raises(PermissionError, match="owner scope"):
         await service.fgs_rollback_prepared_campaign(
             "campaign-1", "scenario-1", authz,
             campaign_owner="bob", model_key="model-a",
         )
+
+
+@pytest.mark.asyncio
+async def test_fgs_lab_action_uses_only_net_lab_agent_and_requires_tool_evidence():
+    from services.agent_service import AgentService
+
+    calls = []
+
+    async def fake_stream_response(*args, **kwargs):
+        calls.append((args, kwargs))
+        yield {"type": "tool", "content": "console verified", "metadata": {"tool_name": "task"}}
+        yield {"type": "model", "content": "```json\n{\"success\":true,\"commands\":[\"shutdown\"],\"reason\":\"verified\"}\n```", "metadata": {}}
+
+    service = object.__new__(AgentService)
+    service.stream_response = fake_stream_response
+    authz = MagicMock()
+    authz.is_admin = False
+    authz.allowed_subagents = {"net_lab_agent"}
+    authz.allowed_tool_categories = {"lab"}
+    authz.allowed_mcp_servers = {"eve-ng"}
+    scenario = MagicMock(
+        scenario_id="scenario-1", lab_path="/Lab.unl", device="R1",
+        injection_intent="Shut Gi0/0", rollback_intent="Restore Gi0/0",
+        injection_commands=[],
+    )
+
+    result = await service.fgs_run_lab_agent(
+        campaign_id="campaign-1", scenario=scenario, authz=authz,
+        action="inject", model_key="model-a",
+    )
+
+    assert result["success"] is True
+    assert result["commands"] == ["shutdown"]
+    assert calls[0][1]["enabled_subagents"] == {"net_lab_agent"}
+    assert calls[0][1]["router_enabled"] is False
+    assert calls[0][1]["mcp_server_config"] == []
+    assert [tool.name for tool in calls[0][1]["extra_lab_tools"]] == [
+        "eveng_server_status",
+        "eveng_describe_lab",
+        "eveng_list_nodes",
+        "eveng_send_commands",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_fgs_rollback_accepts_verified_delegated_task_report_without_top_level_json():
+    from services.agent_service import AgentService
+
+    async def fake_stream_response(*args, **kwargs):
+        yield {"type": "tool", "content": "R1# no shutdown\nLoopback1 up up", "metadata": {"tool_name": "eveng_send_commands"}}
+        yield {
+            "type": "tool",
+            "content": """Report: approved rollback completed
+Exact commands issued:
+- configure terminal
+- interface Loopback1
+- no shutdown
+- end
+
+Verification outputs:
+Loopback1 is up up and the running configuration no longer contains shutdown.
+""",
+            "metadata": {"tool_name": "task"},
+        }
+
+    service = object.__new__(AgentService)
+    service.stream_response = fake_stream_response
+    authz = MagicMock(is_admin=True)
+    scenario = MagicMock(
+        scenario_id="scenario-1", lab_path="/Lab.unl", device="R1",
+        injection_intent="Shut Loopback1", rollback_intent="Restore Loopback1",
+        injection_commands=["shutdown"],
+    )
+
+    result = await service.fgs_run_lab_agent(
+        campaign_id="campaign-1", scenario=scenario, authz=authz,
+        action="rollback", model_key="model-a",
+    )
+
+    assert result["success"] is True
+    assert result["commands"] == ["configure terminal", "interface Loopback1", "no shutdown", "end"]

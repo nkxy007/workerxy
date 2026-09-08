@@ -19,8 +19,18 @@ from evaluator.generator.scenario_builder import FaultScenario
 from evaluator.injector.injector_agent import FaultInjectorAgent
 from evaluator.evaluator.evaluator_agent import EvaluatorAgent
 from evaluator.fgs_db import get_fgs_db
+from net_lab_mcp_server import eveng_credential_context
 
 logger = logging.getLogger(__name__)
+
+
+class CampaignPausedForVerification(RuntimeError):
+    """Injection completed; an external durable controller must decide next steps."""
+
+    def __init__(self, transcript: str, commands: list[str]) -> None:
+        super().__init__("Campaign is awaiting post-injection human verification")
+        self.transcript = transcript
+        self.commands = commands
 
 
 @dataclass
@@ -89,6 +99,7 @@ class CampaignRunner:
         image_path: Optional[str] = None,
         fault_hint: Optional[str] = None,
         additional_context: Optional[str] = None,
+        eveng_credentials: Optional[Dict[str, Any]] = None,
     ) -> FaultScenario:
         """Analyze topology and persist a proposal without injecting a fault."""
         if not lab_path and not image_path:
@@ -97,17 +108,18 @@ class CampaignRunner:
         status.stage = "analyzing"
         status.message = "Analyzing topology..."
         self._update_status(status)
-        graph = (
-            await self.topology_analyzer.analyze_from_image(image_path)
-            if image_path
-            else await self.topology_analyzer.analyze_from_eveng(lab_path)
-        )
-        status.stage = "generating"
-        status.message = "LLM generating fault intent..."
-        self._update_status(status)
-        scenario = await self.fault_generator.generate(
-            graph, campaign_id, fault_hint, additional_context
-        )
+        with eveng_credential_context(eveng_credentials):
+            graph = (
+                await self.topology_analyzer.analyze_from_image(image_path)
+                if image_path
+                else await self.topology_analyzer.analyze_from_eveng(lab_path)
+            )
+            status.stage = "generating"
+            status.message = "LLM generating fault intent..."
+            self._update_status(status)
+            scenario = await self.fault_generator.generate(
+                graph, campaign_id, fault_hint, additional_context
+            )
         scenario.campaign_id = campaign_id
         scenario.lab_path = lab_path or image_path
         scenario_id = await (await get_fgs_db()).save_scenario(scenario.to_dict())
@@ -131,6 +143,10 @@ class CampaignRunner:
         campaign_owner: str,
         additional_context: Optional[str] = None,
         auto_rollback: bool = True,
+        model_key: Optional[str] = None,
+        eveng_credentials: Optional[Dict[str, Any]] = None,
+        pause_after_injection: bool = False,
+        resume_after_injection: bool = False,
     ) -> CampaignResult:
         """Execute one approved proposal and guarantee a rollback attempt."""
         if not auto_rollback:
@@ -141,27 +157,39 @@ class CampaignRunner:
             raise ValueError("Prepared FGS scenario was not found for this campaign")
         scenario = FaultScenario.from_dict(scenario_data)
         status = CampaignStatus(campaign_id=campaign_id, scenario_id=scenario_id)
-        injector = FaultInjectorAgent(agent_service=agent_service, llm=self.injector_llm)
-        injection_attempted = False
+        injector = FaultInjectorAgent(
+            agent_service=agent_service, authz=authz,
+            campaign_id=campaign_id, model_key=model_key,
+        )
+        injection_attempted = bool(resume_after_injection)
+        defer_rollback = False
         rollback_succeeded: Optional[bool] = None
         rollback_transcript = ""
         result: Optional[CampaignResult] = None
         try:
-            status.stage = "injecting"
-            status.message = f"Injecting approved fault on {scenario.device}..."
-            self._update_status(status)
-            # From this point onward a tool may have changed the device even if
-            # the injector later returns malformed output or raises.
-            injection_attempted = True
-            success, transcript, commands_used = await injector.execute(scenario)
-            if not success:
-                raise RuntimeError(f"Fault injection failed: {transcript}")
-            scenario.injection_commands = commands_used
-            await fgs_db.update_scenario_execution(
-                scenario_id,
-                injection_commands=commands_used,
-                injected_at=datetime.now(timezone.utc).isoformat(),
-            )
+          with eveng_credential_context(eveng_credentials):
+            if not resume_after_injection:
+                status.stage = "injecting"
+                status.message = f"Injecting approved fault on {scenario.device}..."
+                self._update_status(status)
+                # From this point onward a tool may have changed the device even if
+                # the injector later returns malformed output or raises.
+                injection_attempted = True
+                success, transcript, commands_used = await injector.execute(scenario)
+                if not success:
+                    raise RuntimeError(f"Fault injection failed: {transcript}")
+                scenario.injection_commands = commands_used
+                await fgs_db.update_scenario_execution(
+                    scenario_id,
+                    injection_commands=commands_used,
+                    injected_at=datetime.now(timezone.utc).isoformat(),
+                )
+                if pause_after_injection:
+                    defer_rollback = True
+                    status.stage = "awaiting_post_injection_verification"
+                    status.message = "Fault injected; awaiting authorized human verification"
+                    self._update_status(status)
+                    raise CampaignPausedForVerification(transcript, commands_used)
 
             status.stage = "running_agent"
             status.message = "NOC agent is investigating the injected fault..."
@@ -220,16 +248,19 @@ class CampaignRunner:
                 run_data=run_data or {},
             )
         finally:
-            if injection_attempted:
+            if injection_attempted and not defer_rollback:
                 status.stage = "rolling_back"
                 status.message = "Rolling back the injected fault..."
                 self._update_status(status)
-                rollback_task = asyncio.create_task(injector.rollback(scenario))
-                try:
-                    rollback_succeeded, rollback_transcript = await asyncio.shield(rollback_task)
-                except asyncio.CancelledError:
-                    rollback_succeeded, rollback_transcript = await rollback_task
-                    raise
+                # Recovery must use the same lab identity as injection.  Do not
+                # fall back to a process-wide EVE-NG configuration here.
+                with eveng_credential_context(eveng_credentials):
+                    rollback_task = asyncio.create_task(injector.rollback(scenario))
+                    try:
+                        rollback_succeeded, rollback_transcript = await asyncio.shield(rollback_task)
+                    except asyncio.CancelledError:
+                        rollback_succeeded, rollback_transcript = await rollback_task
+                        raise
 
         if result is None:
             raise RuntimeError("FGS execution ended without an evaluation result")
@@ -250,6 +281,9 @@ class CampaignRunner:
         scenario_id: str,
         *,
         agent_service,
+        authz: Any,
+        model_key: Optional[str] = None,
+        eveng_credentials: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Run an explicitly requested recovery rollback for one proposal."""
         fgs_db = await get_fgs_db()
@@ -261,8 +295,12 @@ class CampaignRunner:
         status.stage = "rolling_back"
         status.message = f"Running explicit recovery rollback on {scenario.device}..."
         self._update_status(status)
-        injector = FaultInjectorAgent(agent_service=agent_service, llm=self.injector_llm)
-        success, transcript = await injector.rollback(scenario)
+        injector = FaultInjectorAgent(
+            agent_service=agent_service, authz=authz,
+            campaign_id=campaign_id, model_key=model_key,
+        )
+        with eveng_credential_context(eveng_credentials):
+            success, transcript = await injector.rollback(scenario)
         status.stage = "recovered" if success else "recovery_failed"
         status.message = (
             "Recovery rollback was verified"
@@ -286,9 +324,16 @@ class CampaignRunner:
         session_id: Optional[str] = None,
         fault_hint: Optional[str] = None,
         additional_context: Optional[str] = None,
+        authz: Any = None,
+        model_key: Optional[str] = None,
     ) -> CampaignResult:
         campaign_id = str(uuid.uuid4())
         status = CampaignStatus(campaign_id=campaign_id)
+        if authz is None:
+            # Preserve the local Streamlit single-user entry point while still
+            # using the same WorkerXY lab-agent boundary as the NOC flow.
+            from rbac import get_admin_resource_set
+            authz = get_admin_resource_set(username="streamlit")
 
         try:
             # ── Stage 1: Topology Analysis ────────────────────────────────
@@ -326,11 +371,11 @@ class CampaignRunner:
             status.message = f"Agent injecting fault on {scenario.device}..."
             self._update_status(status)
 
-            # Build the injector agent with the pre-resolved LLM so it uses the
-            # same model the user selected in the UI (not the service default).
             self.fault_injector_agent = FaultInjectorAgent(
                 agent_service=agent_service,
-                llm=self.injector_llm,
+                authz=authz,
+                campaign_id=campaign_id,
+                model_key=model_key,
             )
             success, transcript, commands_used = await self.fault_injector_agent.execute(scenario)
 

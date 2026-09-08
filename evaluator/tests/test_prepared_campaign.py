@@ -110,7 +110,8 @@ async def test_explicit_recovery_rolls_back_only_the_persisted_campaign():
         patch("evaluator.orchestrator.campaign_runner.FaultInjectorAgent", return_value=injector),
     ):
         result = await runner.rollback_prepared_campaign(
-            "campaign-1", "scenario-1", agent_service=MagicMock()
+            "campaign-1", "scenario-1", agent_service=MagicMock(),
+            authz=SimpleNamespace(username="alice"),
         )
     assert result["rollback_succeeded"] is True
     injector.rollback.assert_awaited_once()
