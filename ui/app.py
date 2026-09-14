@@ -177,9 +177,8 @@ def get_agent_service():
     return service
 
 
-@st.cache_resource
 def start_voice_server(_agent_service):
-    """Start the aiohttp voice WebSocket server as a daemon thread (once)."""
+    """Start the aiohttp voice WebSocket server as a daemon thread (once per process)."""
     from ui.voice_server import start_server_thread
     return start_server_thread(_agent_service)
 
@@ -1587,9 +1586,15 @@ with st.sidebar:
     st.subheader("🎙️ Voice Settings")
     voice_model = st.selectbox(
         "Voice Model",
-        options=["models/gemini-3.1-flash-live-preview", "models/gemini-2.0-flash-exp"],
+        options=["gemini", "gpt-live-1", "gpt-realtime-mini", "gpt-realtime-2"],
+        format_func=lambda m: {
+            "gemini": "Gemini Live (Default)",
+            "gpt-live-1": "OpenAI GPT-Live-1 ✨",
+            "gpt-realtime-mini": "OpenAI gpt-realtime-mini",
+            "gpt-realtime-2": "OpenAI gpt-realtime-2",
+        }.get(m, m),
         index=0,
-        help="Select the model for real-time voice interaction"
+        help="Select the model provider for real-time voice interaction"
     )
     voice_mode = st.selectbox(
         "Voice Mode",
@@ -1609,7 +1614,7 @@ with st.sidebar:
 
     # ── Live Voice Interface ──────────────────────────────────────────
     st.subheader("🎤 Live Voice Interface")
-    st.caption("Real-time bidirectional voice chat powered by Gemini Live.")
+    st.caption("Real-time bidirectional voice chat with Live Delegation.")
 
     has_voice_cap = bool(
         active_authz is None
@@ -1639,7 +1644,7 @@ with st.sidebar:
             session_id=st.session_state.session_id,
             roles=active_authz.roles if active_authz else ["admin"],
         )
-        voice_url = f"http://{_server_host}:8765?session={st.session_state.session_id}&token={_voice_token}"
+        voice_url = f"http://{_server_host}:8765?session={st.session_state.session_id}&token={_voice_token}&provider={voice_model}"
         st.markdown(
             f'<a href="{voice_url}" target="_blank" style="text-decoration:none;">'
             '<button style="width:100%;padding:10px;border-radius:8px;border:none;'
@@ -3552,6 +3557,7 @@ def render_fgs_evaluator_tab():
             # the main Streamlit thread.  Background threads have no
             # ScriptRunContext and cannot READ from st.session_state safely.
             _session_id = st.session_state.get("session_id", None)
+            _authz = st.session_state.get("authz")
             logger.info(f"FGS │ Captured session_id={_session_id!r} for thread")
 
             def _run_campaign_thread():
@@ -3564,7 +3570,8 @@ def render_fgs_evaluator_tab():
                         agent_service=agent_service,
                         session_id=_session_id,
                         fault_hint=fault_hint if fault_hint else None,
-                        additional_context=additional_context if additional_context else None
+                        additional_context=additional_context if additional_context else None,
+                        authz=_authz,
                     ))
                     if result:
                         _fgs_shared["last_result"] = {

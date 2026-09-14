@@ -41,7 +41,7 @@ def get_server_secret_key(config_dir: Optional[Path] = None) -> bytes:
             logger.error(f"Failed to read secret key from {key_file}: {e}")
 
     # Generate and persist new server secret key
-    new_key = secrets.token_bytes(32)
+    new_key = secrets.token_hex(32).encode("utf-8")
     try:
         config_dir.mkdir(parents=True, exist_ok=True)
         key_file.write_bytes(new_key)

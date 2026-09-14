@@ -61,6 +61,28 @@ PORT = 8765
 _TASK_READY_TOKEN = "[TASK_READY]"
 _TASK_CANCELLED_TOKEN = "[TASK_CANCELLED]"
 _UI_COMMAND_READY_TOKEN = "[UI_COMMAND_READY]"
+_TASK_STATUS_TOKEN = "[CHECK_TASK_STATUS]"
+
+# Selectable voice character profiles across providers
+VOICE_PROFILES = {
+    "athena": {"gemini": "Aoede", "openai": "coral", "label": "Athena (Warm Female)"},
+    "nova": {"gemini": "Kore", "openai": "shimmer", "label": "Nova (Direct Female)"},
+    "atlas": {"gemini": "Fenrir", "openai": "echo", "label": "Atlas (Deep Male)"},
+    "echo": {"gemini": "Puck", "openai": "verse", "label": "Echo (Dynamic Male)"},
+    "orion": {"gemini": "Charon", "openai": "ash", "label": "Orion (Senior Engineer Male)"},
+}
+
+DEFAULT_VOICE_CHARACTER = "athena"
+
+
+def resolve_voice(voice_or_char: str, provider: str) -> str:
+    """Resolve a character profile name or raw voice name to the provider's voice identifier."""
+    key = (voice_or_char or "").strip().lower()
+    target_provider = "openai" if (provider.startswith("gpt") or provider.startswith("openai")) else "gemini"
+    if key in VOICE_PROFILES:
+        return VOICE_PROFILES[key].get(target_provider, VOICE_PROFILES[DEFAULT_VOICE_CHARACTER][target_provider])
+    # Return direct voice name if provided, or default profile voice
+    return voice_or_char or VOICE_PROFILES[DEFAULT_VOICE_CHARACTER][target_provider]
 
 # Global registry of active relays to persist across browser disconnects
 _ACTIVE_RELAYS = {}
@@ -140,15 +162,26 @@ def _ready_intent(text: str, interaction_mode: str) -> tuple[str | None, str | N
 # ---------------------------------------------------------------------------
 
 class GeminiLiveRelay:
-    def __init__(self, session_id: str, agent_service: Any, search_past: bool = False, authz: Any = None, interaction_mode: str = "network"):
+    def __init__(
+        self,
+        session_id: str,
+        agent_service: Any,
+        search_past: bool = False,
+        authz: Any = None,
+        interaction_mode: str = "network",
+        voice: str = DEFAULT_VOICE_CHARACTER,
+    ):
         self.session_id = session_id
         self.agent_service = agent_service
         self.authz = authz
         self.interaction_mode = interaction_mode
+        self.voice_character = voice
+        self.voice_name = resolve_voice(voice, "gemini")
         self._model = DEFAULT_MODEL
         self._search_past = search_past
         self._transcript_buffer: list[str] = []
         self._agent_task: Optional[asyncio.Task] = None
+        self._run_task: Optional[asyncio.Task] = None
         self._closed = False
         
         self.ws: Optional[web.WebSocketResponse] = None
@@ -169,6 +202,10 @@ class GeminiLiveRelay:
         self._closed = True
         self.ws = None
         self.browser_in_q.put_nowait(None)  # poison pill
+        if getattr(self, "_run_task", None) and not self._run_task.done():
+            self._run_task.cancel()
+        if getattr(self, "_agent_task", None) and not self._agent_task.done():
+            self._agent_task.cancel()
 
     async def _send_json(self, payload: dict):
         """Send a JSON frame to the browser if connected."""
@@ -184,24 +221,40 @@ class GeminiLiveRelay:
         system_prompt = voice_intake_prompt(self.interaction_mode)
         if self.transcript_history:
             history_str = "\n".join(self.transcript_history)
-            system_prompt += f"\n\n[SYSTEM NOTE: Your connection was reset due to timeout. Here is a transcript of the conversation so far. Resume the interaction exactly where you left off:]\n{history_str}"
+            system_prompt += f"\n\n[SYSTEM NOTE: Your connection was reset due to timeout. Here is a transcript of the conversation so far. Resume the interaction exactly where you left off in your consistent persona:]\n{history_str}"
 
         if self._search_past:
             system_prompt += "\n\n[SYSTEM NOTE: The user has enabled Past Session Search. If the user asks about a past conversation, you must output EXACTLY the token [SEARCH_SESSIONS] followed by a 1-5 word keyword search query. Do NOT output [TASK_READY]. Example: [SEARCH_SESSIONS] router IP address]"
 
-        return types.LiveConnectConfig(
-            response_modalities=["AUDIO"],
-            input_audio_transcription=types.AudioTranscriptionConfig(),
-            output_audio_transcription=types.AudioTranscriptionConfig(),
-            system_instruction=system_prompt,
-        )
+        speech_config = None
+        if hasattr(types, "SpeechConfig") and hasattr(types, "VoiceConfig") and hasattr(types, "PrebuiltVoiceConfig"):
+            try:
+                speech_config = types.SpeechConfig(
+                    voice_config=types.VoiceConfig(
+                        prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self.voice_name)
+                    )
+                )
+            except Exception as e:
+                logger.warning(f"Could not build speech_config for voice '{self.voice_name}': {e}")
+
+        config_kwargs = {
+            "response_modalities": ["AUDIO"],
+            "input_audio_transcription": types.AudioTranscriptionConfig(),
+            "output_audio_transcription": types.AudioTranscriptionConfig(),
+            "system_instruction": system_prompt,
+        }
+        if speech_config is not None:
+            config_kwargs["speech_config"] = speech_config
+
+        return types.LiveConnectConfig(**config_kwargs)
 
     async def run(self):
         """Open Gemini Live session and run send/receive loops in the background."""
         from google import genai
         from google.genai import types
 
-        api_key = os.environ.get("GEMINI_API_KEY")
+        from utils.credentials_helper import get_credential
+        api_key = get_credential("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
         if not api_key:
             logger.error("GEMINI_API_KEY not set")
             return
@@ -231,6 +284,9 @@ class GeminiLiveRelay:
                     # Raise any exceptions from the completed tasks
                     for d in done:
                         d.result()
+            except asyncio.CancelledError:
+                logger.info(f"[{self.session_id}] Gemini Live relay task cancelled.")
+                break
             except Exception as e:
                 err_msg = str(e)
                 if not self._closed:
@@ -376,8 +432,10 @@ class GeminiLiveRelay:
                         elif self.interaction_mode == "network" and "[SEARCH_SESSIONS]" in full_text:
                             query = full_text.split("[SEARCH_SESSIONS]", 1)[1].strip()
                             await self._dispatch_session_search(query)
+                        elif _TASK_STATUS_TOKEN in full_text:
+                            await self._handle_task_status_check()
                         elif _TASK_CANCELLED_TOKEN in full_text:
-                            await self._send_json({"type": "status", "state": "cancelled"})
+                            await self._handle_task_cancel()
 
         except Exception as e:
             if not self._closed:
@@ -415,6 +473,74 @@ class GeminiLiveRelay:
 
         self._agent_task = asyncio.create_task(_run())
 
+    # ── Task status / cancel helpers (shared by all relay classes) ────────────
+
+    async def _handle_task_status_check(self):
+        """Query TraceDB for current agent task status, steps, and artifacts."""
+        from services.trace_db import get_trace_db
+        from services.trace_listener import get_trace_listener
+
+        listener = get_trace_listener()
+        # Reverse-lookup: find trace_id associated with this session_id
+        trace_id = next(
+            (tid for tid, sid in listener._trace_session_map.items() if sid == self.session_id),
+            listener.active_trace_id,
+        )
+
+        if self._agent_task is None or self._agent_task.done():
+            status_msg = (
+                "No agent task is currently running. "
+                "The last task has completed or no task has been started yet."
+            )
+        else:
+            db = get_trace_db()
+            trace = await db.get_trace(trace_id) if trace_id else None
+            if trace:
+                spans = trace.get("spans", [])
+                last_span = spans[-1] if spans else None
+                last_agent = last_span.get("agent_name", "unknown") if last_span else "unknown"
+                span_count = len(spans)
+                artifact_names = [
+                    s.get("name") for s in spans
+                    if s.get("kind") == "artifact" and s.get("name")
+                ]
+                artifact_str = ", ".join(artifact_names) if artifact_names else "none yet"
+                status_msg = (
+                    f"The agent task is still running. "
+                    f"It has completed {span_count} internal steps so far. "
+                    f"The most recent active agent is: {last_agent}. "
+                    f"Artifacts produced so far: {artifact_str}."
+                )
+            else:
+                status_msg = "The agent task is running but no detailed status is available yet."
+
+        await self._inject_status_to_voice_model(status_msg)
+
+    async def _handle_task_cancel(self):
+        """Cancel the running agent asyncio.Task if one exists."""
+        if self._agent_task and not self._agent_task.done():
+            self._agent_task.cancel()
+            logger.info(f"[{self.session_id}] Agent task cancelled by voice model request.")
+            cancel_msg = "Understood. I have cancelled the running task. What would you like to do next?"
+        else:
+            cancel_msg = "There is no active task running to cancel."
+        await self._inject_status_to_voice_model(cancel_msg)
+        await self._send_json({"type": "status", "state": "cancelled"})
+
+    async def _inject_status_to_voice_model(self, status_msg: str):
+        """Inject a status message back into the Gemini Live session via browser_in_q."""
+        class _MockMsg:
+            def __init__(self, data):
+                self.type = WSMsgType.TEXT
+                self.data = data
+
+        await self.browser_in_q.put(_MockMsg(json.dumps({
+            "type": "system_prompt",
+            "text": f"[TASK STATUS UPDATE]: {status_msg}"
+        })))
+
+    # ── Agent dispatch ────────────────────────────────────────────────────────
+
     async def _dispatch_agent(self, task_description: str):
         logger.info(f"[{self.session_id}] Dispatching agent. Task: {task_description[:120]}")
         await self._send_json({"type": "status", "state": "agent_working", "task": task_description})
@@ -434,12 +560,14 @@ class GeminiLiveRelay:
                     "Please read this summary aloud to the user in a natural, conversational tone. "
                     f"Do not read out the code blocks, just summarize it:\n\n{result['text']}"
                 )
-                
+
                 await self.browser_in_q.put(_MockMsg(json.dumps({
                     "type": "system_prompt",
                     "text": prompt
                 })))
                 logger.info(f"[{self.session_id}] Agent complete.")
+            except asyncio.CancelledError:
+                logger.info(f"[{self.session_id}] Agent task was cancelled.")
             except Exception as e:
                 logger.error(f"[{self.session_id}] Agent error: {e}", exc_info=True)
                 await self._send_json({"type": "error", "message": f"Agent error: {e}"})
@@ -452,15 +580,27 @@ class GeminiLiveRelay:
 # ---------------------------------------------------------------------------
 
 class OpenAILiveRelay:
-    def __init__(self, session_id: str, agent_service: Any, model: str, search_past: bool = False, authz: Any = None, interaction_mode: str = "network"):
+    def __init__(
+        self,
+        session_id: str,
+        agent_service: Any,
+        model: str,
+        search_past: bool = False,
+        authz: Any = None,
+        interaction_mode: str = "network",
+        voice: str = DEFAULT_VOICE_CHARACTER,
+    ):
         self.session_id = session_id
         self.agent_service = agent_service
         self.authz = authz
         self.interaction_mode = interaction_mode
         self._model = model
+        self.voice_character = voice
+        self.voice_name = resolve_voice(voice, "openai")
         self._search_past = search_past
         self._transcript_buffer: list[str] = []
         self._agent_task: Optional[asyncio.Task] = None
+        self._run_task: Optional[asyncio.Task] = None
         self._closed = False
         
         self.ws: Optional[web.WebSocketResponse] = None
@@ -481,6 +621,10 @@ class OpenAILiveRelay:
         self._closed = True
         self.ws = None
         self.browser_in_q.put_nowait(None)
+        if getattr(self, "_run_task", None) and not self._run_task.done():
+            self._run_task.cancel()
+        if getattr(self, "_agent_task", None) and not self._agent_task.done():
+            self._agent_task.cancel()
 
     async def _send_json(self, payload: dict):
         if self.ws and not self.ws.closed:
@@ -495,15 +639,21 @@ class OpenAILiveRelay:
         
         if self.transcript_history:
             history_str = "\n".join(self.transcript_history)
-            instructions += f"\n\n[SYSTEM NOTE: Your connection was reset due to timeout. Here is a transcript of the conversation so far. Resume the interaction exactly where you left off:]\n{history_str}"
+            instructions += f"\n\n[SYSTEM NOTE: Your connection was reset due to timeout. Here is a transcript of the conversation so far. Resume the interaction exactly where you left off in your consistent persona:]\n{history_str}"
             
         if self._search_past:
             instructions += "\n\n[SYSTEM NOTE: The user has enabled Past Session Search. If the user asks about a past conversation, you must output EXACTLY the token [SEARCH_SESSIONS] followed by a 1-5 word keyword search query. Do NOT output [TASK_READY]. Example: [SEARCH_SESSIONS] router IP address]"
 
         session_config = {
             "type": "realtime",
-            "instructions": instructions
+            "instructions": instructions,
         }
+        if getattr(self, "voice_name", None):
+            session_config["audio"] = {
+                "output": {
+                    "voice": self.voice_name,
+                }
+            }
             
         return {
             "type": "session.update",
@@ -511,7 +661,12 @@ class OpenAILiveRelay:
         }
 
     async def run(self):
-        api_key = os.environ.get("OPENAI_API_KEY")
+        from utils.credentials_helper import get_credential
+        api_key = (
+            get_credential("OPENAI_API_KEY")
+            or get_credential("OPENAI_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+        )
         if not api_key:
             logger.error("OPENAI_API_KEY not set")
             return
@@ -538,6 +693,9 @@ class OpenAILiveRelay:
                         p.cancel()
                     for d in done:
                         d.result()
+            except asyncio.CancelledError:
+                logger.info(f"[{self.session_id}] OpenAI Live relay task cancelled.")
+                break
             except Exception as e:
                 if not self._closed:
                     # If gather breaks, we check if we should reconnect
@@ -619,6 +777,11 @@ class OpenAILiveRelay:
                         logger.error(f"[{self.session_id}] OpenAI returned error: {json.dumps(event)}")
                         await self._send_json({"type": "error", "message": error_data.get("message", "Unknown OpenAI Error")})
 
+                elif etype in ("input_audio_buffer.speech_started", "output_audio.interrupted"):
+                    logger.info(f"[{self.session_id}] OpenAI speech_started / user interruption detected")
+                    self._transcript_buffer.clear()
+                    await self._send_json({"type": "interrupted"})
+
                 elif etype == "response.output_audio.delta":
                     audio_b64 = event.get("delta", "")
                     if audio_b64:
@@ -663,8 +826,10 @@ class OpenAILiveRelay:
                         elif self.interaction_mode == "network" and "[SEARCH_SESSIONS]" in full_text:
                             query = full_text.split("[SEARCH_SESSIONS]", 1)[1].strip()
                             await self._dispatch_session_search(query)
+                        elif _TASK_STATUS_TOKEN in full_text:
+                            await self._handle_task_status_check()
                         elif _TASK_CANCELLED_TOKEN in full_text:
-                            await self._send_json({"type": "status", "state": "cancelled"})
+                            await self._handle_task_cancel()
 
         except Exception as e:
             if not self._closed:
@@ -697,6 +862,19 @@ class OpenAILiveRelay:
 
         self._agent_task = asyncio.create_task(_run())
 
+    async def _inject_status_to_voice_model(self, status_msg: str):
+        """Inject status into the OpenAI Realtime session via conversation.item.create."""
+        # We queue a system_prompt frame which _browser_to_openai picks up and forwards
+        class _MockMsg:
+            def __init__(self, data):
+                self.type = WSMsgType.TEXT
+                self.data = data
+
+        await self.browser_in_q.put(_MockMsg(json.dumps({
+            "type": "system_prompt",
+            "text": f"[TASK STATUS UPDATE]: {status_msg}"
+        })))
+
     async def _dispatch_agent(self, task_description: str):
         logger.info(f"[{self.session_id}] Dispatching agent. Task: {task_description[:120]}")
         await self._send_json({"type": "status", "state": "agent_working", "task": task_description})
@@ -716,15 +894,606 @@ class OpenAILiveRelay:
                     "Please read this summary aloud to the user in a natural, conversational tone. "
                     f"Do not read out the code blocks, just summarize it:\n\n{result['text']}"
                 )
-                
+
                 await self.browser_in_q.put(_MockMsg(json.dumps({
                     "type": "system_prompt",
                     "text": prompt
                 })))
 
                 logger.info(f"[{self.session_id}] Agent complete.")
+            except asyncio.CancelledError:
+                logger.info(f"[{self.session_id}] Agent task was cancelled (OpenAI relay).")
             except Exception as e:
                 logger.error(f"[{self.session_id}] Agent failed: {e}", exc_info=True)
+                await self._send_json({"type": "error", "message": f"Agent error: {e}"})
+
+        self._agent_task = asyncio.create_task(_run())
+
+    async def _handle_task_status_check(self):
+        """Query TraceDB for current agent task status, steps, and artifacts."""
+        from services.trace_db import get_trace_db
+        from services.trace_listener import get_trace_listener
+
+        listener = get_trace_listener()
+        trace_id = next(
+            (tid for tid, sid in listener._trace_session_map.items() if sid == self.session_id),
+            listener.active_trace_id,
+        )
+
+        if self._agent_task is None or self._agent_task.done():
+            status_msg = (
+                "No agent task is currently running. "
+                "The last task has completed or no task has been started yet."
+            )
+        else:
+            db = get_trace_db()
+            trace = await db.get_trace(trace_id) if trace_id else None
+            if trace:
+                spans = trace.get("spans", [])
+                last_span = spans[-1] if spans else None
+                last_agent = last_span.get("agent_name", "unknown") if last_span else "unknown"
+                span_count = len(spans)
+                artifact_names = [
+                    s.get("name") for s in spans
+                    if s.get("kind") == "artifact" and s.get("name")
+                ]
+                artifact_str = ", ".join(artifact_names) if artifact_names else "none yet"
+                status_msg = (
+                    f"The agent task is still running. "
+                    f"It has completed {span_count} internal steps so far. "
+                    f"The most recent active agent is: {last_agent}. "
+                    f"Artifacts produced so far: {artifact_str}."
+                )
+            else:
+                status_msg = "The agent task is running but no detailed status is available yet."
+
+        await self._inject_status_to_voice_model(status_msg)
+
+    async def _handle_task_cancel(self):
+        """Cancel the running agent asyncio.Task if one exists."""
+        if self._agent_task and not self._agent_task.done():
+            self._agent_task.cancel()
+            logger.info(f"[{self.session_id}] Agent task cancelled by voice model request (OpenAI relay).")
+            cancel_msg = "Understood. I have cancelled the running task. What would you like to do next?"
+        else:
+            cancel_msg = "There is no active task running to cancel."
+        await self._inject_status_to_voice_model(cancel_msg)
+        await self._send_json({"type": "status", "state": "cancelled"})
+
+
+# ---------------------------------------------------------------------------
+# GPT-Live-1 relay — Responses Delegation mode
+# ---------------------------------------------------------------------------
+
+class GPTLive1Relay:
+    """
+    Relay for OpenAI GPT-Live-1 using the Responses Delegation protocol.
+
+    Architecture:
+        Browser ↕ WebSocket relay
+            ↕  wss://api.openai.com/v1/live?model=gpt-live-1
+        GPT-Live-1 (voice frontend)
+            ↕  Responses Delegation → gpt-5.6-terra / gpt-5.6-luna (backend)
+    """
+
+    # Allowed delegation backend models
+    DELEGATION_MODELS = {"gpt-5.6-terra", "gpt-5.6-luna"}
+    DEFAULT_DELEGATION_MODEL = "gpt-5.6-terra"
+
+    def __init__(
+        self,
+        session_id: str,
+        agent_service: Any,
+        delegation_model: str = DEFAULT_DELEGATION_MODEL,
+        search_past: bool = False,
+        authz: Any = None,
+        interaction_mode: str = "network",
+        voice: str = DEFAULT_VOICE_CHARACTER,
+    ):
+        self.session_id = session_id
+        self.agent_service = agent_service
+        self.authz = authz
+        self.interaction_mode = interaction_mode
+        self._delegation_model = (
+            delegation_model if delegation_model in self.DELEGATION_MODELS
+            else self.DEFAULT_DELEGATION_MODEL
+        )
+        self.voice_character = voice
+        self.voice_name = resolve_voice(voice, "openai")
+        self._search_past = search_past
+        self._transcript_buffer: list[str] = []
+        self._agent_task: Optional[asyncio.Task] = None
+        self._run_task: Optional[asyncio.Task] = None
+        self._closed = False
+        self._live_ws = None  # GPT-Live-1 WebSocket connection
+
+        self.ws: Optional[web.WebSocketResponse] = None
+        self.browser_in_q: asyncio.Queue = asyncio.Queue()
+
+        self.transcript_history: list[str] = []
+        existing_msgs = self.agent_service.session_manager.get_messages(self.session_id)
+        for msg in existing_msgs:
+            if msg["role"] == "user":
+                self.transcript_history.append(f"User: {msg['content']}")
+            elif msg["role"] == "assistant":
+                self.transcript_history.append(f"Assistant: {msg['content']}")
+            elif msg["role"] == "system":
+                self.transcript_history.append(f"System: {msg['content']}")
+
+    def close(self):
+        self._closed = True
+        self.ws = None
+        self.browser_in_q.put_nowait(None)
+        if getattr(self, "_run_task", None) and not self._run_task.done():
+            self._run_task.cancel()
+        if getattr(self, "_agent_task", None) and not self._agent_task.done():
+            self._agent_task.cancel()
+
+    async def _send_json(self, payload: dict):
+        if self.ws and not self.ws.closed:
+            try:
+                await self.ws.send_json(payload)
+            except Exception:
+                pass
+
+    def _build_session_start(self) -> dict:
+        from ui.voice_intake_prompt import voice_intake_prompt
+        instructions = voice_intake_prompt(self.interaction_mode)
+
+        if self.transcript_history:
+            history_str = "\n".join(self.transcript_history)
+            instructions += (
+                "\n\n[SYSTEM NOTE: Your connection was reset due to timeout. "
+                "Here is a transcript of the conversation so far. "
+                f"Resume the interaction exactly where you left off in your consistent persona:]\n{history_str}"
+            )
+
+        if self._search_past:
+            instructions += (
+                "\n\n[SYSTEM NOTE: The user has enabled Past Session Search. "
+                "If the user asks about a past conversation, you must output EXACTLY the token "
+                "[SEARCH_SESSIONS] followed by a 1-5 word keyword search query. "
+                "Do NOT output [TASK_READY]. Example: [SEARCH_SESSIONS] router IP address]"
+            )
+
+        return {
+            "type": "session.start",
+            "event_id": f"start_{int(time.time() * 1000)}",
+            "session": {
+                "model": "gpt-live-1",
+                "instructions": instructions,
+                "audio": {
+                    "format": {"type": "audio/pcm", "rate": 24000},
+                    "output": {"voice": self.voice_name},
+                },
+                "delegation": {
+                    "type": "responses",
+                    "responses": {
+                        "model": self._delegation_model,
+                        "instructions": instructions,
+                    },
+                },
+            },
+        }
+
+    def _build_session_update(self) -> dict:
+        from ui.voice_intake_prompt import voice_intake_prompt
+        instructions = voice_intake_prompt(self.interaction_mode)
+
+        if self.transcript_history:
+            history_str = "\n".join(self.transcript_history)
+            instructions += (
+                "\n\n[SYSTEM NOTE: Your connection was reset due to timeout. "
+                "Here is a transcript of the conversation so far. "
+                f"Resume the interaction exactly where you left off in your consistent persona:]\n{history_str}"
+            )
+
+        if self._search_past:
+            instructions += (
+                "\n\n[SYSTEM NOTE: The user has enabled Past Session Search. "
+                "If the user asks about a past conversation, you must output EXACTLY the token "
+                "[SEARCH_SESSIONS] followed by a 1-5 word keyword search query. "
+                "Do NOT output [TASK_READY]. Example: [SEARCH_SESSIONS] router IP address]"
+            )
+
+        return {
+            "type": "session.update",
+            "session": {
+                "delegation": {
+                    "type": "responses",
+                    "responses": {
+                        "model": self._delegation_model,
+                        "instructions": instructions,
+                    },
+                },
+            },
+        }
+
+    async def run(self):
+        """Connect to GPT-Live-1 and run send/receive loops."""
+        from utils.credentials_helper import get_credential
+        api_key = (
+            get_credential("OPENAI_API_KEY")
+            or get_credential("OPENAI_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+        )
+        if not api_key:
+            logger.error("OPENAI_API_KEY not set; GPT-Live-1 relay cannot start")
+            return
+
+        url = "wss://api.openai.com/v1/live/sessions"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+        }
+
+        while not self._closed:
+            logger.info(
+                f"[{self.session_id}] Connecting to GPT-Live-1 "
+                f"(delegation: {self._delegation_model})"
+            )
+            try:
+                async with websockets.connect(url, additional_headers=headers) as live_ws:
+                    self._live_ws = live_ws
+                    logger.info(f"[{self.session_id}] GPT-Live-1 session opened")
+
+                    # Send initial session start configuration with delegation
+                    await live_ws.send(json.dumps(self._build_session_start()))
+
+                    t1 = asyncio.create_task(self._browser_to_gpt_live1(live_ws))
+                    t2 = asyncio.create_task(self._gpt_live1_to_browser(live_ws))
+                    done, pending = await asyncio.wait(
+                        [t1, t2], return_when=asyncio.FIRST_COMPLETED
+                    )
+                    for p in pending:
+                        p.cancel()
+                    for d in done:
+                        d.result()
+            except asyncio.CancelledError:
+                self._live_ws = None
+                logger.info(f"[{self.session_id}] GPT-Live-1 relay task cancelled.")
+                break
+            except Exception as e:
+                self._live_ws = None
+                if not self._closed:
+                    logger.info(
+                        f"[{self.session_id}] GPT-Live-1 connection error: {e}. Reconnecting in 1s…"
+                    )
+                    await asyncio.sleep(1)
+
+    async def _browser_to_gpt_live1(self, live_ws):
+        """Forward browser frames to GPT-Live-1."""
+        try:
+            while not self._closed:
+                msg = await self.browser_in_q.get()
+                if msg is None:
+                    break
+
+                if msg.type == WSMsgType.BINARY:
+                    # Raw PCM audio — wrap in session.input_audio.append
+                    audio_b64 = base64.b64encode(msg.data).decode("utf-8")
+                    await live_ws.send(json.dumps({
+                        "type": "session.input_audio.append",
+                        "audio": audio_b64,
+                    }))
+
+                elif msg.type == WSMsgType.TEXT:
+                    try:
+                        frame = json.loads(msg.data)
+                        ftype = frame.get("type")
+
+                        if ftype == "text_input":
+                            text = frame.get("text", "").strip()
+                            if text:
+                                self.transcript_history.append(f"User: {text}")
+                                await self._send_json({"type": "transcript", "role": "user", "text": text})
+                                # Queue typed text as a user message for the backend
+                                await live_ws.send(json.dumps({
+                                    "type": "response.item.create",
+                                    "item": {
+                                        "type": "message",
+                                        "role": "user",
+                                        "content": [{"type": "input_text", "text": text}],
+                                    },
+                                }))
+                                await live_ws.send(json.dumps({"type": "response.create"}))
+
+                        elif ftype == "system_prompt":
+                            text = frame.get("text", "").strip()
+                            if text:
+                                logger.info(f"[{self.session_id}] GPT-Live-1 system prompt: {text[:80]}")
+                                self.transcript_history.append(f"System: {text}")
+                                # Use session.thinking.append so the model absorbs it silently
+                                await live_ws.send(json.dumps({
+                                    "type": "session.thinking.append",
+                                    "event_id": f"sys_{int(time.time()*1000)}",
+                                    "delegation_id": None,
+                                    "content": text,
+                                }))
+
+                        elif ftype == "set_delegation_model":
+                            new_model = frame.get("model", "")
+                            if new_model in self.DELEGATION_MODELS:
+                                self._delegation_model = new_model
+                                logger.info(f"[{self.session_id}] Delegation model updated to: {new_model}")
+                                # Re-send session update with new backend model
+                                await live_ws.send(json.dumps(self._build_session_update()))
+
+                        elif ftype == "ping":
+                            await self._send_json({"type": "pong"})
+
+                    except json.JSONDecodeError:
+                        logger.warning(f"[{self.session_id}] GPT-Live-1 bad JSON: {msg.data[:80]}")
+
+        except Exception as e:
+            logger.error(f"[{self.session_id}] _browser_to_gpt_live1 error: {e}", exc_info=True)
+
+    async def _gpt_live1_to_browser(self, live_ws):
+        """Receive events from GPT-Live-1 and forward to the browser."""
+        try:
+            async for message in live_ws:
+                if self._closed:
+                    break
+
+                event = json.loads(message)
+                etype = event.get("type", "")
+
+                if etype not in ("session.output_audio.delta", "response.output_audio.delta"):
+                    logger.debug(f"[{self.session_id}] GPT-Live-1 event: {json.dumps(event)[:400]}")
+
+                # ── Session lifecycle ─────────────────────────────────────────
+                if etype == "session.started":
+                    logger.info(f"[{self.session_id}] GPT-Live-1 session started: id={event.get('session', {}).get('id')}")
+                    await self._send_json({"type": "status", "state": "connected"})
+
+                elif etype == "session.closed":
+                    logger.info(f"[{self.session_id}] GPT-Live-1 session closed by server")
+                    break
+
+                # ── Audio output & Interruption ──────────────────────────────
+                elif etype in (
+                    "input_audio_buffer.speech_started",
+                    "session.input_audio.speech_started",
+                    "output_audio.interrupted",
+                    "session.output_transcript.interrupted",
+                ):
+                    logger.info(f"[{self.session_id}] GPT-Live-1 speech_started / user interruption detected")
+                    self._transcript_buffer.clear()
+                    await self._send_json({"type": "interrupted"})
+
+                elif etype in ("session.output_audio.delta", "response.output_audio.delta"):
+                    audio_b64 = event.get("delta", "")
+                    if audio_b64:
+                        await self._send_json({
+                            "type": "audio_chunk",
+                            "data": audio_b64,
+                            "sample_rate": 24000,
+                        })
+
+                # ── Input transcript (user speech) ────────────────────────────
+                elif etype == "session.input_transcript.delta":
+                    delta = event.get("delta", "")
+                    if delta:
+                        self._transcript_buffer.append(delta)
+                        await self._send_json({
+                            "type": "transcript",
+                            "role": "user",
+                            "text": delta,
+                        })
+
+                elif etype == "session.input_transcript.done":
+                    full_text = "".join(self._transcript_buffer).strip()
+                    self._transcript_buffer.clear()
+                    if full_text:
+                        self.transcript_history.append(f"User: {full_text}")
+
+                # ── Output transcript (model speech) ──────────────────────────
+                elif etype == "session.output_transcript.delta":
+                    delta = event.get("delta", "")
+                    if delta:
+                        self._transcript_buffer.append(delta)
+                        await self._send_json({
+                            "type": "transcript",
+                            "role": "model",
+                            "text": delta,
+                        })
+
+                elif etype == "session.output_transcript.done":
+                    full_text = "".join(self._transcript_buffer).strip()
+                    self._transcript_buffer.clear()
+                    if full_text:
+                        self.transcript_history.append(f"Assistant: {full_text}")
+                        logger.info(f"[{self.session_id}] GPT-Live-1 turn: {full_text[:200]}")
+                        await self._send_json({"type": "turn_complete", "role": "model"})
+
+                        # ── Sentinel detection ────────────────────────────────
+                        ready_type, ready_content = _ready_intent(full_text, self.interaction_mode)
+                        if ready_type == "ui_request":
+                            await self._send_json({"type": "ui_request", "content": ready_content})
+                        elif ready_type == "network_task":
+                            await self._dispatch_agent(ready_content)
+                        elif self.interaction_mode == "network" and "[SEARCH_SESSIONS]" in full_text:
+                            query = full_text.split("[SEARCH_SESSIONS]", 1)[1].strip()
+                            await self._dispatch_session_search(query)
+                        elif _TASK_STATUS_TOKEN in full_text:
+                            await self._handle_task_status_check()
+                        elif _TASK_CANCELLED_TOKEN in full_text:
+                            await self._handle_task_cancel()
+
+                # ── Delegation lifecycle ──────────────────────────────────────
+                elif etype == "session.delegation.created":
+                    delegation = event.get("delegation", {})
+                    logger.info(
+                        f"[{self.session_id}] GPT-Live-1 delegation started: "
+                        f"id={delegation.get('id')} target={delegation.get('target')}"
+                    )
+
+                # ── Responses delegation events (nested backend events) ────────
+                elif etype == "response.event":
+                    nested = event.get("event", {})
+                    nested_type = nested.get("type", "")
+                    logger.debug(
+                        f"[{self.session_id}] GPT-Live-1 nested response event: {nested_type}"
+                    )
+                    # Handle client-actionable function calls from Responses backend
+                    if nested_type == "response.output_item.done":
+                        item = nested.get("item", {})
+                        if item.get("type") == "function_call":
+                            call_id = item.get("id")
+                            fn_name = item.get("name")
+                            fn_args = item.get("arguments", "{}")
+                            logger.info(
+                                f"[{self.session_id}] GPT-Live-1 function call: "
+                                f"{fn_name}({fn_args[:80]})"
+                            )
+                            # Forward the tool call to the browser for UI display
+                            await self._send_json({
+                                "type": "tool_call",
+                                "call_id": call_id,
+                                "name": fn_name,
+                                "arguments": fn_args,
+                            })
+
+                # ── Errors ────────────────────────────────────────────────────
+                elif etype == "error":
+                    error_data = event.get("error", {})
+                    code = error_data.get("code", "")
+                    if code == "session_expired":
+                        logger.info(f"[{self.session_id}] GPT-Live-1 session expired; reconnecting…")
+                        break
+                    else:
+                        logger.error(f"[{self.session_id}] GPT-Live-1 error: {json.dumps(event)}")
+                        await self._send_json({
+                            "type": "error",
+                            "message": error_data.get("message", "Unknown GPT-Live-1 error"),
+                        })
+
+        except Exception as e:
+            if not self._closed:
+                logger.error(f"[{self.session_id}] _gpt_live1_to_browser error: {e}", exc_info=True)
+
+    # ── Task status / cancel helpers ──────────────────────────────────────────
+
+    async def _handle_task_status_check(self):
+        """Query TraceDB and inject task status into GPT-Live-1 via session.thinking.append."""
+        from services.trace_db import get_trace_db
+        from services.trace_listener import get_trace_listener
+
+        listener = get_trace_listener()
+        trace_id = next(
+            (tid for tid, sid in listener._trace_session_map.items() if sid == self.session_id),
+            listener.active_trace_id,
+        )
+
+        if self._agent_task is None or self._agent_task.done():
+            status_msg = (
+                "No agent task is currently running. "
+                "The last task has completed or no task has been started yet."
+            )
+        else:
+            db = get_trace_db()
+            trace = await db.get_trace(trace_id) if trace_id else None
+            if trace:
+                spans = trace.get("spans", [])
+                last_span = spans[-1] if spans else None
+                last_agent = last_span.get("agent_name", "unknown") if last_span else "unknown"
+                span_count = len(spans)
+                artifact_names = [
+                    s.get("name") for s in spans
+                    if s.get("kind") == "artifact" and s.get("name")
+                ]
+                artifact_str = ", ".join(artifact_names) if artifact_names else "none yet"
+                status_msg = (
+                    f"The agent task is still running. "
+                    f"It has completed {span_count} internal steps. "
+                    f"Most recent active agent: {last_agent}. "
+                    f"Artifacts so far: {artifact_str}."
+                )
+            else:
+                status_msg = "The agent task is running but no detailed status is available yet."
+
+        await self._inject_status_to_voice_model(status_msg)
+
+    async def _handle_task_cancel(self):
+        """Cancel the running agent asyncio.Task if one exists."""
+        if self._agent_task and not self._agent_task.done():
+            self._agent_task.cancel()
+            logger.info(f"[{self.session_id}] GPT-Live-1 agent task cancelled by user.")
+            cancel_msg = "Understood. I have cancelled the running task. What would you like to do next?"
+        else:
+            cancel_msg = "There is no active task running to cancel."
+        await self._inject_status_to_voice_model(cancel_msg)
+        await self._send_json({"type": "status", "state": "cancelled"})
+
+    async def _inject_status_to_voice_model(self, status_msg: str):
+        """Inject status into GPT-Live-1 via session.thinking.append (silent to user)."""
+        if self._live_ws:
+            try:
+                await self._live_ws.send(json.dumps({
+                    "type": "session.thinking.append",
+                    "event_id": f"status_{int(time.time()*1000)}",
+                    "delegation_id": None,
+                    "content": f"[TASK STATUS UPDATE]: {status_msg}",
+                }))
+                # Also send spoken commentary so user hears the update
+                await self._live_ws.send(json.dumps({
+                    "type": "session.commentary.append",
+                    "event_id": f"commentary_{int(time.time()*1000)}",
+                    "delegation_id": None,
+                    "content": status_msg,
+                }))
+            except Exception as e:
+                logger.warning(f"[{self.session_id}] Failed to inject status to GPT-Live-1: {e}")
+
+    # ── Agent dispatch ────────────────────────────────────────────────────────
+
+    async def _dispatch_session_search(self, query: str):
+        logger.info(f"[{self.session_id}] GPT-Live-1 session search. Query: {query}")
+        await self._send_json({
+            "type": "status",
+            "state": "agent_working",
+            "task": f"Searching past sessions for: {query}",
+        })
+
+        async def _run():
+            try:
+                results = await self.agent_service.search_saved_sessions(query, authz=self.authz)
+                prompt = (
+                    f"Here are the search results from past sessions for '{query}':\n\n{results}\n\n"
+                    "Please summarize the findings naturally to the user."
+                )
+                await self._inject_status_to_voice_model(prompt)
+                logger.info(f"[{self.session_id}] GPT-Live-1 session search complete.")
+            except Exception as e:
+                logger.error(f"[{self.session_id}] GPT-Live-1 session search failed: {e}", exc_info=True)
+                await self._send_json({"type": "error", "message": f"Search error: {e}"})
+
+        self._agent_task = asyncio.create_task(_run())
+
+    async def _dispatch_agent(self, task_description: str):
+        logger.info(f"[{self.session_id}] GPT-Live-1 dispatching agent. Task: {task_description[:120]}")
+        await self._send_json({"type": "status", "state": "agent_working", "task": task_description})
+
+        async def _run():
+            try:
+                result = await self.agent_service.process_message_for_voice(
+                    task_description, self.session_id, authz=self.authz
+                )
+                await self._send_json({
+                    "type": "response",
+                    "text": result["text"],
+                    "artifacts": result["artifacts"],
+                })
+
+                summary = (
+                    "Task complete. Here is the summary: "
+                    + result["text"][:800]
+                )
+                await self._inject_status_to_voice_model(summary)
+                logger.info(f"[{self.session_id}] GPT-Live-1 agent complete.")
+            except asyncio.CancelledError:
+                logger.info(f"[{self.session_id}] GPT-Live-1 agent task was cancelled.")
+            except Exception as e:
+                logger.error(f"[{self.session_id}] GPT-Live-1 agent error: {e}", exc_info=True)
                 await self._send_json({"type": "error", "message": f"Agent error: {e}"})
 
         self._agent_task = asyncio.create_task(_run())
@@ -806,7 +1575,9 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
     agent_service = request.app["agent_service"]
     provider = request.query.get("provider", "gemini")
     search_past = request.query.get("search_past", "false") == "true"
+    delegation_model = request.query.get("delegation_model", GPTLive1Relay.DEFAULT_DELEGATION_MODEL)
     interaction_mode = request.query.get("interaction_mode", "network")
+    voice_character = request.query.get("voice", DEFAULT_VOICE_CHARACTER)
     if interaction_mode not in {"network", "ui_control"}:
         return web.Response(status=400, text="Unsupported interaction mode")
 
@@ -816,27 +1587,57 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
 
     ws = web.WebSocketResponse(heartbeat=30)
     await ws.prepare(request)
-    logger.info(f"WS connected: user={payload.get('username')}, session={session_id}, provider={provider}")
+    logger.info(f"WS connected: user={payload.get('username')}, session={session_id}, provider={provider}, voice={voice_character}")
 
     # Check for existing persistent relay
     username = session_key[0]
-    relay_key = (*session_key, interaction_mode)
     from rbac import resolve_permissions
     authz = resolve_permissions(username)
-    relay = _ACTIVE_RELAYS.get(relay_key)
-    if relay is None or getattr(relay, "_provider", "") != provider:
-        if relay:
-            relay.close() # cleanup old
-        
-        if provider.startswith("gpt-realtime"):
-            relay = OpenAILiveRelay(session_id, agent_service, model=provider, search_past=search_past, authz=authz, interaction_mode=interaction_mode)
+    
+    existing_relay = _ACTIVE_RELAYS.get(session_key)
+    needs_new_relay = (
+        existing_relay is None
+        or getattr(existing_relay, "_provider", "") != provider
+        or getattr(existing_relay, "voice_character", "") != voice_character
+        or getattr(existing_relay, "interaction_mode", "") != interaction_mode
+        or (provider == "gpt-live-1" and getattr(existing_relay, "_delegation_model", "") != delegation_model)
+        or (getattr(existing_relay, "_closed", False))
+    )
+
+    if needs_new_relay:
+        if existing_relay:
+            existing_relay.close()
+
+        if provider == "gpt-live-1":
+            relay = GPTLive1Relay(
+                session_id, agent_service,
+                delegation_model=delegation_model,
+                search_past=search_past,
+                authz=authz,
+                interaction_mode=interaction_mode,
+                voice=voice_character,
+            )
+        elif provider.startswith("gpt-realtime"):
+            relay = OpenAILiveRelay(
+                session_id, agent_service, model=provider,
+                search_past=search_past, authz=authz,
+                interaction_mode=interaction_mode,
+                voice=voice_character,
+            )
         else:
-            relay = GeminiLiveRelay(session_id, agent_service, search_past=search_past, authz=authz, interaction_mode=interaction_mode)
+            relay = GeminiLiveRelay(
+                session_id, agent_service,
+                search_past=search_past, authz=authz,
+                interaction_mode=interaction_mode,
+                voice=voice_character,
+            )
         
         relay._provider = provider
-        _ACTIVE_RELAYS[relay_key] = relay
-        asyncio.create_task(relay.run())
+        _ACTIVE_RELAYS[session_key] = relay
+        run_task = asyncio.create_task(relay.run())
+        relay._run_task = run_task
     else:
+        relay = existing_relay
         # Re-resolve permissions on every authenticated reconnect instead of
         # retaining the authorization object captured by an older voice token.
         relay.authz = authz
@@ -933,9 +1734,9 @@ async def _delete_session_handler(request: web.Request) -> web.Response:
         agent_service = request.app["agent_service"]
         
         # Cleanup active relay if running
-        for relay_key in [key for key in _ACTIVE_RELAYS if key[:2] == session_key]:
-            _ACTIVE_RELAYS[relay_key].close()
-            del _ACTIVE_RELAYS[relay_key]
+        if session_key in _ACTIVE_RELAYS:
+            _ACTIVE_RELAYS[session_key].close()
+            del _ACTIVE_RELAYS[session_key]
 
         success = agent_service.session_manager.delete_from_disk(session_id)
         if success:
@@ -971,3 +1772,17 @@ async def run_server(agent_service: Any, host: str = HOST, port: int = PORT):
     logger.info(f"Voice server running at http://{host}:{port}")
     while True:
         await asyncio.sleep(3600)
+
+
+if __name__ == "__main__":
+    import argparse
+    from services.agent_service import AgentService
+
+    parser = argparse.ArgumentParser(description="WorkerXY Voice Server")
+    parser.add_argument("--host", default=HOST, help="Host to bind")
+    parser.add_argument("--port", type=int, default=PORT, help="Port to bind")
+    args = parser.parse_args()
+
+    svc = AgentService()
+    asyncio.run(run_server(svc, host=args.host, port=args.port))
+

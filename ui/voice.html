@@ -142,11 +142,29 @@ footer{background:var(--surface);border-top:1px solid var(--border);padding:14px
   <button id="menu-btn" title="Menu">☰</button>
   <div class="logo">🎙️</div>
   <h1>WorkerXY — Voice Interface</h1>
-  <select id="model-select" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px;margin-right:10px;outline:none;">
+  <select id="model-select" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px;margin-right:6px;outline:none;">
     <option value="gemini">Gemini Live (Default)</option>
     <option value="gpt-realtime-mini">OpenAI (gpt-realtime-mini)</option>
     <option value="gpt-realtime-2">OpenAI (gpt-realtime-2)</option>
+    <option value="gpt-live-1">OpenAI GPT-Live-1 ✨</option>
   </select>
+  <span id="delegation-model-wrap" style="display:none;align-items:center;gap:4px;font-size:12px;margin-right:6px;">
+    <span style="color:var(--muted);">Backend:</span>
+    <select id="delegation-model-select" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px;outline:none;">
+      <option value="gpt-5.6-terra">Terra ⚡ (Powerful)</option>
+      <option value="gpt-5.6-luna">Luna 🌙 (Cost-efficient)</option>
+    </select>
+  </span>
+  <span id="voice-select-wrap" style="display:flex;align-items:center;gap:4px;font-size:12px;margin-right:6px;">
+    <span style="color:var(--muted);">Voice:</span>
+    <select id="voice-select" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px;outline:none;">
+      <option value="athena">Athena 👩 (Warm Female)</option>
+      <option value="nova">Nova 👩‍💻 (Direct Female)</option>
+      <option value="atlas">Atlas 🧔 (Deep Male)</option>
+      <option value="echo">Echo ⚡ (Dynamic Male)</option>
+      <option value="orion">Orion 🧑‍💼 (Senior Engineer Male)</option>
+    </select>
+  </span>
   <label style="font-size:12px;display:flex;align-items:center;gap:4px;margin-right:10px;cursor:pointer;">
     <input type="checkbox" id="search-past-toggle" style="accent-color:var(--accent);"> Search Past Sessions
   </label>
@@ -254,13 +272,44 @@ const badge=document.getElementById('status-badge');
 const canvas=document.getElementById('waveform');
 const ctx2d=canvas.getContext('2d');
 const modelSelect=document.getElementById('model-select');
+const voiceSelect=document.getElementById('voice-select');
 const searchPastToggle=document.getElementById('search-past-toggle');
+
+// Restore stored voice preferences
+const urlModel = params.get('provider') || params.get('model');
+if(urlModel && modelSelect){
+  modelSelect.value = urlModel;
+  localStorage.setItem('workerxy_voice_model', urlModel);
+} else {
+  const storedModel=localStorage.getItem('workerxy_voice_model');
+  if(storedModel && modelSelect){
+    modelSelect.value=storedModel;
+  }
+}
+
+const urlVoice = params.get('voice');
+if(urlVoice && voiceSelect){
+  voiceSelect.value = urlVoice;
+  localStorage.setItem('workerxy_voice_character', urlVoice);
+} else {
+  const storedVoice=localStorage.getItem('workerxy_voice_character');
+  if(storedVoice && voiceSelect){
+    voiceSelect.value=storedVoice;
+  }
+}
+
+updateScreenBtnVisibility();
+updateDelegationModelVisibility();
 
 // ─── WebSocket ───────────────────────────────────────────────────────────────
 function connect(){
   const provider = modelSelect.value;
   const searchPast = document.getElementById('search-past-toggle').checked;
-  const WS_URL = `${WS_PROTO}://${WS_HOST}:8765/ws/${SESSION_ID}?token=${encodeURIComponent(AUTH_TOKEN)}&provider=${provider}&search_past=${searchPast}&interaction_mode=${encodeURIComponent(INTERACTION_MODE)}`;
+  const delegationModelEl = document.getElementById('delegation-model-select');
+  const delegationModel = delegationModelEl ? delegationModelEl.value : 'gpt-5.6-terra';
+  const dmParam = provider === 'gpt-live-1' ? `&delegation_model=${encodeURIComponent(delegationModel)}` : '';
+  const voiceChar = voiceSelect ? voiceSelect.value : 'athena';
+  const WS_URL = `${WS_PROTO}://${WS_HOST}:8765/ws/${SESSION_ID}?token=${encodeURIComponent(AUTH_TOKEN)}&provider=${provider}${dmParam}&voice=${encodeURIComponent(voiceChar)}&search_past=${searchPast}&interaction_mode=${encodeURIComponent(INTERACTION_MODE)}`;
   ws=new WebSocket(WS_URL);
   ws.binaryType='arraybuffer';
 
@@ -549,14 +598,19 @@ function showToast(msg, cls=''){
 // ─── Mic / AudioWorklet ──────────────────────────────────────────────────────
 async function startMic(){
   try{
-    if (!window.isSecureContext) {
-      throw new Error("Microphone access requires a Secure Context (HTTPS or localhost).");
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) {
+      throw new Error("AudioContext is not supported in this browser.");
     }
 
-    audioCtx=new AudioContext({sampleRate:24000});
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("Microphone access is unavailable (requires HTTPS or localhost).");
+    }
+
+    audioCtx = new AudioContextClass({sampleRate:24000});
 
     if (!audioCtx.audioWorklet) {
-      throw new Error("AudioWorklet is not supported in this environment (likely due to missing HTTPS).");
+      throw new Error("AudioWorklet is not supported in this browser context.");
     }
 
     // Load worklet from inline script tag
@@ -587,11 +641,7 @@ async function startMic(){
 
     workletNode.port.onmessage=e=>{
       if(ws&&ws.readyState===WebSocket.OPEN){
-        const isOpenAI = modelSelect.value.startsWith('gpt');
-        // Gate mic while model is speaking (+ 600ms trailing buffer)
-        if (!isOpenAI || !isModelSpeaking) {
-          ws.send(e.data);
-        }
+        ws.send(e.data);
       }
     };
 
@@ -640,8 +690,20 @@ function updateScreenBtnVisibility() {
   }
 }
 
+function updateDelegationModelVisibility() {
+  const wrap = document.getElementById('delegation-model-wrap');
+  if (!wrap) return;
+  if (modelSelect.value === 'gpt-live-1') {
+    wrap.style.display = 'flex';
+  } else {
+    wrap.style.display = 'none';
+  }
+}
+
 modelSelect.onchange=()=>{
+  localStorage.setItem('workerxy_voice_model', modelSelect.value);
   updateScreenBtnVisibility();
+  updateDelegationModelVisibility();
   if(ws){
     ws.onclose=null; // Prevent normal reconnect
     ws.close();
@@ -650,6 +712,38 @@ modelSelect.onchange=()=>{
     setTimeout(connect, 500);
   }
 };
+
+// Delegation model sub-selector: send live update if already connected
+const delegationModelSelect = document.getElementById('delegation-model-select');
+if (delegationModelSelect) {
+  delegationModelSelect.onchange = () => {
+    if (ws && ws.readyState === WebSocket.OPEN && modelSelect.value === 'gpt-live-1') {
+      ws.send(JSON.stringify({
+        type: 'set_delegation_model',
+        model: delegationModelSelect.value
+      }));
+    } else if (ws) {
+      // Reconnect to pick up the new delegation model
+      ws.onclose = null;
+      ws.close();
+      reconnectAttempts = 0;
+      setTimeout(connect, 500);
+    }
+  };
+}
+
+if (voiceSelect) {
+  voiceSelect.onchange = () => {
+    localStorage.setItem('workerxy_voice_character', voiceSelect.value);
+    if (ws) {
+      ws.onclose = null; // Prevent normal reconnect
+      ws.close();
+      reconnectAttempts = 0;
+      setStatus('connected', '🔄 Switching voice…');
+      setTimeout(connect, 500);
+    }
+  };
+}
 
 searchPastToggle.onchange=()=>{
   if(ws){
@@ -661,6 +755,7 @@ searchPastToggle.onchange=()=>{
   }
 };
 updateScreenBtnVisibility(); // initialize
+updateDelegationModelVisibility(); // initialize
 
 // ─── Waveform visualizer ─────────────────────────────────────────────────────
 function drawWaveform(){
@@ -750,8 +845,7 @@ textInput.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send
 
 // ─── Phase 2: audio playback ──────────────────────────────────────────────────
 let playCtx=null, playQueue=[], playing=false;
-// isModelSpeaking: true while model audio is playing + 600ms after.
-// Used to gate the mic so model audio doesn't echo back as user input.
+let currentAudioSource=null;
 let isModelSpeaking=false, micGateTimer=null;
 
 function pauseRecognition() {
@@ -768,10 +862,8 @@ function resumeRecognition() {
 
 function playAudioChunk(buf){enqueueAudio(buf,24000)}
 function playAudioChunkB64(b64,sr){
-  // Mark model as speaking — keeps mic gate closed
   if (!isModelSpeaking) {
     isModelSpeaking=true;
-    pauseRecognition();
   }
   clearTimeout(micGateTimer);
   const bin=atob(b64);const bytes=new Uint8Array(bin.length);
@@ -793,29 +885,37 @@ function enqueueAudio(buf,sr){
 function drainQueue(){
   if(!playQueue.length){
     playing=false;
-    // Keep mic gate closed for 600ms after last chunk to absorb room reverb
+    currentAudioSource=null;
     clearTimeout(micGateTimer);
     micGateTimer=setTimeout(()=>{ 
       isModelSpeaking=false; 
-      resumeRecognition();
-    },600);
+    },300);
     return;
   }
   playing=true;
   const abuf=playQueue.shift();
   const src=playCtx.createBufferSource();
-  src.buffer=abuf;src.connect(playCtx.destination);
-  src.onended=drainQueue;src.start();
+  src.buffer=abuf;
+  src.connect(playCtx.destination);
+  currentAudioSource=src;
+  src.onended=()=>{
+    if(currentAudioSource===src) currentAudioSource=null;
+    drainQueue();
+  };
+  src.start();
 }
 
 function clearAudioQueue(){
+  if (currentAudioSource) {
+    try { currentAudioSource.stop(); } catch(e){}
+    currentAudioSource = null;
+  }
   playQueue=[];
   playing=false;
-  // User interrupted — open mic immediately
+  isModelSpeaking=false;
   clearTimeout(micGateTimer);
-  if (isModelSpeaking) {
-    isModelSpeaking=false;
-    resumeRecognition();
+  if (micActive) {
+    setStatus('listening', '🎙️ Listening…');
   }
 }
 

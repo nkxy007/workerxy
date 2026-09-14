@@ -288,12 +288,49 @@ class AgentService:
         Retrieve or lazily create a session-isolated agent instance.
         Guarantees model selection and RBAC authorization isolation per user session.
         """
-        target_main_model = main_model or self.default_main_model
-        target_subagent_model = subagent_model or self.default_subagent_model
-        target_design_model = design_model or self.default_design_model
-        target_vision_model = vision_model or self.default_vision_model
-        target_rag_llm = rag_llm or self.default_rag_llm
-        target_rag_embedding = rag_embedding or self.default_rag_embedding
+        existing_cfg = self._agent_configs.get(session_id, {})
+        session_meta = {}
+        if self.session_manager.session_exists(session_id):
+            session_data = self.session_manager.get_session(session_id)
+            if session_data:
+                session_meta = session_data.get("metadata", {})
+
+        target_main_model = (
+            main_model
+            or existing_cfg.get("main_model")
+            or session_meta.get("main_model")
+            or self.default_main_model
+        )
+        target_subagent_model = (
+            subagent_model
+            or existing_cfg.get("subagent_model")
+            or session_meta.get("subagent_model")
+            or self.default_subagent_model
+        )
+        target_design_model = (
+            design_model
+            or existing_cfg.get("design_model")
+            or session_meta.get("design_model")
+            or self.default_design_model
+        )
+        target_vision_model = (
+            vision_model
+            or existing_cfg.get("vision_model")
+            or session_meta.get("vision_model")
+            or self.default_vision_model
+        )
+        target_rag_llm = (
+            rag_llm
+            or existing_cfg.get("rag_llm")
+            or session_meta.get("rag_llm")
+            or self.default_rag_llm
+        )
+        target_rag_embedding = (
+            rag_embedding
+            or existing_cfg.get("rag_embedding")
+            or session_meta.get("rag_embedding")
+            or self.default_rag_embedding
+        )
 
         target_router_enabled = router_enabled if router_enabled is not None else self.router_enabled
         target_routing_bias = routing_bias if routing_bias is not None else self.routing_bias
@@ -1269,6 +1306,7 @@ class AgentService:
         message: str,
         session_id: str,
         main_model: Optional[str] = None,
+        subagent_model: Optional[str] = None,
         authz: Optional[Any] = None,
     ) -> str:
         """
@@ -1278,12 +1316,20 @@ class AgentService:
             message: User message
             session_id: Session identifier
             main_model: Optional model override
+            subagent_model: Optional subagent model override
+            authz: AuthorizedResourceSet for caller
 
         Returns:
             Complete agent response
         """
         full_response = ""
-        async for chunk in self.stream_response(message, session_id, main_model, authz=authz):
+        async for chunk in self.stream_response(
+            message=message,
+            session_id=session_id,
+            main_model=main_model,
+            subagent_model=subagent_model,
+            authz=authz,
+        ):
             if chunk["type"] == "model" and chunk["content"]:
                 full_response += chunk["content"]
 
@@ -1293,6 +1339,8 @@ class AgentService:
         self,
         message: str,
         session_id: str,
+        main_model: Optional[str] = None,
+        subagent_model: Optional[str] = None,
         authz: Optional[Any] = None,
     ) -> dict:
         """
@@ -1301,6 +1349,9 @@ class AgentService:
         Args:
             message: The confirmed task description from the voice intake agent.
             session_id: Session identifier shared with the Streamlit UI.
+            main_model: Optional main model override.
+            subagent_model: Optional subagent model override.
+            authz: Authorization context.
 
         Returns:
             Dict with keys:
@@ -1308,7 +1359,13 @@ class AgentService:
                 "artifacts" – list of artifact dicts (name, language, content)
         """
         logger.info(f"[voice] Processing task for session {session_id}: {message[:80]}")
-        full_text = await self.process_message(message, session_id, authz=authz)
+        full_text = await self.process_message(
+            message=message,
+            session_id=session_id,
+            main_model=main_model,
+            subagent_model=subagent_model,
+            authz=authz,
+        )
         artifacts = self._parse_voice_artifacts(full_text)
         return {"text": full_text, "artifacts": artifacts}
 
