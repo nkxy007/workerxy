@@ -107,3 +107,39 @@ async def test_conversation_populated(ctx):
     roles = [m["role"] for m in state.conversation]
     assert "user" in roles
     assert "assistant" in roles
+
+
+def test_normalize_content():
+    from net_deepagent_cli.tui.services.ui_state import normalize_content
+
+    # Plain string
+    assert normalize_content("hello world") == "hello world"
+    assert normalize_content("") == ""
+    assert normalize_content(None) == ""
+
+    # OpenAI Responses API content block structure
+    openai_blocks = [
+        {"type": "text", "text": "RESULT\n-------\nHello! I'm workerXY.", "phase": "final_answer"}
+    ]
+    assert normalize_content(openai_blocks) == "RESULT\n-------\nHello! I'm workerXY."
+
+    # Multi-block list
+    multi_blocks = [
+        {"type": "text", "text": "First paragraph."},
+        {"type": "text", "text": "Second paragraph."}
+    ]
+    assert normalize_content(multi_blocks) == "First paragraph.\nSecond paragraph."
+
+    # Dict with text
+    assert normalize_content({"text": "sample text"}) == "sample text"
+
+
+@pytest.mark.asyncio
+async def test_assistant_message_content_block_normalized(ctx):
+    state, bus = ctx
+    from net_deepagent_cli.tui.events.event_types import AssistantMessageReceived
+    openai_blocks = [
+        {"type": "text", "text": "OSPF adjacency is UP.", "phase": "final_answer"}
+    ]
+    await bus.publish_and_wait(AssistantMessageReceived(content=openai_blocks))
+    assert state.conversation[-1]["content"] == "OSPF adjacency is UP."

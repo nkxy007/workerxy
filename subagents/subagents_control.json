@@ -8,5 +8,6 @@
     "ticket_scout_agent": true,
     "automata_agent": true,
     "fgs_agent": true,
-    "episodic_memory_agent": true
+    "episodic_memory_agent": true,
+    "packet_capture_analyst": true
 }

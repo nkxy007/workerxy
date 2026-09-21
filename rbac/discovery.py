@@ -10,7 +10,7 @@ from typing import Dict, List, Set, Optional
 logger = logging.getLogger("rbac.discovery")
 
 KNOWN_TOOL_CATEGORIES = {
-    "cloud", "lan", "design", "datacenter", "isp", "lab", "servicenow", "jira", "memory"
+    "cloud", "lan", "design", "datacenter", "isp", "lab", "servicenow", "jira", "memory", "capture_analysis"
 }
 
 KNOWN_LOCAL_TOOLS = {

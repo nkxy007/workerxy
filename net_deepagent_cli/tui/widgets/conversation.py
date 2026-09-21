@@ -5,11 +5,12 @@ Not a simple chat window — styled to show the full operational context.
 """
 from __future__ import annotations
 
+from rich.markdown import Markdown
 from textual.app import ComposeResult
 from textual.widget import Widget
 from textual.widgets import RichLog
 
-from net_deepagent_cli.tui.services.ui_state import get_ui_state
+from net_deepagent_cli.tui.services.ui_state import get_ui_state, normalize_content
 
 
 _ROLE_STYLE = {
@@ -69,14 +70,20 @@ class ConversationPanel(Widget):
 
     def _render_message(self, log: RichLog, msg: dict, force_scroll: bool = False) -> None:
         role = msg.get("role", "system")
-        content = msg.get("content", "")
+        content = normalize_content(msg.get("content", ""))
         prefix, _ = _ROLE_STYLE.get(role, _ROLE_STYLE["system"])
 
         # Capture whether user is at the bottom BEFORE we write
         at_bottom = force_scroll or self._is_at_bottom(log)
 
         log.write(f"{prefix}", scroll_end=False)
-        log.write(f"  {content}", scroll_end=False)
+        if role == "assistant" and content:
+            try:
+                log.write(Markdown(content), scroll_end=False)
+            except Exception:
+                log.write(f"  {content}", scroll_end=False)
+        else:
+            log.write(f"  {content}", scroll_end=False)
         log.write("", scroll_end=False)  # blank line separator
 
         # Only scroll down if the user was already following the bottom

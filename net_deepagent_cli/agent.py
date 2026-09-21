@@ -251,11 +251,11 @@ async def create_cli_agent(
     
     # Initialize middleware
     memory_middleware = AgentMemoryMiddleware(agent_name)
-    skills_prompt_middleware = SkillsMiddleware(agent_name)  # Renaming local variable for clarity
-    
     # Import our new LEARNING middleware
     from custom_middleware.skills_middleware import SkillLearningMiddleware
-    skill_learning_middleware = SkillLearningMiddleware(str(skills_prompt_middleware.skills_dir))
+    skill_learning_middleware = SkillLearningMiddleware(
+        str(Path.home() / ".net-deepagent" / agent_name / "skills")
+    )
 
     # Determine the model instance for the association engine
     from utils.llm_provider import LLMFactory
@@ -276,12 +276,10 @@ async def create_cli_agent(
 
     # Wrap agent with middleware
     wrapped_agent = WrappedAgent(base_agent, [
-        memory_middleware,
-        skills_prompt_middleware
+        memory_middleware
     ], resources=[a2a_middleware], llm=main_model)
     
     # Attach learning middleware to the agent instance so loop.py can access it
     wrapped_agent.skill_learning_middleware = skill_learning_middleware
     
     return wrapped_agent
-

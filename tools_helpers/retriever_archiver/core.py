@@ -20,6 +20,12 @@ import PyPDF2
 from docx import Document as DocxDocument
 from tqdm import tqdm
 
+
+# OpenAI's embedding endpoint rejects any individual input above 8,192 tokens.
+# Leave headroom for role labels and future provider differences.
+EMBEDDING_CHUNK_TOKENS = 6_000
+EMBEDDING_CHUNK_OVERLAP_TOKENS = 200
+
 # --- Core Data Structures ---
 
 class DocumentType(Enum):
@@ -53,10 +59,49 @@ class Embedder:
         self.client = OpenAI(api_key=api_key or os.getenv("OPENAI_API_KEY"))
         self.model = model
 
+    def _encoding(self):
+        import tiktoken
+
+        try:
+            return tiktoken.encoding_for_model(self.model)
+        except KeyError:
+            return tiktoken.get_encoding("cl100k_base")
+
+    def token_count(self, text: str) -> int:
+        return len(self._encoding().encode(text))
+
+    def split_for_embedding(
+        self,
+        text: str,
+        max_tokens: int = EMBEDDING_CHUNK_TOKENS,
+        overlap_tokens: int = EMBEDDING_CHUNK_OVERLAP_TOKENS,
+    ) -> List[str]:
+        """Split text into token-safe, overlapping embedding inputs."""
+        if max_tokens <= 0:
+            raise ValueError("max_tokens must be positive")
+        if overlap_tokens < 0 or overlap_tokens >= max_tokens:
+            raise ValueError("overlap_tokens must be non-negative and smaller than max_tokens")
+        encoding = self._encoding()
+        tokens = encoding.encode(text)
+        if len(tokens) <= max_tokens:
+            return [text] if text else []
+        step = max_tokens - overlap_tokens
+        return [
+            encoding.decode(tokens[start:start + max_tokens])
+            for start in range(0, len(tokens), step)
+        ]
+
     def embed_batch(self, texts: List[str], batch_size: int = 100) -> List[List[float]]:
         embeddings = []
         for i in range(0, len(texts), batch_size):
             batch = texts[i:i + batch_size]
+            token_counts = [self.token_count(text) for text in batch]
+            oversized = [count for count in token_counts if count > EMBEDDING_CHUNK_TOKENS]
+            if oversized:
+                raise ValueError(
+                    "Embedding input exceeds the archiver token limit; split content before embedding "
+                    f"(largest={max(oversized)} tokens)"
+                )
             response = self.client.embeddings.create(input=batch, model=self.model)
             embeddings.extend([e.embedding for e in response.data])
         return embeddings
@@ -202,14 +247,18 @@ class ArchiverRetriever:
             base_meta.update(metadata)
 
         chunks = []
-        for i, text in enumerate(blocks):
-            chunk_meta = base_meta.copy()
-            chunk_meta['chunk_index'] = i
-            chunks.append(DocumentChunk(
-                content=text,
-                metadata=chunk_meta,
-                chunk_id=f"{doc_id}_chunk_{i}"
-            ))
+        for block_index, text in enumerate(blocks):
+            for part_index, part in enumerate(self.embedder.split_for_embedding(text)):
+                chunk_index = len(chunks)
+                chunk_meta = base_meta.copy()
+                chunk_meta['chunk_index'] = chunk_index
+                chunk_meta['source_block_index'] = block_index
+                chunk_meta['source_block_part'] = part_index
+                chunks.append(DocumentChunk(
+                    content=part,
+                    metadata=chunk_meta,
+                    chunk_id=f"{doc_id}_chunk_{chunk_index}"
+                ))
 
         embeddings = self.embedder.embed_batch([c.content for c in chunks])
         self.vector_store.add_chunks(chunks, embeddings)
@@ -240,18 +289,22 @@ class ArchiverRetriever:
             base_meta.update(metadata)
 
         chunks = []
-        for i, text in enumerate(chunks_text):
-            chunk_meta = base_meta.copy()
-            chunk_meta['chunk_index'] = i
-            # Flag if this chunk contains technical commands or code blocks
-            if self._contains_commands(text):
-                chunk_meta['contains_commands'] = True
-            
-            chunks.append(DocumentChunk(
-                content=text,
-                metadata=chunk_meta,
-                chunk_id=f"{doc_id}_chunk_{i}"
-            ))
+        for block_index, text in enumerate(chunks_text):
+            for part_index, part in enumerate(self.embedder.split_for_embedding(text)):
+                chunk_index = len(chunks)
+                chunk_meta = base_meta.copy()
+                chunk_meta['chunk_index'] = chunk_index
+                chunk_meta['source_block_index'] = block_index
+                chunk_meta['source_block_part'] = part_index
+                # Flag if this chunk contains technical commands or code blocks
+                if self._contains_commands(part):
+                    chunk_meta['contains_commands'] = True
+
+                chunks.append(DocumentChunk(
+                    content=part,
+                    metadata=chunk_meta,
+                    chunk_id=f"{doc_id}_chunk_{chunk_index}"
+                ))
 
         embeddings = self.embedder.embed_batch([c.content for c in chunks])
         self.vector_store.add_chunks(chunks, embeddings)

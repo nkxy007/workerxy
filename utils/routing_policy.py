@@ -85,6 +85,14 @@ class RoutingPolicyEngine:
             
         scored = []
         for model in candidates:
+            if requirements.accuracy_criticality >= 8:
+                if model.capabilities.reasoning < requirements.reasoning_score:
+                    continue
+                if requirements.coding_score > 0 and model.capabilities.coding < requirements.coding_score:
+                    continue
+                if model.capabilities.domain_knowledge < requirements.domain_knowledge:
+                    continue
+
             cap_score = self._capability_score(model.capabilities, requirements)
             if cap_score >= self._minimum_required_score(requirements):
                 cost_score = 1.0 / (model.cost.input_per_1m_tokens + 0.01)

@@ -10,6 +10,11 @@ from rbac.repository import RBACRepository, JSONRBACRepository
 
 logger = logging.getLogger("rbac.resolver")
 
+LEGACY_COMPILED_CAPABILITY_ALIASES = {
+    "cap_subagent_design_interpretor": "cap_compiled_design_interpretor",
+    "cap_subagent_datacentre_subagent": "cap_compiled_datacentre",
+}
+
 
 def _default_repo() -> RBACRepository:
     """Return the appropriate backend (SQLite or JSON) via factory."""
@@ -46,7 +51,8 @@ def resolve_permissions(username: str, repo: Optional[RBACRepository] = None) ->
             logger.warning(f"Role '{role_name}' assigned to user '{username}' does not exist.")
             continue
         
-        for cap in role.capabilities:
+        for raw_cap in role.capabilities:
+            cap = LEGACY_COMPILED_CAPABILITY_ALIASES.get(raw_cap, raw_cap)
             capability_ids.add(cap)
             if cap == "*":
                 is_admin = True

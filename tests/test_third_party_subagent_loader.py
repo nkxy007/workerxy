@@ -240,6 +240,20 @@ class TestSkillsResolution:
         assert "skills" in result[0]
         assert any(str(skill_dir) in s for s in result[0]["skills"])
 
+    def test_skill_name_from_ui_resolves_through_runtime_roots(self, tmp_path, monkeypatch):
+        d = tmp_path / "subagents"
+        d.mkdir()
+        skill_root = tmp_path / "skills"
+        skill_dir = skill_root / "named-skill"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text("# Skill", encoding="utf-8")
+        monkeypatch.setattr("utils.skill_runtime.skill_roots", lambda: [skill_root])
+
+        _write_agent(d, "skilled_agent", _base_spec(skills=["named-skill"]))
+        result = _run(d)
+
+        assert result[0]["skills"] == [str(skill_dir.resolve()) + "/"]
+
     def test_skills_invalid_path_skipped(self, tmp_path):
         """A skill path with no SKILL.md must be omitted; agent still loads."""
         d = tmp_path / "subagents"

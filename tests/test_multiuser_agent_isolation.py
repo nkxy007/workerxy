@@ -8,7 +8,7 @@ import threading
 from unittest.mock import MagicMock, AsyncMock, patch
 from rbac.models import AuthorizedResourceSet
 from services.agent_service import AgentService
-from net_deepagent import create_network_agent
+from net_deepagent import compose_system_prompt, create_network_agent
 import subagents as builtin_subagents_mod
 
 
@@ -135,6 +135,93 @@ async def test_request_scoped_subagent_selection_filters_without_mutating_global
         )
 
     assert mock_create.call_args.kwargs["subagents"] == []
+
+
+@pytest.mark.asyncio
+async def test_authorized_design_interpretor_reaches_main_agent_task_catalog():
+    authz = AuthorizedResourceSet(
+        username="designer",
+        roles=["noc_engineer"],
+        capability_ids={"cap_compiled_design_interpretor"},
+        allowed_subagents=set(),
+        allowed_compiled_subagents={"design_interpretor"},
+        is_admin=False,
+    )
+    compiled_agent = MagicMock()
+    compiled_agent.with_config.return_value = compiled_agent
+
+    with (
+        patch("net_deepagent.load_mcp_tools", new_callable=AsyncMock, return_value=[]),
+        patch("net_deepagent.create_deep_agent", return_value=compiled_agent) as mock_create,
+    ):
+        await create_network_agent(
+            main_model_name="gpt-5.4-mini",
+            subagent_model_name="gpt-5.4-mini",
+            authz=authz,
+            enabled_subagents={"design_interpretor"},
+        )
+
+    names = {
+        item.get("name") for item in mock_create.call_args.kwargs["subagents"]
+        if isinstance(item, dict)
+    }
+    assert names == {"design_interpretor"}
+
+
+@pytest.mark.asyncio
+async def test_authorized_skills_reach_native_main_agent_field(tmp_path):
+    skill = tmp_path / "network-troubleshooting"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: network-troubleshooting\ndescription: Troubleshoot networks\n---\n"
+    )
+    skill_path = str(skill.resolve()) + "/"
+    authz = AuthorizedResourceSet(
+        username="skilled", roles=["noc_engineer"],
+        capability_ids={"cap_skill_network-troubleshooting"},
+        allowed_subagents=set(), is_admin=False,
+    )
+    compiled_agent = MagicMock()
+    compiled_agent.with_config.return_value = compiled_agent
+
+    with (
+        patch("net_deepagent.load_mcp_tools", new_callable=AsyncMock, return_value=[]),
+        patch("utils.skill_runtime.resolve_authorized_skills", return_value=[skill_path]),
+        patch("net_deepagent.create_deep_agent", return_value=compiled_agent) as mock_create,
+    ):
+        await create_network_agent(
+            main_model_name="gpt-5.4-mini",
+            subagent_model_name="gpt-5.4-mini",
+            authz=authz,
+            enabled_subagents=set(),
+        )
+
+    assert mock_create.call_args.kwargs["skills"] == [skill_path]
+
+
+@pytest.mark.asyncio
+async def test_skill_fingerprint_rebuilds_cached_session_agent(alice_authz):
+    service = AgentService()
+    service._agent_instances.clear()
+    service._agent_configs.clear()
+    fingerprint = ["skill-version-1"]
+
+    with (
+        patch("utils.skill_runtime.skill_runtime_fingerprint", side_effect=lambda _authz: fingerprint[0]),
+        patch("services.agent_service.create_network_agent", new_callable=AsyncMock) as mock_create,
+    ):
+        first_agent = _create_mock_streamable_agent()
+        changed_agent = _create_mock_streamable_agent()
+        mock_create.side_effect = [first_agent, changed_agent]
+
+        first = await service.get_agent_for_session("skill-cache", authz=alice_authz)
+        reused = await service.get_agent_for_session("skill-cache", authz=alice_authz)
+        fingerprint[0] = "skill-version-2"
+        changed = await service.get_agent_for_session("skill-cache", authz=alice_authz)
+
+    assert first is reused
+    assert changed is changed_agent and changed is not first
+    assert mock_create.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -509,6 +596,37 @@ async def test_stream_response_forwards_custom_system_prompt(alice_authz):
         assert config is not None
         assert config["custom_prompt"] == "System Prompt Special A"
         assert len(chunks) > 0
+
+
+def test_supplemental_system_prompt_is_an_addendum_to_the_selected_base():
+    addendum = "\n\n[NOC attachment policy]\nBound attachments only."
+
+    native_result = compose_system_prompt(supplemental_system_prompt=addendum)
+    custom_result = compose_system_prompt("Custom operator prompt", addendum)
+
+    assert "network engineering agent" in native_result
+    assert native_result.endswith(addendum)
+    assert custom_result == f"Custom operator prompt{addendum}"
+
+
+@pytest.mark.asyncio
+async def test_stream_response_forwards_supplemental_system_prompt(alice_authz):
+    service = AgentService()
+
+    with patch("services.agent_service.create_network_agent", new_callable=AsyncMock) as mock_create:
+        mock_create.return_value = _create_mock_streamable_agent()
+
+        _ = [chunk async for chunk in service.stream_response(
+            message="Inspect the attached topology",
+            session_id="sess_stream_addendum_fwd",
+            authz=alice_authz,
+            supplemental_system_prompt="\n\n[NOC attachment policy]\nBound attachments only.",
+        )]
+
+        _, kwargs = mock_create.call_args
+        assert kwargs["custom_system_prompt"] is None
+        assert kwargs["supplemental_system_prompt"].startswith("\n\n[NOC attachment policy]")
+        assert service._agent_configs["sess_stream_addendum_fwd"]["supplemental_prompt_fingerprint"]
 
 
 @pytest.mark.asyncio

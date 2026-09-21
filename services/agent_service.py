@@ -36,6 +36,7 @@ from net_deepagent import (
 from utils.session_manager import SessionManager
 from utils.file_handler import FileHandler
 from utils.session_persistence import SessionPersistence
+from utils.model_registry import get_default_vision_model
 from a2a_capability.middleware import A2AHTTPMiddleware
 
 # Automata — imported lazily to avoid circular issues at module load time
@@ -82,7 +83,7 @@ class AgentService:
             self.default_main_model = "gpt-5-mini"
             self.default_subagent_model = "gpt-5-mini"
             self.default_design_model = "gpt-5.1"
-            self.default_vision_model = os.getenv("VISION_MODEL", "gemini-3.5-flash")
+            self.default_vision_model = get_default_vision_model()
             self.default_rag_llm = os.environ.get("RAG_LLM", "gpt-5-mini")
             self.default_rag_embedding = os.environ.get("RAG_EMBEDDING", "text-embedding-3-small")
             self.custom_system_prompt = None
@@ -283,6 +284,8 @@ class AgentService:
         enabled_subagents: Optional[Set[str]] = None,
         mcp_server_config: Optional[List[Dict[str, Any]]] = None,
         extra_lab_tools: Optional[List[Any]] = None,
+        capture_attachment_ids: Optional[List[str]] = None,
+        supplemental_system_prompt: Optional[str] = None,
     ) -> Any:
         """
         Retrieve or lazily create a session-isolated agent instance.
@@ -353,6 +356,12 @@ class AgentService:
         mcp_server_config_key = None if mcp_server_config is None else hashlib.sha256(
             json.dumps(mcp_server_config, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
+        capture_attachment_key = tuple(sorted(set(capture_attachment_ids or [])))
+        supplemental_prompt_fingerprint = hashlib.sha256(
+            (supplemental_system_prompt or "").encode("utf-8")
+        ).hexdigest()
+        from utils.skill_runtime import skill_runtime_fingerprint
+        authorized_skill_fingerprint = skill_runtime_fingerprint(authz)
 
         user_key = authz.username if authz and hasattr(authz, "username") else "anonymous"
         roles_key = tuple(sorted(authz.roles)) if (authz and hasattr(authz, "roles") and authz.roles) else ()
@@ -369,10 +378,13 @@ class AgentService:
             "user": user_key,
             "roles": roles_key,
             "custom_prompt": custom_system_prompt or self.custom_system_prompt,
+            "supplemental_prompt_fingerprint": supplemental_prompt_fingerprint,
+            "authorized_skill_fingerprint": authorized_skill_fingerprint,
             "subagent_prompt_fingerprint": subagent_prompt_fingerprint,
             "enabled_subagents": enabled_subagents_key,
             "mcp_server_config_fingerprint": mcp_server_config_key,
             "has_request_scoped_lab_tools": bool(extra_lab_tools),
+            "capture_attachment_ids": capture_attachment_key,
             "router_enabled": target_router_enabled,
             "routing_bias": target_routing_bias,
             "intelligent_analyzer": target_intelligent_analyzer,
@@ -411,6 +423,14 @@ class AgentService:
             tool_monitor_mode=tool_monitor_mode,
         )
 
+        capture_tools = []
+        if capture_attachment_key:
+            from tools_helpers.packet_capture import create_packet_capture_tools
+            allowed_capture_ids = frozenset(capture_attachment_key)
+            capture_tools = create_packet_capture_tools(
+                lambda attachment_id: self._resolve_session_capture(session_id, attachment_id, allowed_capture_ids)
+            )
+
         agent_instance = await create_network_agent(
             mcp_server_urls=self.mcp_server_urls,
             main_model_name=target_main_model,
@@ -419,6 +439,7 @@ class AgentService:
             vision_model_name=target_vision_model,
             tool_monitor_mode=tool_monitor_mode,
             custom_system_prompt=custom_system_prompt or self.custom_system_prompt,
+            supplemental_system_prompt=supplemental_system_prompt,
             extra_tools=self.a2a_tools,
             custom_middlewares=[custom_registry],
             llm_proxy_base_url=llm_proxy_base_url,
@@ -435,12 +456,38 @@ class AgentService:
             enabled_subagents=enabled_subagents,
             mcp_server_config=mcp_server_config,
             extra_lab_tools=extra_lab_tools,
+            extra_capture_tools=capture_tools,
         )
 
         self._agent_instances[session_id] = agent_instance
         self._agent_configs[session_id] = config_key
         self.agent = agent_instance
         return agent_instance
+
+    def set_session_models(
+        self,
+        session_id: str,
+        main_model: Optional[str] = None,
+        subagent_model: Optional[str] = None,
+    ) -> None:
+        """
+        Record the user's selected models for a session so subsequent agent runs
+        (including voice-dispatched tasks) use them without requiring ad-hoc overrides.
+        """
+        updates = {}
+        if main_model:
+            updates["main_model"] = main_model
+        if subagent_model:
+            updates["subagent_model"] = subagent_model
+
+        if updates:
+            if not self.session_manager.session_exists(session_id):
+                self.session_manager.create_session(session_id)
+            self.session_manager.update_session_metadata(session_id, updates)
+            cfg = self._agent_configs.setdefault(session_id, {})
+            cfg.update(updates)
+            logger.info(f"Updated session models for {session_id}: {updates}")
+
 
     def _clarification_callback(self, question: str, intention: str = "") -> str:
         """
@@ -482,6 +529,8 @@ class AgentService:
         enabled_subagents: Optional[Set[str]] = None,
         mcp_server_config: Optional[List[Dict[str, Any]]] = None,
         extra_lab_tools: Optional[List[Any]] = None,
+        attachment_ids: Optional[List[str]] = None,
+        supplemental_system_prompt: Optional[str] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """
         Stream agent response for a user message with session-isolated model and RBAC.
@@ -494,7 +543,9 @@ class AgentService:
             design_model: Optional design model override
             llm_proxy_base_url: Optional LLM proxy base URL
             llm_proxy_ssl_verify: Optional SSL verification setting for proxy
-            custom_system_prompt: Optional per-request custom system prompt override
+            custom_system_prompt: Optional per-request replacement system prompt
+            supplemental_system_prompt: Optional request-scoped instructions appended
+                to the selected native or custom system prompt
             router_enabled: Optional router enable flag
             routing_bias: Optional routing bias override
             intelligent_analyzer: Optional intelligent analyzer enable flag
@@ -511,7 +562,12 @@ class AgentService:
         """
         import time
         start_time = time.time()
-        logger.info(f"Stream response started for session {session_id}")
+        if main_model or subagent_model:
+            self.set_session_models(session_id, main_model=main_model, subagent_model=subagent_model)
+        logger.info(
+            f"[task_launch] Stream response started: session='{session_id}', "
+            f"params: [main_model='{main_model}', subagent_model='{subagent_model}']"
+        )
         logger.debug(f"Message: {message[:100]}...")
 
         # Validate session ownership of any visual attachment before doing the
@@ -520,6 +576,11 @@ class AgentService:
             logger.debug(f"Creating new session: {session_id}")
             self.session_manager.create_session(session_id)
         snapshot_path = self._resolve_session_diagram(session_id, screen_snapshot_id)
+        capture_ids = list(dict.fromkeys(attachment_ids or []))
+        if len(capture_ids) > 1:
+            raise ValueError("WorkerXY currently supports one packet capture per message")
+        for attachment_id in capture_ids:
+            self._resolve_session_capture(session_id, attachment_id, set(capture_ids))
 
         target_agent = await self.get_agent_for_session(
             session_id=session_id,
@@ -531,6 +592,7 @@ class AgentService:
             llm_proxy_base_url=llm_proxy_base_url,
             llm_proxy_ssl_verify=llm_proxy_ssl_verify,
             custom_system_prompt=custom_system_prompt,
+            supplemental_system_prompt=supplemental_system_prompt,
             router_enabled=router_enabled,
             routing_bias=routing_bias,
             intelligent_analyzer=intelligent_analyzer,
@@ -542,6 +604,7 @@ class AgentService:
             enabled_subagents=enabled_subagents,
             mcp_server_config=mcp_server_config,
             extra_lab_tools=extra_lab_tools,
+            capture_attachment_ids=capture_ids,
             tool_monitor_mode=tool_monitor_mode,
         )
 
@@ -566,6 +629,18 @@ class AgentService:
                     "Delegate visual inspection to the design_interpretor subagent "
                     "before answering the operator. Do not claim to have inspected "
                     "the screen unless that subagent returns an interpretation."
+                ),
+            }
+        if capture_ids and conversation_history:
+            conversation_history = [dict(item) for item in conversation_history]
+            conversation_history[-1] = {
+                **conversation_history[-1],
+                "content": (
+                    f"{conversation_history[-1]['content']}\n\n"
+                    "[WorkerXY session packet capture]\n"
+                    f"Attached capture ID: {capture_ids[0]}\n"
+                    "Delegate the investigation to packet_capture_analyst. Use only its safe capture tools; "
+                    "never search for or expose a filesystem path."
                 ),
             }
         logger.info(f"📜 Conversation history length: {len(conversation_history)} messages")
@@ -611,6 +686,13 @@ class AgentService:
                         "vision_model": vision_model or self.default_vision_model,
                         "target_subagent": "design_interpretor",
                     },
+                    "session_id": session_id,
+                }
+            for capture_id in capture_ids:
+                yield {
+                    "type": "attachment",
+                    "content": "Packet capture attached for TShark analysis",
+                    "metadata": {"attachment_id": capture_id, "attachment_type": "capture", "target_subagent": "packet_capture_analyst"},
                     "session_id": session_id,
                 }
 
@@ -795,6 +877,22 @@ class AgentService:
             raise ValueError("Screen snapshot is not a readable image")
         return str(path)
 
+    def _resolve_session_capture(self, session_id: str, attachment_id: str, allowed_ids=None) -> Path:
+        """Resolve an explicitly bound PCAP ID inside this session's capture root."""
+        if not attachment_id or Path(attachment_id).name != attachment_id:
+            raise ValueError("Capture attachment identifier must be a safe filename")
+        if allowed_ids is not None and attachment_id not in allowed_ids:
+            raise ValueError("Capture was not explicitly attached to this request")
+        match = next((item for item in self.session_manager.get_uploaded_files(session_id).get("captures", [])
+                      if isinstance(item, dict) and item.get("filename") == attachment_id), None)
+        if not match or not match.get("path"):
+            raise ValueError("Capture attachment is unavailable in this session")
+        path = Path(match["path"]).resolve()
+        expected_root = (self.file_handler.get_session_dir(session_id) / "capture").resolve()
+        if not path.is_relative_to(expected_root) or path.suffix.lower() not in {".pcap", ".pcapng"} or not path.is_file():
+            raise ValueError("Capture attachment is not a readable session capture")
+        return path
+
     @staticmethod
     def _normalize_payload(obj: Any) -> Any:
         """Convert LangChain message objects, Commands, lists, or dicts into clean JSON-serializable structures."""
@@ -876,6 +974,15 @@ class AgentService:
             return False
         return True
 
+    @staticmethod
+    def _is_internal_model_event(event: dict) -> bool:
+        """Return whether an LLM event belongs to non-user-facing middleware."""
+        tags = set(event.get("tags") or [])
+        metadata = event.get("metadata") or {}
+        if isinstance(metadata, dict):
+            tags.update(metadata.get("tags") or [])
+        return "workerxy:internal" in tags
+
     async def _stream_events_to_bus(
         self,
         agent,
@@ -934,7 +1041,12 @@ class AgentService:
                 name = event["name"]
 
                 # ── Coarse chunk extraction for Streamlit rendering ──────────────
-                if kind == "on_chat_model_stream":
+                internal_model_event = (
+                    kind.startswith("on_chat_model_")
+                    and self._is_internal_model_event(event)
+                )
+
+                if kind == "on_chat_model_stream" and not internal_model_event:
                     # Token-level streaming — extract text for progressive rendering
                     data = event.get("data", {})
                     chunk_msg = data.get("chunk")
@@ -950,7 +1062,7 @@ class AgentService:
                             if text:
                                 yield {"type": "model", "content": text, "metadata": {}}
 
-                elif kind == "on_chat_model_end":
+                elif kind == "on_chat_model_end" and not internal_model_event:
                     # Emit tool-intent hints so session_manager can log them
                     data = event.get("data", {})
                     out = data.get("output")
@@ -1358,12 +1470,30 @@ class AgentService:
                 "text"      – full agent response as a string
                 "artifacts" – list of artifact dicts (name, language, content)
         """
-        logger.info(f"[voice] Processing task for session {session_id}: {message[:80]}")
+        session_data = self.session_manager.get_session(session_id) or {}
+        session_meta = session_data.get("metadata", {})
+        existing_cfg = self._agent_configs.get(session_id, {})
+        target_main = (
+            main_model
+            or existing_cfg.get("main_model")
+            or session_meta.get("main_model")
+            or self.default_main_model
+        )
+        target_sub = (
+            subagent_model
+            or existing_cfg.get("subagent_model")
+            or session_meta.get("subagent_model")
+            or self.default_subagent_model
+        )
+        logger.info(
+            f"[voice_task_dispatch] AgentService.process_message_for_voice: session='{session_id}', "
+            f"task='{message[:80]}', params: [main_model='{target_main}', subagent_model='{target_sub}']"
+        )
         full_text = await self.process_message(
             message=message,
             session_id=session_id,
-            main_model=main_model,
-            subagent_model=subagent_model,
+            main_model=target_main,
+            subagent_model=target_sub,
             authz=authz,
         )
         artifacts = self._parse_voice_artifacts(full_text)
@@ -1397,12 +1527,21 @@ class AgentService:
         Args:
             file_data: Binary file data
             filename: Original filename
-            file_type: 'document' or 'diagram'
+            file_type: 'document', 'diagram', or 'capture'
             session_id: Session identifier
 
         Returns:
             Dict with success status, message, and file info
         """
+        if file_type == "capture":
+            from tools_helpers.packet_capture import validate_capture_header
+            suffix = Path(filename).suffix.lower()
+            file_data.seek(0)
+            header = file_data.read(4)
+            file_data.seek(0)
+            if not validate_capture_header(header, suffix):
+                return {"success": False, "message": "Capture signature does not match .pcap or .pcapng", "file_path": None}
+
         # Save file using file handler
         success, error_msg, file_path = self.file_handler.save_file(
             file_data, filename, session_id, file_type
@@ -1417,6 +1556,17 @@ class AgentService:
 
         # Get file info
         file_info = self.file_handler.get_file_info(file_path)
+        if file_type == "capture":
+            from tools_helpers.packet_capture import PacketCaptureAnalyzer
+            analyzer = PacketCaptureAnalyzer()
+            file_info.update(analyzer.identity(file_path))
+            file_info["analysis_status"] = "ready" if analyzer.available() else "unavailable"
+            if analyzer.available():
+                try:
+                    file_info["capture_metadata"] = await asyncio.to_thread(analyzer.metadata, file_path)
+                except Exception as exc:
+                    file_info["analysis_status"] = "failed"
+                    file_info["analysis_error"] = str(exc)[:500]
 
         # Record in session
         self.session_manager.add_uploaded_file(session_id, file_type, file_info)

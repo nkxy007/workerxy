@@ -18,6 +18,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from utils.ai_helper import AIHelper, get_models_config
 from utils.llm_provider import LLMFactory
+from utils.model_registry import get_default_vision_model
 
 # ---------------------------------------------------------------------------
 # Data Models (shared by both branches)
@@ -418,7 +419,7 @@ def interpret_image(state: InterpretorState, config: RunnableConfig):
     image_path = state.get("image_path")
 
     configurable = config.get("configurable", {})
-    model_name = configurable.get("vision_model") or configurable.get("model_name") or os.getenv("VISION_MODEL", "gemini-3.5-flash")
+    model_name = configurable.get("vision_model") or configurable.get("model_name") or get_default_vision_model()
     api_key = configurable.get("api_key")
 
     if not image_path or not os.path.exists(image_path):
@@ -1218,7 +1219,7 @@ def get_design_interpretor_subagent(
 
     configurable_dict = {
         "model_name": model_name,
-        "vision_model": vision_model or os.getenv("VISION_MODEL", "gemini-3.5-flash"),
+        "vision_model": vision_model or get_default_vision_model(),
     }
     if api_key is not None:
         configurable_dict["api_key"] = api_key

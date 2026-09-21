@@ -11,6 +11,9 @@ from utils.llm_provider import LLMFactory
 
 logger = logging.getLogger(__name__)
 
+INTERNAL_LLM_TAG = "workerxy:internal"
+TOOL_MONITOR_LLM_TAG = "workerxy:tool-monitor"
+
 class ToolApprovalResolutionError(ValueError):
     """Raised when a structured decision does not match the paused request."""
 
@@ -239,7 +242,14 @@ your concise judgement of these specific calls, not placeholder text.
 """
         try:
             logger.info(f"Checking tool calls with judgement model {self.judgement_model}...")
-            response = await judge_llm.ainvoke([SystemMessage(content=prompt)])
+            # The judgement model is an implementation detail, not an assistant
+            # speaking to the user.  Its tokens are still available to tracing,
+            # but the streaming adapter uses this tag to keep them out of the
+            # user-facing response.
+            response = await judge_llm.ainvoke(
+                [SystemMessage(content=prompt)],
+                config={"tags": [INTERNAL_LLM_TAG, TOOL_MONITOR_LLM_TAG]},
+            )
             response_text = self._response_text(response.content)
             judgement = self._parse_judgement(response.content)
             

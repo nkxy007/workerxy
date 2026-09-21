@@ -30,11 +30,11 @@ def get_models_config():
     return {}
 
 class AIHelper:
-    def __init__(self, key: Optional[str] = None, model="gemini-3.5-flash", intelligence=False) -> None:
+    def __init__(self, key: Optional[str] = None, model: Optional[str] = None, intelligence=False) -> None:
         from utils.credentials_helper import get_credential
-        from utils.model_registry import ModelRegistry
+        from utils.model_registry import ModelRegistry, get_default_vision_model
 
-        self.requested_model = model or os.getenv("VISION_MODEL", "gemini-3.5-flash")
+        self.requested_model = model or get_default_vision_model()
         self.config = get_models_config()
         self.intelligence = intelligence
 

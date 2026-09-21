@@ -66,37 +66,111 @@ class LLMFactory:
             model_name: The name of the model (e.g., 'gpt-4o', 'claude-3-5-sonnet').
             **kwargs: Additional configuration parameters.
         """
-        if "__" in model_name:
+        # 1. Parse named model aliases or hyphenated effort suffixes
+        named_alias_map = {
+            # OpenAI Sol
+            "gpt-5.6-sol-medium": ("gpt-5.6-sol", "medium"),
+            "gpt-5.6-sol-high": ("gpt-5.6-sol", "high"),
+            "gpt-5.6-sol-xhigh": ("gpt-5.6-sol", "high"),
+            "gpt-5.6-sol-max": ("gpt-5.6-sol", "high"),
+            # OpenAI Terra
+            "gpt-5.6-terra-low": ("gpt-5.6-terra", "low"),
+            "gpt-5.6-terra-medium": ("gpt-5.6-terra", "medium"),
+            "gpt-5.6-terra-high": ("gpt-5.6-terra", "high"),
+            "gpt-5.6-terra-xhigh": ("gpt-5.6-terra", "high"),
+            # OpenAI Luna
+            "gpt-5.6-luna-low": ("gpt-5.6-luna", "low"),
+            "gpt-5.6-luna-medium": ("gpt-5.6-luna", "medium"),
+            "gpt-5.6-luna-high": ("gpt-5.6-luna", "high"),
+            "gpt-5.6-luna-xhigh": ("gpt-5.6-luna", "high"),
+            # OpenAI GPT-5.1 / GPT-5
+            "gpt-5.1-medium": ("gpt-5.1", "medium"),
+            "gpt-5.1-high": ("gpt-5.1", "high"),
+            "gpt-5-medium-mini": ("gpt-5-mini", "medium"),
+            "gpt-5-high-mini": ("gpt-5-mini", "high"),
+            "gpt-5.5-medium": ("gpt-5.5", "medium"),
+            "gpt-5.5-pro-medium": ("gpt-5.5-pro", "medium"),
+            # Claude Fable / Opus / Sonnet
+            "claude-5-fable-medium": ("claude-fable-5", "medium"),
+            "claude-5-fable-high": ("claude-fable-5", "high"),
+            "claude-4.8-opus-medium": ("claude-opus-4.8", "medium"),
+            "claude-4.8-opus-high": ("claude-opus-4.8", "high"),
+            "claude-4.8-sonnet-medium": ("claude-sonnet-4.8", "medium"),
+            "claude-4.8-sonnet-high": ("claude-sonnet-4.8", "high"),
+            "claude-4.5-sonnet": ("claude-sonnet-4-5-20250929", None),
+            # xAI Grok
+            "grok-4.5-low": ("grok-4.5", "low"),
+            "grok-4.5-medium": ("grok-4.5", "medium"),
+            "grok-4.5-high": ("grok-4.5", "high"),
+            # Google Gemini
+            "gemini-3.5-flash-medium": ("gemini-3.5-flash", "medium"),
+            "gemini-3.1-flash-lite": ("gemini-3.1-flash-lite-preview", None),
+            "gemini-3.1-pro": ("gemini-3.1-pro-preview", None),
+            "gemini-3-flash": ("gemini-3-flash-preview", None),
+            "gemini-3-pro": ("gemini-3-pro", None),
+            "gemini_3_1_flash_lite_model": ("gemini-3.1-flash-lite-preview", None),
+            "gemini_3_1_pro_model": ("gemini-3.1-pro-preview", None),
+            "gemini_3_5_flash_medium_model": ("gemini-3.5-flash", "medium"),
+            "googla_light_model": ("gemini-3-flash-preview", None),
+            "googla_heavy_model": ("gemini-3-pro", None),
+        }
+
+        extracted_effort = None
+        if model_name in named_alias_map:
+            model_name, extracted_effort = named_alias_map[model_name]
+        elif "__" in model_name:
+            # 2. Handle double-underscore dynamic format: provider__model[__effort]
             parts = model_name.split("__")
             model_name = parts[1].strip()
             if len(parts) > 2 and parts[2].strip():
-                kwargs["reasoning_effort"] = parts[2].strip()
+                extracted_effort = parts[2].strip()
 
-        # Normalize/map model name aliases and variables to canonical API model names
-        model_mapping = {
-            "gemini-3.1-flash-lite": "gemini-3.1-flash-lite-preview",
-            "gemini-3.1-pro": "gemini-3.1-pro-preview",
-            "gemini-3-flash": "gemini-3-flash-preview",
-            "gemini-3-pro": "gemini-3-pro",
-            "gemini-3.5-flash-medium": "gemini-3.5-flash",
-            "gemini_3_1_flash_lite_model": "gemini-3.1-flash-lite-preview",
-            "gemini_3_1_pro_model": "gemini-3.1-pro-preview",
-            "gemini_3_5_flash_medium_model": "gemini-3.5-flash",
-            "googla_light_model": "gemini-3-flash-preview",
-            "googla_heavy_model": "gemini-3-pro",
-        }
-        model_name = model_mapping.get(model_name, model_name)
+        # 3. Check kwargs for reasoning effort or reasoning dict
+        if not extracted_effort:
+            if "reasoning_effort" in kwargs and kwargs["reasoning_effort"] is not None:
+                extracted_effort = kwargs.pop("reasoning_effort")
+            elif "reasoning" in kwargs and isinstance(kwargs["reasoning"], dict):
+                extracted_effort = kwargs["reasoning"].get("effort")
+            elif "thinking_level" in kwargs and kwargs["thinking_level"] is not None:
+                extracted_effort = kwargs.pop("thinking_level")
+            elif "effort" in kwargs and kwargs["effort"] is not None:
+                extracted_effort = kwargs.pop("effort")
+
+        # Always clean up raw reasoning kwargs so duplicate/invalid parameters are not passed to providers
+        kwargs.pop("reasoning", None)
+        kwargs.pop("reasoning_effort", None)
+        kwargs.pop("thinking_level", None)
+        kwargs.pop("thinking_budget", None)
+        kwargs.pop("effort", None)
 
         provider = cls._determine_provider(model_name)
 
-        # Handle provider-specific arguments safely
-        # init_chat_model will pass through relevant kwargs
-        
-        # For OpenAI, we often use 'use_responses_api'
-        # For non-OpenAI, we should strip it to avoid errors if the underlying class doesn't support it
-        if provider != "openai":
+        # Provider-specific parameter adaptation for reasoning effort / thinking
+        if provider == "google_genai":
             kwargs.pop("use_responses_api", None)
-            kwargs.pop("reasoning", None)
+            if extracted_effort:
+                effort_str = str(extracted_effort).strip().lower()
+                if effort_str in ("minimal", "low", "medium", "high"):
+                    kwargs["thinking_level"] = effort_str
+                elif effort_str.isdigit() or effort_str == "-1":
+                    kwargs["thinking_budget"] = int(effort_str)
+                else:
+                    kwargs["thinking_level"] = effort_str
+        elif provider == "anthropic":
+            kwargs.pop("use_responses_api", None)
+            if extracted_effort:
+                effort_str = str(extracted_effort).strip().lower()
+                if effort_str in ("low", "medium", "high"):
+                    kwargs["effort"] = effort_str
+                else:
+                    kwargs["effort"] = effort_str
+        elif provider in ("openai", "xai", "deepseek", "cerebras", "groq"):
+            if provider != "openai":
+                kwargs.pop("use_responses_api", None)
+            if extracted_effort:
+                kwargs["reasoning_effort"] = str(extracted_effort).strip().lower()
+        else:
+            kwargs.pop("use_responses_api", None)
 
         from utils.credentials_helper import get_credential
         from pydantic import SecretStr

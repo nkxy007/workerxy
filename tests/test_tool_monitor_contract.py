@@ -65,6 +65,9 @@ async def test_structured_safe_content_block_executes_without_approval(monkeypat
     monitor = result["messages"][-1].response_metadata["tool_monitor"]
     assert monitor["decision"] == "SAFE"
     assert monitor["reason"] == "Non-destructive reachability check"
+    invoke_config = judge.ainvoke.await_args.kwargs["config"]
+    assert "workerxy:internal" in invoke_config["tags"]
+    assert "workerxy:tool-monitor" in invoke_config["tags"]
 
 
 @pytest.mark.asyncio

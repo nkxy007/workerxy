@@ -17,10 +17,12 @@ class FileHandler:
     # Supported file types
     SUPPORTED_DOCUMENTS = {'.pdf', '.docx', '.doc', '.txt', '.md'}
     SUPPORTED_DIAGRAMS = {'.png', '.jpg', '.jpeg', '.svg', '.gif', '.bmp'}
+    SUPPORTED_CAPTURES = {'.pcap', '.pcapng'}
 
     # File size limits (in bytes)
     MAX_DOCUMENT_SIZE = 10 * 1024 * 1024  # 10 MB
     MAX_DIAGRAM_SIZE = 5 * 1024 * 1024    # 5 MB
+    MAX_CAPTURE_SIZE = int(os.getenv("WORKERXY_CAPTURE_MAX_MB", "50")) * 1024 * 1024
 
     def __init__(self, base_upload_dir: str = "~/.net-deepagent/user_chat_files"):
         """
@@ -78,6 +80,12 @@ class FileHandler:
                 return False, f"Unsupported diagram type: {file_ext}. Supported: {', '.join(self.SUPPORTED_DIAGRAMS)}"
             if file_size > self.MAX_DIAGRAM_SIZE:
                 return False, f"Diagram too large: {file_size / 1024 / 1024:.2f} MB. Max: {self.MAX_DIAGRAM_SIZE / 1024 / 1024} MB"
+
+        elif file_type == 'capture':
+            if file_ext not in self.SUPPORTED_CAPTURES:
+                return False, f"Unsupported capture type: {file_ext}. Supported: {', '.join(self.SUPPORTED_CAPTURES)}"
+            if file_size > self.MAX_CAPTURE_SIZE:
+                return False, f"Capture too large: {file_size / 1024 / 1024:.2f} MB. Max: {self.MAX_CAPTURE_SIZE / 1024 / 1024} MB"
 
         else:
             return False, f"Unknown file type: {file_type}"
@@ -207,7 +215,8 @@ class FileHandler:
 
         result = {
             'documents': [],
-            'diagrams': []
+            'diagrams': [],
+            'captures': [],
         }
 
         # List documents
@@ -223,6 +232,12 @@ class FileHandler:
             for file_path in diagram_dir.iterdir():
                 if file_path.is_file():
                     result['diagrams'].append(self.get_file_info(file_path))
+
+        capture_dir = session_dir / 'capture'
+        if capture_dir.exists():
+            for file_path in capture_dir.iterdir():
+                if file_path.is_file():
+                    result['captures'].append(self.get_file_info(file_path))
 
         return result
 

@@ -81,6 +81,36 @@ class TestFilterForArchive(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["content"], "Real question")
 
+    def test_archives_only_text_blocks_from_structured_ai_content(self):
+        msgs = [
+            HumanMessage(content="Check the edge router"),
+            AIMessage(content=[
+                {"type": "reasoning", "content": "private reasoning that must not be archived"},
+                {"type": "function_call", "name": "device_lookup", "arguments": "{}"},
+                {"type": "text", "text": "The edge router is reachable."},
+            ]),
+        ]
+
+        result = self._call(msgs)
+
+        self.assertEqual(result, [
+            {"role": "user", "content": "Check the edge router"},
+            {"role": "assistant", "content": "The edge router is reachable."},
+        ])
+
+    def test_skips_structured_ai_content_without_text(self):
+        msgs = [
+            HumanMessage(content="Check the edge router"),
+            AIMessage(content=[
+                {"type": "reasoning", "content": "private reasoning"},
+                {"type": "function_call", "name": "device_lookup", "arguments": "{}"},
+            ]),
+        ]
+
+        result = self._call(msgs)
+
+        self.assertEqual(result, [{"role": "user", "content": "Check the edge router"}])
+
     def test_mixed_scenario(self):
         """Full realistic scenario with all message types."""
         msgs = [

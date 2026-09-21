@@ -449,6 +449,11 @@ if 'agent_initialized' not in st.session_state:
                 rag_llm=st.session_state.selected_rag_llm,
                 rag_embedding=st.session_state.selected_rag_embedding,
             ))
+            agent_service.set_session_models(
+                st.session_state.session_id,
+                main_model=st.session_state.selected_model,
+                subagent_model=st.session_state.selected_subagent_model,
+            )
             st.session_state.agent_initialized = True
             logger.info("Agent initialized successfully for session!")
         except Exception as e:
@@ -1240,6 +1245,11 @@ with st.sidebar:
                     llm_proxy_ssl_verify=False if (st.session_state.proxy_enabled and st.session_state.proxy_no_verify) else None,
                     force_reload=True,
                 ))
+                agent_service.set_session_models(
+                    st.session_state.session_id,
+                    main_model=st.session_state.selected_model,
+                    subagent_model=st.session_state.selected_subagent_model,
+                )
                 st.success("Agent models updated!")
             except Exception as e:
                 st.error(f"Failed to update models: {str(e)}")
@@ -1643,6 +1653,15 @@ with st.sidebar:
             username=active_authz.username if active_authz else "local_admin",
             session_id=st.session_state.session_id,
             roles=active_authz.roles if active_authz else ["admin"],
+        )
+        agent_service.set_session_models(
+            st.session_state.session_id,
+            main_model=st.session_state.selected_model,
+            subagent_model=st.session_state.selected_subagent_model,
+        )
+        logger.info(
+            f"[voice_launch] Streamlit launching Voice Interface: session='{st.session_state.session_id}', "
+            f"main_model='{st.session_state.selected_model}', subagent_model='{st.session_state.selected_subagent_model}'"
         )
         voice_url = f"http://{_server_host}:8765?session={st.session_state.session_id}&token={_voice_token}&provider={voice_model}"
         st.markdown(

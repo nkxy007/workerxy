@@ -64,6 +64,7 @@ def test_permission_resolution_noc_engineer(temp_rbac_dir):
     assert "eve-ng" in authz.allowed_mcp_servers
     assert "LAN_subagent" in authz.allowed_subagents
     assert "net_lab_agent" in authz.allowed_subagents
+    assert "datacentre" in authz.allowed_compiled_subagents
 
 
 def test_permission_resolution_viewer_unrecognized(temp_rbac_dir):

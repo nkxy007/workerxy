@@ -28,6 +28,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.store.memory import InMemoryStore
 from langchain_core.tools import BaseTool
 from utils.llm_provider import LLMFactory
+from utils.model_registry import get_default_vision_model
 import traceback
 from time import sleep
 from deepagents import create_deep_agent
@@ -288,37 +289,14 @@ def get_network_skills(skills_dir: Optional[str] = None, authz: Optional[Any] = 
     Returns:
         List of absolute paths to network-related skill directories
     """
-    from utils.skill_control import get_skill_state
-    if skills_dir is None:
-        # Use relative path from this file's location
-        skills_dir = str(Path(__file__).parent / "skills")
-    
-    skills_path = Path(skills_dir)
-    logger.info(f"Skills directory: {skills_dir}")
-    network_skills = []
-    
-    if not skills_path.exists() or not skills_path.is_dir():
-        logger.warning(f"Skills directory not found: {skills_dir}")
-        return network_skills
-    
-    for skill_dir in skills_path.iterdir():
-        if skill_dir.is_dir():
-            skill_md = skill_dir / "SKILL.md"
-            if skill_md.exists():
-                if not get_skill_state(skill_dir.name):
-                    logger.info(f"Skipping disabled skill: {skill_dir.name}")
-                    continue
-                # RBAC skill capability gate
-                if authz and not getattr(authz, "is_admin", False):
-                    cap_id = f"cap_skill_{skill_dir.name}"
-                    if cap_id not in authz.capability_ids and "cap_skill_*" not in authz.capability_ids:
-                        logger.info(f"RBAC skipping skill '{skill_dir.name}' for user {authz.username}")
-                        continue
-                # Include skills with 'network' in name or specific network tools
-                if ('network' in skill_dir.name.lower() or 
-                    skill_dir.name in ['ansible-for-networks', 'drawio-network-diagram', 'prisma-sdwan', 'mist-wifi-api']):
-                    network_skills.append(str(skill_dir.absolute()) + "/")
-                    logger.info(f"Loaded network skill: {skill_dir.name}")
+    from utils.skill_runtime import resolve_authorized_skills
+    roots = [Path(skills_dir)] if skills_dir is not None else None
+    discovered = resolve_authorized_skills(authz, roots=roots)
+    network_skills = [
+        path for path in discovered
+        if "network" in Path(path).name.lower()
+        or Path(path).name in {"ansible-for-networks", "drawio-network-diagram", "prisma-sdwan", "mist-wifi-api"}
+    ]
     
     logger.info(f"Found {len(network_skills)} network-related skills")
     return network_skills
@@ -480,6 +458,15 @@ def _validate_router_aux_model(registry: Any, role: str, enabled: bool, selected
         )
 
 
+def compose_system_prompt(
+    custom_system_prompt: Optional[str] = None,
+    supplemental_system_prompt: Optional[str] = None,
+) -> str:
+    """Append request instructions without replacing WorkerXY's selected base prompt."""
+    base_prompt = custom_system_prompt if custom_system_prompt else network_activity_planner_agent_template
+    return f"{base_prompt}{supplemental_system_prompt or ''}"
+
+
 async def create_network_agent(
     mcp_server_urls: Optional[List[str] | str] = None,
     mcp_server_url: Optional[str] = None,
@@ -492,6 +479,7 @@ async def create_network_agent(
     custom_system_prompt: Optional[str] = None,
     extra_tools: List[Any] = [],
     extra_lab_tools: Optional[List[Any]] = None,
+    extra_capture_tools: Optional[List[Any]] = None,
     tool_wrapper: Optional[Callable[[List[Any]], List[Any]]] = None,
     custom_middlewares: List[Any] = None,
     use_hashicorp: bool = False,
@@ -511,6 +499,7 @@ async def create_network_agent(
     tool_monitor_mode: str = "legacy",
     enabled_subagents: Optional[Collection[str]] = None,
     mcp_server_config: Optional[Sequence[Mapping[str, Any]]] = None,
+    supplemental_system_prompt: Optional[str] = None,
 ):
     """
     Create and configure the network deep agent with subagents.
@@ -537,7 +526,9 @@ async def create_network_agent(
         main_model_name: Model to use for main agent (default: gpt-5.1)
         subagent_model_name: Model to use for subagents (default: gpt-5-mini-minimal)
         design_model_name: Model to use for design subagent (default: gpt-5.1)
-        custom_system_prompt: Optional custom system prompt for main agent
+        custom_system_prompt: Optional replacement system prompt for the main agent
+        supplemental_system_prompt: Optional request-scoped instructions appended
+            to the selected native or custom main-agent system prompt
         subagent_prompt_overrides: Optional in-memory ``subagent name -> prompt``
             overrides. Definitions are copied before applying these values, so
             bundled modules and third-party ``agent.json`` files are never
@@ -841,7 +832,7 @@ async def create_network_agent(
         _router = None
         
     design_model = _resolve_model(design_model_name, multi_purpose_model)
-    effective_vision_model = vision_model_name or "gemini-3.5-flash"
+    effective_vision_model = vision_model_name or get_default_vision_model()
     from utils.model_registry import ModelRegistry
     vision_registry = ModelRegistry.get_instance("config/model_registry.yaml")
     if not vision_registry.is_vision_capable(effective_vision_model):
@@ -860,7 +851,6 @@ async def create_network_agent(
     design_interpretor_subagent = get_design_interpretor_subagent(
         model_name=design_model_name,
         vision_model=effective_vision_model,
-        api_key=get_credential("OPENAI_KEY"),
     )
 
     # Integrate network_operator as a compiled datacentre subagent
@@ -879,12 +869,17 @@ async def create_network_agent(
         automata_agent,
         fgs_agent,
         episodic_memory_agent,
+        packet_capture_analyst,
         knowledge_acquisition_subagent,
         lan_subagent as LAN_subagent,
         cloud_computing_subagent,
     )
     import copy
     from utils.subagent_control import get_subagent_state
+    from utils.skill_runtime import filter_authorized_skill_paths, resolve_authorized_skills
+
+    authorized_skill_paths = resolve_authorized_skills(authz)
+    authorized_skills_by_name = {Path(path).name: path for path in authorized_skill_paths}
 
     # Deep copy subagent definitions to ensure 100% session/multi-user isolation
     # and prevent mutating shared Python module memory.
@@ -898,6 +893,7 @@ async def create_network_agent(
     _automata_agent = copy.deepcopy(automata_agent)
     _fgs_agent = copy.deepcopy(fgs_agent)
     _episodic_memory_agent = copy.deepcopy(episodic_memory_agent)
+    _packet_capture_analyst = copy.deepcopy(packet_capture_analyst)
 
     # Inject tools and skills into subagent copies
     _knowledge_acquisition_subagent["tools"] = [search_internet, user_clarification_and_action_tool]
@@ -914,6 +910,14 @@ async def create_network_agent(
     memory_tools = filter_tools_by_category(tools, 'memory')
     _episodic_memory_agent["tools"] = memory_tools
     logger.info(f"episodic_memory_agent built with {len(memory_tools)} memory tools")
+    capture_allowed = (
+        authz is None or authz.is_admin or "*" in authz.capability_ids
+        or "cap_tools_capture_analysis" in authz.capability_ids
+    )
+    _packet_capture_analyst["tools"] = list(extra_capture_tools or []) if capture_allowed else []
+    _packet_capture_analyst["skills"] = filter_authorized_skill_paths(
+        _packet_capture_analyst.get("skills", []), authz
+    )
 
     builtin_dict_subagents = [
         _LAN_subagent,
@@ -926,15 +930,16 @@ async def create_network_agent(
         _automata_agent,
         _fgs_agent,
         _episodic_memory_agent,
+        _packet_capture_analyst,
     ]
 
     # --- Inject network-facts-and-procedures skill into all built-in subagents ---
     # This org-specific skill (provisioned by `workerxy init`) contains network topology facts,
     # runbooks, procedures, and access details needed by every subagent.
-    facts_skill_path = _get_facts_skill_path()
+    facts_skill_path = authorized_skills_by_name.get("network-facts-and-procedures")
     facts_skills = [facts_skill_path] if facts_skill_path else []
     for sa in builtin_dict_subagents:
-        existing = sa.get("skills", [])
+        existing = filter_authorized_skill_paths(sa.get("skills", []), authz)
         sa["skills"] = list(dict.fromkeys(existing + facts_skills))  # deduplicated, preserves order
     if facts_skills:
         logger.info(f"Injected network-facts-and-procedures into {len(builtin_dict_subagents)} built-in subagents")
@@ -997,7 +1002,7 @@ async def create_network_agent(
     # Inject network-facts-and-procedures into third-party subagents too
     for sa in _third_party_subagents:
         if isinstance(sa, dict):
-            existing = sa.get("skills", [])
+            existing = filter_authorized_skill_paths(sa.get("skills", []), authz)
             sa["skills"] = list(dict.fromkeys(existing + facts_skills))
     subagents.extend(_third_party_subagents)
     logger.info(f"Loaded {len(_third_party_subagents)} third-party plugin subagent(s)")
@@ -1046,7 +1051,7 @@ async def create_network_agent(
     ## create deep agent
     # TODO: add PII middleware to mask sensitive info like IPs, MACs, etc.
     # TODO: add way to load skills from skill.md and add it to the different system_prompt
-    system_prompt = custom_system_prompt if custom_system_prompt else network_activity_planner_agent_template
+    system_prompt = compose_system_prompt(custom_system_prompt, supplemental_system_prompt)
 
     logger.info("Creating deep agent with create_deep_agent()...")
     try:
@@ -1054,6 +1059,7 @@ async def create_network_agent(
             tools=main_agent_tools,
             system_prompt=system_prompt,
             subagents=subagents,
+            skills=authorized_skill_paths,
             model=main_model,
             backend=FilesystemBackend(),
             store=InMemoryStore(),

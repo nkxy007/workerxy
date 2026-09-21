@@ -6,6 +6,14 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from langchain_core.language_models.chat_models import BaseChatModel
 
+
+DEFAULT_VISION_MODEL = "gemini-3.5-flash"
+
+
+def get_default_vision_model() -> str:
+    """Return the configured vision default from one canonical location."""
+    return os.getenv("VISION_MODEL", DEFAULT_VISION_MODEL)
+
 @dataclass
 class ModelCapabilities:
     reasoning: int            # 0-10
@@ -52,7 +60,7 @@ class ModelEntry:
         if self.use_responses_api:
             kwargs["use_responses_api"] = True
         if self.reasoning_effort:
-            kwargs["reasoning"] = {"effort": self.reasoning_effort}
+            kwargs["reasoning_effort"] = self.reasoning_effort
         return LLMFactory.get_llm(model_name=self.api_model_name, **kwargs)
 
 

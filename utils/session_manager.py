@@ -53,7 +53,8 @@ class SessionManager:
                     'errors': [],
                     'uploaded_files': {
                         'documents': [],
-                        'diagrams': []
+                        'diagrams': [],
+                        'captures': []
                     },
                     'metadata': {}
                 }
@@ -74,7 +75,13 @@ class SessionManager:
             Session data or None if not found
         """
         with self.lock:
-            return self.sessions.get(session_id)
+            if session_id in self.sessions:
+                return self.sessions[session_id]
+        if self.persistence_handler and self.persistence_handler.session_exists(session_id):
+            if self.load_from_disk(session_id):
+                with self.lock:
+                    return self.sessions.get(session_id)
+        return None
 
     def session_exists(self, session_id: str) -> bool:
         """
@@ -86,7 +93,12 @@ class SessionManager:
         Returns:
             True if session exists
         """
-        return session_id in self.sessions
+        if session_id in self.sessions:
+            return True
+        if self.persistence_handler and self.persistence_handler.session_exists(session_id):
+            if self.load_from_disk(session_id):
+                return True
+        return False
 
     def update_activity(self, session_id: str):
         """
@@ -385,7 +397,8 @@ class SessionManager:
             self.create_session(session_id)
 
         with self.lock:
-            if file_type in ['document', 'diagram']:
+            if file_type in ['document', 'diagram', 'capture']:
+                self.sessions[session_id].setdefault('uploaded_files', {}).setdefault(f'{file_type}s', [])
                 self.sessions[session_id]['uploaded_files'][f'{file_type}s'].append(file_info)
 
         if self.auto_save:
@@ -403,8 +416,11 @@ class SessionManager:
         """
         session = self.get_session(session_id)
         if not session:
-            return {'documents': [], 'diagrams': []}
-        return session['uploaded_files']
+            return {'documents': [], 'diagrams': [], 'captures': []}
+        uploaded = session.setdefault('uploaded_files', {})
+        for group in ('documents', 'diagrams', 'captures'):
+            uploaded.setdefault(group, [])
+        return uploaded
 
     # Metadata management
 
@@ -523,6 +539,9 @@ class SessionManager:
 
         success, session_data, error = self.persistence_handler.load_session(session_id)
         if success and session_data:
+            uploaded = session_data.setdefault('uploaded_files', {})
+            for group in ('documents', 'diagrams', 'captures'):
+                uploaded.setdefault(group, [])
             with self.lock:
                 self.sessions[session_id] = session_data
             return True
@@ -550,7 +569,7 @@ class SessionManager:
 
     def update_session_metadata(self, session_id: str, metadata_updates: Dict[str, Any]) -> bool:
         """
-        Update session metadata on disk.
+        Update session metadata in memory and on disk.
 
         Args:
             session_id: Session identifier
@@ -559,8 +578,14 @@ class SessionManager:
         Returns:
             True if successful
         """
+        with self.lock:
+            if session_id in self.sessions:
+                if 'metadata' not in self.sessions[session_id]:
+                    self.sessions[session_id]['metadata'] = {}
+                self.sessions[session_id]['metadata'].update(metadata_updates)
+
         if not self.persistence_handler:
-            return False
-            
+            return session_id in self.sessions
+
         success, error = self.persistence_handler.update_metadata(session_id, metadata_updates)
         return success

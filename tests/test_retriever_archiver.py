@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+from unittest.mock import MagicMock
 from pathlib import Path
 import shutil
 
@@ -12,6 +13,7 @@ from utils.credentials_helper import get_helper
 get_helper()
 
 from tools_helpers.retriever_archiver import ArchiverRetriever, DocumentType
+from tools_helpers.retriever_archiver.core import EMBEDDING_CHUNK_TOKENS, Embedder
 
 class TestRetrieverArchiver(unittest.TestCase):
     @classmethod
@@ -46,6 +48,39 @@ class TestRetrieverArchiver(unittest.TestCase):
         self.assertTrue(found, "Info about Ubiquiti should be in one of the retrieved chunks")
         self.assertEqual(results[0].metadata['project'], "home_network")
         print(f"Retrieved {len(results)} chunks, found info.")
+
+    def test_embedding_split_stays_below_provider_limit(self):
+        embedder = Embedder(api_key="test-key")
+        text = "network-diagram-token " * 10_000
+
+        chunks = embedder.split_for_embedding(text)
+
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(embedder.token_count(chunk) <= EMBEDDING_CHUNK_TOKENS for chunk in chunks))
+
+    def test_conversation_archiving_splits_before_embedding(self):
+        archiver = ArchiverRetriever.__new__(ArchiverRetriever)
+        archiver.embedder = Embedder(api_key="test-key")
+        captured_inputs = []
+
+        def embed_batch(texts):
+            captured_inputs.extend(texts)
+            return [[0.1] for _ in texts]
+
+        archiver.embedder.embed_batch = embed_batch
+        archiver.vector_store = MagicMock()
+        message = "network-diagram-token " * 10_000
+
+        doc_id = archiver.archive_conversation(
+            [{"role": "assistant", "content": message}], doc_id="long-conversation"
+        )
+
+        self.assertEqual(doc_id, "long-conversation")
+        self.assertGreater(len(captured_inputs), 1)
+        self.assertTrue(
+            all(archiver.embedder.token_count(item) <= EMBEDDING_CHUNK_TOKENS for item in captured_inputs)
+        )
+        archiver.vector_store.add_chunks.assert_called_once()
 
     def test_02_documentation_archiving(self):
         print("\n--- Testing Documentation Archiving ---")

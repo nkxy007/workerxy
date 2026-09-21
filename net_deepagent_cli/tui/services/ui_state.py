@@ -6,8 +6,9 @@ Textual widgets watch reactive attributes on this object.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 from collections import OrderedDict
 
 from net_deepagent_cli.tui.models.ui_models import (
@@ -24,6 +25,38 @@ from net_deepagent_cli.tui.events.event_types import (
     HumanApprovalRequested,
 )
 from services.event_bus import get_event_bus
+
+logger = logging.getLogger("workerxy.tui")
+
+def normalize_content(message: Any) -> str:
+    """
+    Normalizes message content (string, list of blocks, or dict) to clean text.
+    Handles OpenAI Responses API, Anthropic, and Google content block structures.
+    """
+    if message is None:
+        return ""
+    if isinstance(message, str):
+        return message
+    if isinstance(message, list):
+        text_parts = []
+        for block in message:
+            if isinstance(block, dict):
+                if block.get("type") == "text" and "text" in block:
+                    text_parts.append(str(block["text"]))
+                elif "text" in block:
+                    text_parts.append(str(block["text"]))
+                elif "content" in block:
+                    text_parts.append(normalize_content(block["content"]))
+            elif isinstance(block, str):
+                text_parts.append(block)
+        return "\n".join(text_parts) if text_parts else str(message)
+    if isinstance(message, dict):
+        if "text" in message:
+            return str(message["text"])
+        if "content" in message:
+            return normalize_content(message["content"])
+        return str(message)
+    return str(message)
 
 
 class UIState:
@@ -350,7 +383,7 @@ class UIState:
             prog.total_tokens = e.total_tokens
             prog.estimated_cost = e.estimated_cost
             if e.final_output:
-                prog.final_output = e.final_output
+                prog.final_output = normalize_content(e.final_output)
         self._add_log("info", "tasks", f"Task completed: {prog.name if prog else e.task_id}")
         self._notify()
 
@@ -395,11 +428,11 @@ class UIState:
         self._notify()
 
     async def _on_user_msg(self, e: UserMessageReceived) -> None:
-        self.conversation.append({"role": "user", "content": e.content})
+        self.conversation.append({"role": "user", "content": normalize_content(e.content)})
         self._notify()
 
     async def _on_assistant_msg(self, e: AssistantMessageReceived) -> None:
-        self.conversation.append({"role": "assistant", "content": e.content})
+        self.conversation.append({"role": "assistant", "content": normalize_content(e.content)})
         self._notify()
 
     async def _on_planning(self, e: PlanningStarted) -> None:

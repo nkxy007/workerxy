@@ -265,9 +265,9 @@ def _resolve_skills(
 ) -> List[str]:
     """Expand and validate skill directory paths from the spec.
 
-    Each entry in ``spec["skills"]`` must be an absolute path (after ``~``
-    expansion) that contains a ``SKILL.md`` file.  Invalid paths are logged
-    and skipped — they do NOT prevent the agent from loading.
+    Entries may be skill names from the UI or explicit paths. Names are
+    resolved through WorkerXY's shared runtime roots. Invalid entries are
+    logged and skipped — they do NOT prevent the agent from loading.
 
     Returns:
         List of validated, absolute skill directory path strings (with
@@ -279,7 +279,13 @@ def _resolve_skills(
 
     valid: List[str] = []
     for raw in raw_skills:
-        skill_path = Path(raw).expanduser().resolve()
+        raw_path = Path(raw).expanduser()
+        if raw_path.is_absolute() or len(raw_path.parts) > 1:
+            skill_path = raw_path.resolve()
+        else:
+            from utils.skill_runtime import skill_roots
+            matches = [root / raw for root in skill_roots() if (root / raw / "SKILL.md").is_file()]
+            skill_path = matches[-1].resolve() if matches else raw_path.resolve()
         if not skill_path.is_dir():
             logger.warning(
                 "Agent '%s' skill path does not exist or is not a directory: %s — skipped.",

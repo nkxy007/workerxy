@@ -313,6 +313,7 @@ def test_subagent_rag_config_forwarding():
     assert config.get("rag_embedding") == "models/embedding-001"
     assert config.get("model_name") == "claude-sonnet-4-5-20250929"
     assert config.get("vision_model") == "gemini-3.5-flash"
+    assert "api_key" not in config
     assert subagent["runnable"].config.get("recursion_limit") == 250
     print("Subagent RAG config forwarding test: PASS")
 

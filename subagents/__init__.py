@@ -8,6 +8,7 @@ from .episodic_memory_agent import episodic_memory_agent
 from .knowledge_acquisition_agent import knowledge_acquisition_subagent
 from .lan_agent import lan_subagent
 from .cloud_computing_agent import cloud_computing_subagent
+from .packet_capture_agent import packet_capture_analyst
 
 __all__ = [
     "nms_browser_agent",
@@ -20,5 +21,5 @@ __all__ = [
     "knowledge_acquisition_subagent",
     "lan_subagent",
     "cloud_computing_subagent",
+    "packet_capture_analyst",
 ]
-

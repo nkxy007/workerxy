@@ -212,6 +212,34 @@ def test_get_repository_sqlite_existing(tmp_rbac_dir):
     assert isinstance(repo, SQLiteRBACRepository)
 
 
+def test_legacy_compiled_subagent_capabilities_are_resolved_and_migrated(tmp_rbac_dir):
+    from rbac.repository import SQLiteRBACRepository
+    from rbac.resolver import resolve_permissions
+    from rbac.schemas import RoleConfigModel, UserConfigModel
+
+    repo = SQLiteRBACRepository(config_dir=tmp_rbac_dir)
+    repo.save_role(RoleConfigModel(
+        name="legacy_noc", display_name="Legacy NOC", description="",
+        capabilities=[
+            "cap_subagent_design_interpretor",
+            "cap_subagent_datacentre_subagent",
+        ],
+        device_scopes=[],
+    ))
+    repo.save_user(UserConfigModel(
+        username="legacy-user", display_name="Legacy User",
+        roles=["legacy_noc"], active=True,
+    ))
+
+    authz = resolve_permissions("legacy-user", repo=repo)
+    assert authz.allowed_compiled_subagents == {"design_interpretor", "datacentre"}
+    assert "design_interpretor" not in authz.allowed_subagents
+
+    migrated = SQLiteRBACRepository(config_dir=tmp_rbac_dir)
+    capabilities = set(migrated.get_role("legacy_noc").capabilities)
+    assert capabilities == {"cap_compiled_design_interpretor", "cap_compiled_datacentre"}
+
+
 # ── Password Auth ─────────────────────────────────────────────────────────────
 
 def test_verify_password_no_hash(seeded_sqlite_repo):

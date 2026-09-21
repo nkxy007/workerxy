@@ -220,14 +220,38 @@ footer{background:var(--surface);border-top:1px solid var(--border);padding:14px
 <!-- AudioWorklet processor inlined as a blob -->
 <script id="worklet-src" type="text/plain">
 class PCMProcessor extends AudioWorkletProcessor {
-  constructor(){super();this._buf=[];this._TARGET=2048}
+  constructor(){
+    super();
+    this._source=[];
+    this._output=[];
+    this._readPos=0;
+    this._TARGET_RATE=24000;
+    this._ratio=sampleRate/this._TARGET_RATE;
+    this._CHUNK_SIZE=2048;
+  }
   process(inputs){
     const ch=inputs[0]?.[0];if(!ch)return true;
-    for(const s of ch)this._buf.push(s);
-    while(this._buf.length>=this._TARGET){
-      const chunk=this._buf.splice(0,this._TARGET);
-      const i16=new Int16Array(this._TARGET);
-      for(let i=0;i<this._TARGET;i++)i16[i]=Math.max(-32768,Math.min(32767,chunk[i]*32767));
+    for(const s of ch)this._source.push(s);
+
+    // AudioContext may run at the device rate (commonly 48 kHz). Resample
+    // explicitly because every WorkerXY relay declares incoming PCM as 24 kHz.
+    while(this._readPos+1<this._source.length){
+      const left=Math.floor(this._readPos);
+      const fraction=this._readPos-left;
+      const sample=this._source[left]+(this._source[left+1]-this._source[left])*fraction;
+      this._output.push(sample);
+      this._readPos+=this._ratio;
+    }
+    const consumed=Math.floor(this._readPos);
+    if(consumed>0){
+      this._source=this._source.slice(consumed);
+      this._readPos-=consumed;
+    }
+
+    while(this._output.length>=this._CHUNK_SIZE){
+      const chunk=this._output.splice(0,this._CHUNK_SIZE);
+      const i16=new Int16Array(this._CHUNK_SIZE);
+      for(let i=0;i<this._CHUNK_SIZE;i++)i16[i]=Math.max(-32768,Math.min(32767,chunk[i]*32767));
       this.port.postMessage(i16.buffer,[i16.buffer]);
     }
     return true;
@@ -480,8 +504,8 @@ if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
   recognition.interimResults = false;
   
   recognition.onresult = (e) => {
-    // Only use fallback if we are on OpenAI
-    if (modelSelect.value.startsWith('gpt')) {
+    // Only use browser speech recognition fallback for legacy gpt-realtime-mini when model is NOT speaking
+    if (modelSelect.value === 'gpt-realtime-mini' && !isModelSpeaking) {
       for (let i = e.resultIndex; i < e.results.length; i++) {
         if (e.results[i].isFinal) {
           const text = e.results[i][0].transcript.trim();
@@ -607,7 +631,8 @@ async function startMic(){
       throw new Error("Microphone access is unavailable (requires HTTPS or localhost).");
     }
 
-    audioCtx = new AudioContextClass({sampleRate:24000});
+    // Use the device's native rate and let the worklet resample deterministically.
+    audioCtx = new AudioContextClass();
 
     if (!audioCtx.audioWorklet) {
       throw new Error("AudioWorklet is not supported in this browser context.");
@@ -623,7 +648,6 @@ async function startMic(){
     micStream=await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1, 
-        sampleRate: 16000,
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true
@@ -651,7 +675,7 @@ async function startMic(){
     setStatus('listening','🎙️ Listening…');
     drawWaveform();
     
-    if (recognition && modelSelect.value.startsWith('gpt')) {
+    if (recognition && modelSelect.value === 'gpt-realtime-mini') {
       try { recognition.start(); } catch(e){}
     }
   }catch(err){
@@ -849,13 +873,13 @@ let currentAudioSource=null;
 let isModelSpeaking=false, micGateTimer=null;
 
 function pauseRecognition() {
-  if (recognition && micActive && modelSelect.value.startsWith('gpt')) {
+  if (recognition && micActive && modelSelect.value === 'gpt-realtime-mini') {
     try { recognition.abort(); } catch(e){}
   }
 }
 
 function resumeRecognition() {
-  if (recognition && micActive && modelSelect.value.startsWith('gpt')) {
+  if (recognition && micActive && modelSelect.value === 'gpt-realtime-mini') {
     try { recognition.start(); } catch(e){}
   }
 }

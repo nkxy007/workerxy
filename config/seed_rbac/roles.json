@@ -22,7 +22,7 @@
         "cap_tools_clarification",
         "cap_mcp_network_tools_server",
         "cap_subagent_LAN_subagent",
-        "cap_subagent_datacentre_subagent",
+        "cap_compiled_datacentre",
         "cap_subagent_service_desk_agent",
         "cap_subagent_ticket_scout_agent",
         "cap_subagent_episodic_memory_agent",

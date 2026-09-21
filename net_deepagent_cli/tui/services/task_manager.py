@@ -16,6 +16,7 @@ from net_deepagent_cli.tui.events.event_types import (
     TaskStarted, TaskCompleted, TaskFailed, TaskCancelled, TaskStageChanged,
     AgentStarted, AgentFinished, AgentFailed, AssistantMessageReceived
 )
+from net_deepagent_cli.tui.services.ui_state import normalize_content
 from services.event_bus import get_event_bus
 from services.trace_listener import get_trace_listener
 from services.trace_db import get_trace_db
@@ -283,9 +284,9 @@ class TaskManager:
                         if isinstance(out, dict) and "messages" in out:
                             self.messages = list(out["messages"])
                             last = self.messages[-1]
-                            output = getattr(last, "content", str(last))
+                            output = normalize_content(getattr(last, "content", str(last)))
                         else:
-                            output = str(out)
+                            output = normalize_content(out)
                             self.messages.append(AIMessage(content=output))
                             
                     raw_output_str = str(out) if out is not None else None

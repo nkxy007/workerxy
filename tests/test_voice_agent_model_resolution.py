@@ -109,3 +109,22 @@ async def test_voice_preserves_session_metadata_models(mock_agent_service):
         assert config_key["main_model"] == "gemini-1.5-pro"
         assert config_key["subagent_model"] == "gemini-1.5-flash"
         mock_create.assert_awaited_once()
+
+
+def test_set_session_models_updates_metadata_and_configs(mock_agent_service):
+    """Calling set_session_models updates session metadata and agent configs."""
+    session_id = "sess-set-models"
+    stored_meta = {}
+    mock_agent_service.session_manager.update_session_metadata = lambda sid, updates: stored_meta.update(updates)
+    mock_agent_service.session_manager.get_session.return_value = {"metadata": stored_meta}
+
+    mock_agent_service.set_session_models(
+        session_id,
+        main_model="gpt-5.6-terra",
+        subagent_model="gpt-5.6-luna",
+    )
+
+    assert stored_meta["main_model"] == "gpt-5.6-terra"
+    assert stored_meta["subagent_model"] == "gpt-5.6-luna"
+    assert mock_agent_service._agent_configs[session_id]["main_model"] == "gpt-5.6-terra"
+    assert mock_agent_service._agent_configs[session_id]["subagent_model"] == "gpt-5.6-luna"

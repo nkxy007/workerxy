@@ -541,3 +541,207 @@ models:
       rating: acceptable
     tags: [medium, ultra-long-context, pro, vision, multimodal, diagram-reading]
 
+  gpt-5.6-luna-medium:
+    display_name: "GPT-5.6 Luna (Medium)"
+    provider: openai
+    api_model_name: "gpt-5.6-luna"
+    tier: medium
+    credential_key: OPENAI_KEY
+    use_responses_api: true
+    reasoning_effort: medium
+    capabilities:
+      reasoning: 9
+      coding: 9
+      domain_knowledge: 9
+      context_window: 9
+      tool_use: 9
+      structured_output: 9
+      multi_step: 9
+      vision: 8
+    context_window_tokens: 200000
+    cost:
+      input_per_1m_tokens: 12.000
+      output_per_1m_tokens: 48.000
+    latency:
+      typical_ttft_ms: 3500
+      rating: moderate
+    tags: [medium, balanced-reasoning, vision, multimodal]
+
+  gpt-5.6-luna-low:
+    display_name: "GPT-5.6 Luna (Low)"
+    provider: openai
+    api_model_name: "gpt-5.6-luna"
+    tier: medium
+    credential_key: OPENAI_KEY
+    use_responses_api: true
+    reasoning_effort: low
+    capabilities:
+      reasoning: 8
+      coding: 9
+      domain_knowledge: 9
+      context_window: 9
+      tool_use: 9
+      structured_output: 9
+      multi_step: 8
+      vision: 8
+    context_window_tokens: 200000
+    cost:
+      input_per_1m_tokens: 12.000
+      output_per_1m_tokens: 48.000
+    latency:
+      typical_ttft_ms: 2500
+      rating: good
+    tags: [medium, fast-reasoning, vision, multimodal]
+
+  gpt-5.6-sol-medium:
+    display_name: "GPT-5.6 Sol (Medium Reasoning)"
+    provider: openai
+    api_model_name: "gpt-5.6-sol"
+    tier: medium
+    credential_key: OPENAI_KEY
+    use_responses_api: true
+    reasoning_effort: medium
+    capabilities:
+      reasoning: 9
+      coding: 9
+      domain_knowledge: 9
+      context_window: 7
+      tool_use: 7
+      structured_output: 7
+      multi_step: 9
+      vision: 10
+    context_window_tokens: 200000
+    cost:
+      input_per_1m_tokens: 15.000
+      output_per_1m_tokens: 60.000
+    latency:
+      typical_ttft_ms: 3500
+      rating: moderate
+    tags: [medium, reasoning, premium, vision, multimodal, diagram-reading]
+
+  gpt-5.6-terra-low:
+    display_name: "GPT-5.6 Terra (Low Reasoning)"
+    provider: openai
+    api_model_name: "gpt-5.6-terra"
+    tier: medium
+    credential_key: OPENAI_KEY
+    use_responses_api: true
+    reasoning_effort: low
+    capabilities:
+      reasoning: 8
+      coding: 9
+      domain_knowledge: 9
+      context_window: 10
+      tool_use: 8
+      structured_output: 8
+      multi_step: 8
+      vision: 9
+    context_window_tokens: 200000
+    cost:
+      input_per_1m_tokens: 15.000
+      output_per_1m_tokens: 60.000
+    latency:
+      typical_ttft_ms: 3000
+      rating: good
+    tags: [medium, long-context-reasoning, vision, multimodal]
+
+  gpt-5.6-terra-medium:
+    display_name: "GPT-5.6 Terra (Medium Reasoning)"
+    provider: openai
+    api_model_name: "gpt-5.6-terra"
+    tier: medium
+    credential_key: OPENAI_KEY
+    use_responses_api: true
+    reasoning_effort: medium
+    capabilities:
+      reasoning: 9
+      coding: 9
+      domain_knowledge: 10
+      context_window: 10
+      tool_use: 8
+      structured_output: 8
+      multi_step: 9
+      vision: 9
+    context_window_tokens: 200000
+    cost:
+      input_per_1m_tokens: 15.000
+      output_per_1m_tokens: 60.000
+    latency:
+      typical_ttft_ms: 4000
+      rating: moderate
+    tags: [medium, long-context-reasoning, vision, multimodal]
+
+  claude-5-fable-medium:
+    display_name: "Claude Fable 5 (Medium)"
+    provider: anthropic
+    api_model_name: "claude-fable-5"
+    tier: medium
+    credential_key: ANTHROPIC_KEY
+    reasoning_effort: medium
+    capabilities:
+      reasoning: 9
+      coding: 10
+      domain_knowledge: 9
+      context_window: 9
+      tool_use: 9
+      structured_output: 9
+      multi_step: 9
+      vision: 10
+    context_window_tokens: 200000
+    cost:
+      input_per_1m_tokens: 18.000
+      output_per_1m_tokens: 90.000
+    latency:
+      typical_ttft_ms: 4500
+      rating: moderate
+    tags: [medium, premium, complex-reasoning, vision, multimodal, diagram-reading]
+
+  grok-4.5-low:
+    display_name: "Grok 4.5 (Low)"
+    provider: xai
+    api_model_name: "grok-4.5"
+    tier: fast
+    credential_key: XAI_API_KEY
+    reasoning_effort: low
+    capabilities:
+      reasoning: 7
+      coding: 7
+      domain_knowledge: 8
+      context_window: 7
+      tool_use: 8
+      structured_output: 7
+      multi_step: 7
+      vision: 8
+    context_window_tokens: 131072
+    cost:
+      input_per_1m_tokens: 2.000
+      output_per_1m_tokens: 10.000
+    latency:
+      typical_ttft_ms: 800
+      rating: good
+    tags: [fast, analysis, fresh-knowledge, vision, multimodal]
+
+  grok-4.5-high:
+    display_name: "Grok 4.5 (High)"
+    provider: xai
+    api_model_name: "grok-4.5"
+    tier: heavy
+    credential_key: XAI_API_KEY
+    reasoning_effort: high
+    capabilities:
+      reasoning: 9
+      coding: 8
+      domain_knowledge: 9
+      context_window: 7
+      tool_use: 8
+      structured_output: 8
+      multi_step: 9
+      vision: 8
+    context_window_tokens: 131072
+    cost:
+      input_per_1m_tokens: 2.000
+      output_per_1m_tokens: 10.000
+    latency:
+      typical_ttft_ms: 3000
+      rating: moderate
+    tags: [heavy, analysis, fresh-knowledge, vision, multimodal]

@@ -52,7 +52,7 @@ DEFAULT_ROLES_DATA = {
         "cap_tools_clarification",
         "cap_mcp_network_tools_server",
         "cap_subagent_LAN_subagent",
-        "cap_subagent_datacentre_subagent",
+        "cap_compiled_datacentre",
         "cap_subagent_service_desk_agent",
         "cap_subagent_ticket_scout_agent",
         "cap_subagent_episodic_memory_agent",
@@ -321,6 +321,22 @@ class SQLiteRBACRepository:
                 conn.execute(
                     "INSERT OR IGNORE INTO rbac_meta(key, value) VALUES ('default_role', 'viewer')"
                 )
+                # Phase 9 briefly exposed compiled graph specialists through
+                # cap_subagent_* aliases. Canonicalize existing assignments so
+                # the UI and runtime resolver use the same authorization type.
+                for legacy, canonical in (
+                    ("cap_subagent_design_interpretor", "cap_compiled_design_interpretor"),
+                    ("cap_subagent_datacentre_subagent", "cap_compiled_datacentre"),
+                ):
+                    conn.execute(
+                        "INSERT OR IGNORE INTO role_capabilities(role_name, capability) "
+                        "SELECT role_name, ? FROM role_capabilities WHERE capability = ?",
+                        (canonical, legacy),
+                    )
+                    conn.execute(
+                        "DELETE FROM role_capabilities WHERE capability = ?",
+                        (legacy,),
+                    )
                 conn.commit()
 
     # ── Meta helpers ────────────────────────────────────────────────────────

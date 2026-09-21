@@ -154,6 +154,11 @@ class SessionPersistence:
             with open(session_file, 'r', encoding='utf-8') as f:
                 session_data = json.load(f)
 
+            # Merge metadata from metadata.json into session_data
+            meta = self.get_metadata(session_id)
+            if meta:
+                session_data.setdefault('metadata', {}).update(meta)
+
             logger.info(f"Session {session_id} loaded successfully")
             return True, session_data, None
 

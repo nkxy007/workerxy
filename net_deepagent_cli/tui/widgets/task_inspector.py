@@ -14,7 +14,7 @@ from textual.containers import Vertical, Horizontal
 from textual.binding import Binding
 
 from net_deepagent_cli.tui.models.ui_models import TaskRecord, NodeStatus
-from net_deepagent_cli.tui.services.ui_state import get_ui_state
+from net_deepagent_cli.tui.services.ui_state import get_ui_state, normalize_content
 
 
 class TaskInspectorScreen(Screen):
@@ -90,7 +90,7 @@ class TaskInspectorScreen(Screen):
         # ── Final Output / Output Preview ─────────────────────────────────────
         if task.final_output:
             log.write("[bold][#58a6ff]── Final Output ──────────────────────────────[/][/bold]")
-            log.write(task.final_output)
+            log.write(normalize_content(task.final_output))
             log.write("")
 
         # ── Error Message ─────────────────────────────────────────────────────

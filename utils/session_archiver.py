@@ -26,6 +26,33 @@ except ImportError:
 ArchiverRetriever = _ArchiverRetriever  # re-exported so tests can patch this name
 
 
+def _text_content(content: Any) -> str:
+    """Return displayable text from a LangChain content value.
+
+    Responses API messages can contain reasoning and function-call blocks beside
+    text blocks.  Archiving ``str(content)`` would persist those internal
+    structures (including encrypted reasoning) and can make an embedding input
+    far larger than the user-visible conversation.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        text_blocks = []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") not in {"text", "output_text"}:
+                continue
+            text = block.get("text")
+            if isinstance(text, str) and text.strip():
+                text_blocks.append(text)
+        return "\n".join(text_blocks)
+    if isinstance(content, dict) and content.get("type") in {"text", "output_text"}:
+        text = content.get("text")
+        return text if isinstance(text, str) else ""
+    return ""
+
+
 def _filter_for_archive(messages: List[Any]) -> List[dict]:
     """
     Filter a LangChain message list down to only human and AI text messages,
@@ -40,14 +67,12 @@ def _filter_for_archive(messages: List[Any]) -> List[dict]:
     filtered = []
     for msg in messages:
         if isinstance(msg, HumanMessage):
-            content = msg.content if isinstance(msg.content, str) else str(msg.content)
+            content = _text_content(msg.content)
             if content.strip():
                 filtered.append({"role": "user", "content": content})
         elif isinstance(msg, AIMessage):
-            content = msg.content if isinstance(msg.content, str) else str(msg.content)
-            # Skip AI messages that are purely tool dispatches (no text content)
-            has_tool_calls_only = (not content.strip()) and bool(getattr(msg, "tool_calls", None))
-            if not has_tool_calls_only and content.strip():
+            content = _text_content(msg.content)
+            if content.strip():
                 filtered.append({"role": "assistant", "content": content})
     return filtered
 

@@ -49,6 +49,17 @@ def test_ai_helper_resolution_gemini():
     assert helper.key == "test-gemini-key"
 
 
+def test_ai_helper_uses_selected_provider_credential_when_key_is_not_forced():
+    def credential(name, default=None):
+        return {"GEMINI_KEY": "gemini-provider-key", "OPENAI_KEY": "openai-provider-key"}.get(name, default)
+
+    with patch("utils.credentials_helper.get_credential", side_effect=credential):
+        helper = AIHelper(model="gemini-3.5-flash")
+
+    assert helper.provider == "google_genai"
+    assert helper.key == "gemini-provider-key"
+
+
 def test_ai_helper_resolution_deepseek():
     helper = AIHelper(key="test-deepseek-key", model="deepseek-v4-flash-vision")
     assert helper.provider == "deepseek"

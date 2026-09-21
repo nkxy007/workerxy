@@ -401,6 +401,49 @@ class TestScopedTelemetryContract:
         assert model_chunks[0]["content"] == "Hello world"
 
     @pytest.mark.asyncio
+    async def test_internal_tool_monitor_tokens_are_not_user_facing_model_chunks(self):
+        from services.agent_service import AgentService
+
+        judge_chunk = MagicMock()
+        judge_chunk.content = '{"verdict":"SAFE","reason":"Read-only inspection"}'
+        answer_chunk = MagicMock()
+        answer_chunk.content = "The diagram contains two routers."
+        events = [
+            {
+                "event": "on_chat_model_stream",
+                "run_id": "judge-run",
+                "name": "gpt-5-mini",
+                "tags": ["workerxy:internal", "workerxy:tool-monitor"],
+                "parent_ids": [],
+                "data": {"chunk": judge_chunk},
+                "metadata": {},
+            },
+            {
+                "event": "on_chat_model_stream",
+                "run_id": "answer-run",
+                "name": "gpt-5-mini",
+                "tags": [],
+                "parent_ids": [],
+                "data": {"chunk": answer_chunk},
+                "metadata": {},
+            },
+        ]
+
+        with patch("services.event_bus.get_event_bus") as mock_get_bus:
+            mock_get_bus.return_value = AsyncMock()
+            chunks = []
+            async for chunk in object.__new__(AgentService)._stream_events_to_bus(
+                agent=self._make_agent(events),
+                agent_input={"messages": []},
+                task_id="t-monitor", task_name="monitor stream",
+                session_id="s-monitor", user_input="inspect diagram",
+            ):
+                chunks.append(chunk)
+
+        model_chunks = [chunk for chunk in chunks if chunk.get("type") == "model"]
+        assert [chunk["content"] for chunk in model_chunks] == ["The diagram contains two routers."]
+
+    @pytest.mark.asyncio
     async def test_yields_tool_chunk_from_on_tool_end(self):
         from services.agent_service import AgentService
 
