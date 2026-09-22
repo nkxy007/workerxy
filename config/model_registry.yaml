@@ -257,6 +257,29 @@ models:
       rating: blazing
     tags: [fast, vision, multimodal, long-context, recommended, diagram-reading]
 
+  gemini-3.8-live:
+    display_name: "Gemini 3.8 Live"
+    provider: google_genai
+    api_model_name: "gemini-3.8-live"
+    tier: fast
+    credential_key: GEMINI_KEY
+    capabilities:
+      reasoning: 8
+      coding: 7
+      domain_knowledge: 8
+      context_window: 8
+      tool_use: 8
+      structured_output: 0
+      multi_step: 8
+      vision: 9
+    context_window_tokens: 131072
+    cost:
+      # Standard text-token rates. Live audio and image/video use separate
+      # modality pricing enforced and reported by the realtime adapter.
+      input_per_1m_tokens: 0.75
+      output_per_1m_tokens: 4.50
+    tags: [realtime, realtime-vision, realtime-audio, duplex-audio, vision, multimodal]
+
   deepseek-v4-flash-vision:
     display_name: "DeepSeek V4 Flash Vision"
     provider: deepseek
