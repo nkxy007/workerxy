@@ -868,9 +868,24 @@ sendBtn.onclick=sendText;
 textInput.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendText()}};
 
 // ─── Phase 2: audio playback ──────────────────────────────────────────────────
-let playCtx=null, playQueue=[], playing=false;
-let currentAudioSource=null;
-let isModelSpeaking=false, micGateTimer=null;
+// Gapless pre-scheduled playback engine.
+//
+// Root cause fixes:
+//   #1 – Buffers are scheduled via explicit AudioContext timestamps
+//        (nextStartTime) instead of chained onended callbacks, which had a
+//        JS-dispatch gap between every chunk.
+//   #2 – AudioContext is created at the device's native hardware rate (no
+//        forced sampleRate). A stateful linear resampler converts 24 kHz PCM
+//        to the native rate in a single continuous stream; fractional read-
+//        position is preserved across chunks so chunk boundaries are seamless.
+const _SRC_RATE   = 24000;   // sample rate declared by every relay
+const _LOOKAHEAD_S = 0.010;  // 10 ms scheduling lookahead guard
+let playCtx = null;
+let nextStartTime = 0;
+let currentAudioSource = null;
+let isModelSpeaking = false, micGateTimer = null;
+// Resampler carry-state — survives across enqueueAudio() calls
+const _res = { readPos: 0, carry: new Float32Array(0) };
 
 function pauseRecognition() {
   if (recognition && micActive && modelSelect.value === 'gpt-realtime-mini') {
@@ -884,49 +899,87 @@ function resumeRecognition() {
   }
 }
 
-function playAudioChunk(buf){enqueueAudio(buf,24000)}
-function playAudioChunkB64(b64,sr){
-  if (!isModelSpeaking) {
-    isModelSpeaking=true;
-  }
+function playAudioChunk(buf){ enqueueAudio(buf, _SRC_RATE); }
+function playAudioChunkB64(b64, sr){
+  if (!isModelSpeaking) isModelSpeaking = true;
   clearTimeout(micGateTimer);
-  const bin=atob(b64);const bytes=new Uint8Array(bin.length);
-  for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
-  enqueueAudio(bytes.buffer,sr);
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  enqueueAudio(bytes.buffer, sr || _SRC_RATE);
 }
 
-function enqueueAudio(buf,sr){
-  if(!playCtx)playCtx=new AudioContext({sampleRate:sr});
-  const i16=new Int16Array(buf);
-  const f32=new Float32Array(i16.length);
-  for(let i=0;i<i16.length;i++)f32[i]=i16[i]/32768;
-  const abuf=playCtx.createBuffer(1,f32.length,sr);
-  abuf.copyToChannel(f32,0);
-  playQueue.push(abuf);
-  if(!playing)drainQueue();
-}
+function enqueueAudio(buf, srcRate){
+  // Lazy-init at device native rate — no forced sampleRate → no OS-level SRC
+  if (!playCtx) {
+    playCtx = new (window.AudioContext || window.webkitAudioContext)();
+    nextStartTime = 0;
+    _res.readPos = 0;
+    _res.carry = new Float32Array(0);
+  }
+  if (!isModelSpeaking) isModelSpeaking = true;
+  clearTimeout(micGateTimer);
 
-function drainQueue(){
-  if(!playQueue.length){
-    playing=false;
-    currentAudioSource=null;
-    clearTimeout(micGateTimer);
-    micGateTimer=setTimeout(()=>{ 
-      isModelSpeaking=false; 
-    },300);
+  // 1. Decode Int16 PCM → normalised Float32
+  const i16 = new Int16Array(buf);
+  const f32src = new Float32Array(i16.length);
+  for (let i = 0; i < i16.length; i++) f32src[i] = i16[i] / 32768;
+
+  // 2. Stateful linear resample srcRate → playCtx.sampleRate
+  //    Prepend carry from the previous call so interpolation bridges the boundary.
+  const ratio = srcRate / playCtx.sampleRate;  // e.g. 24000/48000 = 0.5
+  const carryLen = _res.carry.length;
+  const inp = new Float32Array(carryLen + f32src.length);
+  inp.set(_res.carry, 0);
+  inp.set(f32src, carryLen);
+
+  const outLen = Math.floor((inp.length - 1) / ratio);
+  if (outLen <= 0) {
+    // Not enough samples yet — absorb into carry and wait for next chunk
+    _res.carry = inp;
     return;
   }
-  playing=true;
-  const abuf=playQueue.shift();
-  const src=playCtx.createBufferSource();
-  src.buffer=abuf;
+  const f32out = new Float32Array(outLen);
+  let rp = _res.readPos;
+  for (let i = 0; i < outLen; i++) {
+    const lo = Math.floor(rp);
+    const frac = rp - lo;
+    f32out[i] = (lo + 1 < inp.length)
+      ? inp[lo] + (inp[lo + 1] - inp[lo]) * frac
+      : inp[lo];
+    rp += ratio;
+  }
+  // Save unconsumed tail samples as carry for the next call
+  const consumed = Math.floor(rp);
+  _res.carry = inp.slice(consumed);
+  _res.readPos = rp - consumed;
+
+  // 3. Create buffer at native rate — browser does zero additional SRC
+  const abuf = playCtx.createBuffer(1, outLen, playCtx.sampleRate);
+  abuf.copyToChannel(f32out, 0);
+
+  // 4. Pre-schedule at exact hardware-clock offset (gapless)
+  const src = playCtx.createBufferSource();
+  src.buffer = abuf;
   src.connect(playCtx.destination);
-  currentAudioSource=src;
-  src.onended=()=>{
-    if(currentAudioSource===src) currentAudioSource=null;
-    drainQueue();
+  currentAudioSource = src;
+
+  const now = playCtx.currentTime;
+  if (nextStartTime < now + _LOOKAHEAD_S) {
+    // Fell behind (first chunk or after a pause) — start just ahead of now
+    nextStartTime = now + _LOOKAHEAD_S;
+  }
+  src.start(nextStartTime);
+  nextStartTime += abuf.duration;
+
+  // Use onended only to detect playback completion (mic gate), not for sequencing
+  src.onended = () => {
+    if (currentAudioSource === src) {
+      currentAudioSource = null;
+      clearTimeout(micGateTimer);
+      micGateTimer = setTimeout(() => { isModelSpeaking = false; }, 300);
+    }
   };
-  src.start();
 }
 
 function clearAudioQueue(){
@@ -934,9 +987,11 @@ function clearAudioQueue(){
     try { currentAudioSource.stop(); } catch(e){}
     currentAudioSource = null;
   }
-  playQueue=[];
-  playing=false;
-  isModelSpeaking=false;
+  // Reset all scheduling state so the next utterance starts clean
+  nextStartTime = 0;
+  _res.readPos = 0;
+  _res.carry = new Float32Array(0);
+  isModelSpeaking = false;
   clearTimeout(micGateTimer);
   if (micActive) {
     setStatus('listening', '🎙️ Listening…');

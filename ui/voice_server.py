@@ -394,12 +394,14 @@ class GeminiLiveRelay:
                 if sc.model_turn:
                     for part in sc.model_turn.parts:
                         if part.inline_data:
-                            audio_b64 = base64.b64encode(part.inline_data.data).decode()
-                            await self._send_json({
-                                "type": "audio_chunk",
-                                "data": audio_b64,
-                                "sample_rate": 24000,
-                            })
+                            # Send raw PCM bytes directly — skips base64 encode + JSON
+                            # overhead on the server and atob() decode jitter in the browser.
+                            # The browser ws.onmessage ArrayBuffer branch handles this.
+                            if self.ws and not self.ws.closed:
+                                try:
+                                    await self.ws.send_bytes(part.inline_data.data)
+                                except Exception:
+                                    pass
                         if part.text:
                             self._transcript_buffer.append(part.text)
                             await self._send_json({
@@ -831,12 +833,11 @@ class OpenAILiveRelay:
 
                 elif etype == "response.output_audio.delta":
                     audio_b64 = event.get("delta", "")
-                    if audio_b64:
-                        await self._send_json({
-                            "type": "audio_chunk",
-                            "data": audio_b64,
-                            "sample_rate": 24000
-                        })
+                    if audio_b64 and self.ws and not self.ws.closed:
+                        try:
+                            await self.ws.send_bytes(base64.b64decode(audio_b64))
+                        except Exception:
+                            pass
                 
                 elif etype == "conversation.item.input_audio_transcription.completed":
                     transcript = event.get("transcript", "")
@@ -1451,12 +1452,11 @@ class GPTLive1Relay:
 
                 elif etype in ("session.output_audio.delta", "response.output_audio.delta"):
                     audio_b64 = event.get("delta", "")
-                    if audio_b64:
-                        await self._send_json({
-                            "type": "audio_chunk",
-                            "data": audio_b64,
-                            "sample_rate": 24000,
-                        })
+                    if audio_b64 and self.ws and not self.ws.closed:
+                        try:
+                            await self.ws.send_bytes(base64.b64decode(audio_b64))
+                        except Exception:
+                            pass
 
                 # ── Input transcript (user speech) ────────────────────────────
                 elif etype in (
