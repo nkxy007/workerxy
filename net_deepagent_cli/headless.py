@@ -11,6 +11,7 @@ sys.path.append(str(Path(__file__).parent.parent))
 import creds
 from net_deepagent_cli.agent import create_cli_agent
 from net_deepagent_cli.communication.listener import run_agent_listener
+from net_deepagent_cli.communication.rabbitmq import connection_url
 from net_deepagent_cli.ui import TerminalUI
 from warnings import filterwarnings
 filterwarnings("ignore", category=DeprecationWarning)
@@ -66,7 +67,7 @@ async def run_headless():
     logger.info(f"Initializing headless agent '{args.agent}'... with args: {args}")
     
     # RabbitMQ URL from creds
-    rabbitmq_url = f"amqp://{creds.RABBITMQUSER}:{creds.RABBITMQ_PASSWORD}@localhost:5672/"
+    rabbitmq_url = connection_url()
     
     try:
         # Step 1: Create the agent

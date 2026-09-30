@@ -176,6 +176,16 @@ docker compose up headless
 docker compose up gui
 ```
 
+### 🔐 VPN-enabled deployment
+
+WorkerXY can run behind the composable StrongSwan IKEv2 gateway when it needs
+access to a protected remote network. This deployment is separate from the
+standard Compose stack and does not require UI configuration.
+
+See the [VPN Gateway Guide](documentation/vpn_gateway.md) for the architecture,
+peer settings, secret setup, startup commands, status checks, and instructions
+for attaching additional services to the gateway.
+
 ### 🌍 Run From Anywhere (Global Alias)
 To avoid having to `cd` into the `workerxy` directory every time, simply create a global alias in your shell configuration (e.g., `~/.bashrc` or `~/.zshrc`):
 

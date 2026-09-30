@@ -2,6 +2,8 @@
 *creds.jso*
 *.key
 *.pem
+.env.vpn
+secrets/
 
 # Python Bytecode & Cache
 __pycache__/

@@ -1,0 +1,40 @@
+connections {
+    workerxy-site-to-site {
+        version = 2
+        local_addrs = %any
+        remote_addrs = ${VPN_REMOTE_ADDRESS}
+        proposals = ${VPN_IKE_PROPOSALS}
+        reauth_time = 0s
+        dpd_delay = 30s
+        keyingtries = 0
+
+        local {
+            auth = psk
+            id = ${VPN_LOCAL_ID}
+        }
+
+        remote {
+            auth = psk
+            id = ${VPN_REMOTE_ID}
+        }
+
+        children {
+            protected-subnets {
+                local_ts = ${VPN_LOCAL_SUBNET}
+                remote_ts = ${VPN_REMOTE_SUBNET}
+                esp_proposals = ${VPN_ESP_PROPOSALS}
+                start_action = ${VPN_START_ACTION}
+                dpd_action = restart
+                close_action = restart
+            }
+        }
+    }
+}
+
+secrets {
+    ike-workerxy {
+        id-1 = ${VPN_LOCAL_ID}
+        id-2 = ${VPN_REMOTE_ID}
+        secret = 0s${VPN_PSK_B64}
+    }
+}

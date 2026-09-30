@@ -13,6 +13,7 @@ sys.path.append(str(Path(__file__).parent.parent.parent))
 import creds
 from net_deepagent_cli.communication.schema import AgentMessage
 from net_deepagent_cli.communication.logger import setup_logger
+from net_deepagent_cli.communication.rabbitmq import connection_url
 
 logger = setup_logger("slack_bot")
 
@@ -27,7 +28,7 @@ class AgentSlackBot:
         self.app = app
         self.rabbit_connection = None
         self.inbound_channel = None
-        self.rabbitmq_url = f"amqp://{creds.RABBITMQUSER}:{creds.RABBITMQ_PASSWORD}@localhost:5672/"
+        self.rabbitmq_url = connection_url()
 
     async def setup_hook(self):
         logger.info(f"Connecting to RabbitMQ at {self.rabbitmq_url}...")
