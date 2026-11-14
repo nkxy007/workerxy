@@ -83,7 +83,7 @@ def test_google_gemini_thinking_level_mapping():
     assert m2.thinking_level == "low"
 
     # Numeric budget mapping
-    m3 = LLMFactory.get_llm("google__gemini-2.5-flash__2048")
+    m3 = LLMFactory.get_llm("google__gemini-3.5-flash-lite__2048")
     assert isinstance(m3, ChatGoogleGenerativeAI)
     assert m3.thinking_budget == 2048
 

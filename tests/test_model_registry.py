@@ -1,7 +1,7 @@
 import pytest
 from pathlib import Path
 from unittest.mock import patch
-from utils.model_registry import ModelRegistry, ModelCapabilities, ModelEntry
+from utils.model_registry import ModelRegistry, ModelCapabilities, ModelCost, ModelEntry
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -43,10 +43,19 @@ def test_load_registry_from_yaml():
     models = registry.get_all_models()
     assert len(models) > 0
 
-    mini = registry.get_model("gpt-5-mini")
-    assert mini is not None
-    assert mini.tier == "fast"
-    assert mini.capabilities.reasoning == 5
+    flash_lite = registry.get_model("gemini-3.5-flash-lite")
+    assert flash_lite is not None
+    assert flash_lite.tier == "fast"
+    assert flash_lite.api_model_name == "gemini-3.5-flash-lite"
+
+    carbon = registry.get_model("gemini-4-carbon")
+    hydrogen = registry.get_model("gemini-4-hydrogen")
+    assert carbon is not None and carbon.tier == "heavy"
+    assert carbon.cost == ModelCost(4.0, 20.0)
+    assert hydrogen is not None and hydrogen.tier == "medium"
+    assert hydrogen.cost == ModelCost(1.5, 7.5)
+    for retired in ("gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5-pro", "o3", "o3-pro", "gemini-2.5-flash"):
+        assert registry.get_model(retired) is None
 
 
 def test_bundled_registry_loads_when_process_runs_outside_workerxy(monkeypatch, tmp_path):
@@ -65,8 +74,8 @@ def test_get_models_by_tier():
 
 def test_source_field_on_builtin():
     registry = ModelRegistry.get_instance("config/model_registry.yaml")
-    mini = registry.get_model("gpt-5-mini")
-    assert mini.source == "builtin"
+    flash_lite = registry.get_model("gemini-3.5-flash-lite")
+    assert flash_lite.source == "builtin"
 
 def test_vision_capabilities_and_query():
     registry = ModelRegistry.get_instance("config/model_registry.yaml")
@@ -74,6 +83,9 @@ def test_vision_capabilities_and_query():
     assert len(vision_models) > 0
     names = [m.name for m in vision_models]
     assert "gemini-3.5-flash" in names
+    assert "gemini-3.5-flash-lite" in names
+    assert "gemini-4-carbon" in names
+    assert "gemini-4-hydrogen" in names
     assert "deepseek-v4-flash-vision" in names
     assert "cerebras-gemini" in names
     assert "gpt-5.4" in names

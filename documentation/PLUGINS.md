@@ -35,7 +35,7 @@ The `agent.json` file defines the identity, logic, and tools available to the su
   "skills": [
     "~/.net-deepagent/net-agent/skills/my-specialist-skill"
   ],
-  "model": "gpt-5-mini",
+  "model": "gpt-5.6-terra-medium",
   "enabled": true
 }
 ```
@@ -52,7 +52,7 @@ The `agent.json` file defines the identity, logic, and tools available to the su
 | `tool_filter.categories` | ❌ | Predefined categories: `cloud`, `lan`, `design`, `datacenter`, `isp`, `lab`, `servicenow`, `jira`. |
 | `include_tools` | ❌ | Include core built-in tools: `search_internet`, `user_clarification_and_action_tool`. |
 | `skills` | ❌ | List of absolute paths (supports `~`) to skill directories. Must contain a `SKILL.md`. |
-| `model` | ❌ | LLM model key from `AVAILABLE_MODELS` (default: `gpt-5-mini`). |
+| `model` | ❌ | LLM model key from `AVAILABLE_MODELS` (default: `gpt-5.6-terra-medium`). |
 | `enabled` | ❌ | Set to `false` to disable the agent without deleting it (default: `true`). |
 
 ---

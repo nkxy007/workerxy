@@ -184,7 +184,7 @@ def test_rag_model_resolution(monkeypatch):
     # 1. Default fallback
     monkeypatch.delenv("RAG_LLM", raising=False)
     monkeypatch.delenv("RAG_EMBEDDING", raising=False)
-    assert get_rag_model_name() in ("gpt-5-mini", "gpt-4o-mini", "gpt-4o")
+    assert get_rag_model_name() in ("gpt-5.6-terra", "gpt-4o-mini", "gpt-4o")
     assert get_rag_embedding_model() == "text-embedding-3-small"
 
     # 2. Environment variable override

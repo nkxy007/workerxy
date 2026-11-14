@@ -1,6 +1,6 @@
 """
 Unit tests verifying that tasks dispatched from the voice agent preserve
-the user's selected main agent and subagent models rather than falling back to gpt-5-mini.
+the user's selected main agent and subagent models rather than falling back to gpt-5.6-terra-medium.
 """
 
 import pytest
@@ -11,11 +11,11 @@ from services.agent_service import AgentService
 @pytest.fixture
 def mock_agent_service():
     service = AgentService.__new__(AgentService)
-    service.default_main_model = "gpt-5-mini"
-    service.default_subagent_model = "gpt-5-mini"
+    service.default_main_model = "gpt-5.6-terra-medium"
+    service.default_subagent_model = "gpt-5.6-terra-medium"
     service.default_design_model = "gpt-5.1"
     service.default_vision_model = "gemini-3.5-flash"
-    service.default_rag_llm = "gpt-5-mini"
+    service.default_rag_llm = "gpt-5.6-terra-medium"
     service.default_rag_embedding = "text-embedding-3-small"
     service.mcp_server_urls = None
     service.a2a_tools = []
@@ -48,7 +48,7 @@ async def test_voice_preserves_session_configured_models(mock_agent_service):
         "subagent_model": "gpt-5.4-mini",
         "design_model": "gpt-5.1",
         "vision_model": "gemini-3.5-flash",
-        "rag_llm": "gpt-5-mini",
+        "rag_llm": "gpt-5.6-terra-medium",
         "rag_embedding": "text-embedding-3-small",
         "llm_proxy_base_url": None,
         "llm_proxy_ssl_verify": None,

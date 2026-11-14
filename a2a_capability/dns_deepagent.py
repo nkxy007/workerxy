@@ -56,7 +56,7 @@ def main():
     tools = [resolve_domain, check_records]
     
     # Initialize model
-    model = ChatOpenAI(model="gpt-5-mini", api_key=get_credential("OPENAI_KEY"))
+    model = ChatOpenAI(model="gpt-5.6-terra", reasoning_effort="medium", api_key=get_credential("OPENAI_KEY"))
     
     agent_instance = create_deep_agent(
         model=model,

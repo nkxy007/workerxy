@@ -677,7 +677,7 @@ async def configure_tool_monitor_params(ui, manager):
     
     all_mw = manager.list_all()
     current_params = all_mw.get("tool_call_monitor", {}).get("params", {})
-    current_model = current_params.get("judgement_model", "gpt-5-mini")
+    current_model = current_params.get("judgement_model", "gpt-5.6-terra-medium")
     
     new_model = await inquirer.text(
         message="Enter the judgement model name:",

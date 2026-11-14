@@ -12,23 +12,22 @@ from services.agent_service import AgentService
 
 def test_model_registry_calculate_cost():
     reg = ModelRegistry.get_instance()
-    # Test gpt-5-mini cost calculation ($0.15 input / $0.60 output per 1M tokens)
-    # 1,000,000 prompt tokens = $0.15, 1,000,000 completion tokens = $0.60
-    cost = reg.calculate_cost("gpt-5-mini", prompt_tokens=1_000_000, completion_tokens=1_000_000)
-    assert pytest.approx(cost, rel=1e-3) == 0.75
+    # Gemini 3.5 Flash-Lite: $0.30 input / $2.50 output per 1M tokens.
+    cost = reg.calculate_cost("gemini-3.5-flash-lite", prompt_tokens=1_000_000, completion_tokens=1_000_000)
+    assert pytest.approx(cost, rel=1e-3) == 2.80
 
     # Test partial token counts: 10,000 prompt + 2,000 completion
-    cost_small = reg.calculate_cost("gpt-5-mini", prompt_tokens=10_000, completion_tokens=2_000)
-    expected = (10_000 / 1_000_000 * 0.15) + (2_000 / 1_000_000 * 0.60)
+    cost_small = reg.calculate_cost("gemini-3.5-flash-lite", prompt_tokens=10_000, completion_tokens=2_000)
+    expected = (10_000 / 1_000_000 * 0.30) + (2_000 / 1_000_000 * 2.50)
     assert pytest.approx(cost_small, rel=1e-4) == expected
 
-    # Test dynamic prefix resolution: e.g. openai__gpt-5-mini
-    cost_dyn = reg.calculate_cost("openai__gpt-5-mini", prompt_tokens=1_000_000, completion_tokens=0)
-    assert pytest.approx(cost_dyn, rel=1e-3) == 0.15
+    # Test provider-prefixed dynamic resolution.
+    cost_dyn = reg.calculate_cost("google__gemini-3.5-flash-lite", prompt_tokens=1_000_000, completion_tokens=0)
+    assert pytest.approx(cost_dyn, rel=1e-3) == 0.30
 
     # Test zero or unknown model
     assert reg.calculate_cost("nonexistent-model-xyz", 1000, 1000) == 0.0
-    assert reg.calculate_cost("gpt-5-mini", 0, 0) == 0.0
+    assert reg.calculate_cost("gemini-3.5-flash-lite", 0, 0) == 0.0
 
 
 @pytest.mark.asyncio
@@ -37,20 +36,20 @@ async def test_trace_db_session_token_usage(tmp_path):
     db = TraceDB(db_path=db_file)
     session_id = "test-session-123"
 
-    # Record tokens for main agent on gpt-5-mini
+    # Record tokens for main agent on gpt-5.6-terra-medium
     await db.record_session_tokens(
         session_id=session_id,
-        model="gpt-5-mini",
+        model="gpt-5.6-terra-medium",
         agent_name="main_agent",
         prompt_tokens=5000,
         completion_tokens=1000,
         cost_usd=0.00135,
     )
 
-    # Record tokens for lan_subagent on gpt-5-mini
+    # Record tokens for lan_subagent on gpt-5.6-terra-medium
     await db.record_session_tokens(
         session_id=session_id,
-        model="gpt-5-mini",
+        model="gpt-5.6-terra-medium",
         agent_name="lan_subagent",
         prompt_tokens=3000,
         completion_tokens=500,
@@ -77,10 +76,10 @@ async def test_trace_db_session_token_usage(tmp_path):
     assert pytest.approx(summary["estimated_cost_usd"], rel=1e-3) == (0.00135 + 0.00075 + 0.0011)
 
     # Validate by_model breakdown
-    assert "gpt-5-mini" in summary["by_model"]
-    assert summary["by_model"]["gpt-5-mini"]["prompt_tokens"] == 8000
-    assert summary["by_model"]["gpt-5-mini"]["completion_tokens"] == 1500
-    assert summary["by_model"]["gpt-5-mini"]["calls_count"] == 2
+    assert "gpt-5.6-terra-medium" in summary["by_model"]
+    assert summary["by_model"]["gpt-5.6-terra-medium"]["prompt_tokens"] == 8000
+    assert summary["by_model"]["gpt-5.6-terra-medium"]["completion_tokens"] == 1500
+    assert summary["by_model"]["gpt-5.6-terra-medium"]["calls_count"] == 2
 
     assert "gemini-3.5-flash" in summary["by_model"]
     assert summary["by_model"]["gemini-3.5-flash"]["prompt_tokens"] == 4200
@@ -88,11 +87,11 @@ async def test_trace_db_session_token_usage(tmp_path):
 
     # Validate by_agent breakdown with models tagged
     assert "main_agent" in summary["by_agent"]
-    assert summary["by_agent"]["main_agent"]["model"] == "gpt-5-mini"
+    assert summary["by_agent"]["main_agent"]["model"] == "gpt-5.6-terra-medium"
     assert summary["by_agent"]["main_agent"]["prompt_tokens"] == 5000
 
     assert "lan_subagent" in summary["by_agent"]
-    assert summary["by_agent"]["lan_subagent"]["model"] == "gpt-5-mini"
+    assert summary["by_agent"]["lan_subagent"]["model"] == "gpt-5.6-terra-medium"
     assert summary["by_agent"]["lan_subagent"]["prompt_tokens"] == 3000
 
     assert "design_interpretor" in summary["by_agent"]
@@ -109,7 +108,7 @@ def test_session_persistence_token_usage(tmp_path):
     # Record token usage for main agent and subagents
     success, err = persistence.record_token_usage(
         session_id=session_id,
-        model="gpt-5-mini",
+        model="gpt-5.6-terra-medium",
         agent_name="main_agent",
         prompt_tokens=4000,
         completion_tokens=800,
@@ -136,11 +135,11 @@ def test_session_persistence_token_usage(tmp_path):
     assert pytest.approx(usage["estimated_cost_usd"], rel=1e-3) == (0.00108 + 0.0008)
 
     # Check by_agent contains tagged models
-    assert usage["by_agent"]["main_agent"]["model"] == "gpt-5-mini"
+    assert usage["by_agent"]["main_agent"]["model"] == "gpt-5.6-terra-medium"
     assert usage["by_agent"]["design_subagent"]["model"] == "deepseek-v4-flash-vision"
 
     # Check by_model contains breakdown
-    assert usage["by_model"]["gpt-5-mini"]["prompt_tokens"] == 4000
+    assert usage["by_model"]["gpt-5.6-terra-medium"]["prompt_tokens"] == 4000
     assert usage["by_model"]["deepseek-v4-flash-vision"]["prompt_tokens"] == 2000
 
     # Validate metadata.json contains token_usage
@@ -156,7 +155,7 @@ def test_agent_service_token_tracking():
 
     service._record_session_tokens(
         session_id=session_id,
-        model="gpt-5-mini",
+        model="gpt-5.6-terra-medium",
         agent_name="main_agent",
         prompt_tokens=1500,
         completion_tokens=300,
@@ -176,7 +175,7 @@ def test_agent_service_token_tracking():
     assert usage["prompt_tokens"] == 4000
     assert usage["completion_tokens"] == 800
     assert "main_agent" in usage["by_agent"]
-    assert usage["by_agent"]["main_agent"]["model"] == "gpt-5-mini"
+    assert usage["by_agent"]["main_agent"]["model"] == "gpt-5.6-terra-medium"
     assert "cloud_subagent" in usage["by_agent"]
     assert usage["by_agent"]["cloud_subagent"]["model"] == "claude-4.6-sonnet"
 
@@ -202,7 +201,7 @@ async def test_cli_stream_agent_response_token_tracking(tmp_path, monkeypatch):
     ai_msg = AIMessage(
         content="Testing CLI stream response",
         usage_metadata={"input_tokens": 1200, "output_tokens": 300, "total_tokens": 1500},
-        response_metadata={"model_name": "gpt-5-mini"},
+        response_metadata={"model_name": "gpt-5.6-terra-medium"},
     )
     async def mock_astream(*args, **kwargs):
         yield {"messages": [HumanMessage(content="Hello"), ai_msg]}
@@ -217,7 +216,7 @@ async def test_cli_stream_agent_response_token_tracking(tmp_path, monkeypatch):
         auto_approve=True,
         task_input="Hello",
         session_id=session_id,
-        llm_model="gpt-5-mini",
+        llm_model="gpt-5.6-terra-medium",
     )
 
     db.flush()
@@ -229,7 +228,7 @@ async def test_cli_stream_agent_response_token_tracking(tmp_path, monkeypatch):
     assert summary["prompt_tokens"] == 1200
     assert summary["completion_tokens"] == 300
     assert summary["estimated_cost_usd"] > 0
-    assert "gpt-5-mini" in summary["by_model"]
+    assert "gpt-5.6-terra-medium" in summary["by_model"]
 
     # Verify trace in TraceDB
     traces = await db.list_traces()

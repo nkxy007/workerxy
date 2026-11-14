@@ -59,11 +59,11 @@ class AIHelper:
             model_lower = str(self.requested_model).lower()
             if model_lower == "openai":
                 self.provider = "openai"
-                self.exact_model = self.config.get("openai_image", "gpt-5-mini")
+                self.exact_model = self.config.get("openai_image", "gpt-5.6-terra")
                 self.key = key or get_credential("OPENAI_KEY") or get_credential("OPENAI_API_KEY")
             elif model_lower == "openai-big":
                 self.provider = "openai"
-                self.exact_model = self.config.get("openai-big_image", "gpt-5")
+                self.exact_model = self.config.get("openai-big_image", "gpt-5.6-sol")
                 self.key = key or get_credential("OPENAI_KEY") or get_credential("OPENAI_API_KEY")
             elif "claude" in model_lower:
                 self.provider = "anthropic"
@@ -91,7 +91,7 @@ class AIHelper:
                 self.key = key or get_credential("OPENAI_KEY") or get_credential("OPENAI_API_KEY")
 
         if intelligence:
-            self.exact_model = self.config.get("openai-big_image", "gpt-5")
+            self.exact_model = self.config.get("openai-big_image", "gpt-5.6-sol")
             self.provider = "openai"
 
         # Initialize clients

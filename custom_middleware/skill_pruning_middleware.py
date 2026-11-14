@@ -107,7 +107,7 @@ class AdvancedContextMiddleware(AgentMiddleware):
     - keep_tool_uses (int): Number of most recent tool results to keep in context. 
       Older tool outputs are cleared after pruning skills. Default is 3.
     - summarize_model (BaseChatModel | str, optional): The model used to generate 
-      summaries of pruned conversation history. Defaults to "gpt-5-mini".
+      summaries of pruned conversation history. Defaults to "gpt-5.6-terra-medium".
     - token_count_method (str): Method to count tokens ("approximate" or "model"). 
       Default is "approximate".
     """
@@ -118,7 +118,7 @@ class AdvancedContextMiddleware(AgentMiddleware):
         trigger_ratio: float = 0.85,
         keep_skills: int = 1,
         keep_tool_uses: int = 3,
-        summarize_model: Optional[Union[Any, str]] = "gpt-5-mini",
+        summarize_model: Optional[Union[Any, str]] = "gpt-5.6-terra-medium",
         token_count_method: str = "approximate"
     ):
         """
@@ -130,7 +130,7 @@ class AdvancedContextMiddleware(AgentMiddleware):
             keep_skills: Number of recent skill messages to preserve.
             keep_tool_uses: Number of recent tool uses to preserve.
             summarize_model: Model instance or string name to use for summarization. 
-                             Defaults to "gpt-5-mini".
+                             Defaults to "gpt-5.6-terra-medium".
             token_count_method: Method to count tokens ("approximate" or "model").
         """
         super().__init__()

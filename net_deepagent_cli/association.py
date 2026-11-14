@@ -12,7 +12,7 @@ import numpy as np
 logger = logging.getLogger("net_deepagent_cli")
 
 class InteractionAssociationEngine:
-    def __init__(self, agent_name: str, lookback_days: int = 5, model: str = "gpt-5-mini"):
+    def __init__(self, agent_name: str, lookback_days: int = 5, model: str = "gpt-5.6-terra-medium"):
         self.agent_name = agent_name
         self.lookback_days = lookback_days
         self.model = model

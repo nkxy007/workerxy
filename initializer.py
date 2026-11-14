@@ -162,7 +162,7 @@ def set_preferences():
     print("Default Models:")
     print(" 1) gpt-5.1")
     print(" 2) claude-sonnet-4-5-20250929")
-    print(" 3) gpt-5-mini")
+    print(" 3) gpt-5.6-terra-medium")
     
     choice = input("[?] Select default model [1-3, or press Enter to keep current]: ").strip()
     if choice == '1':
@@ -170,7 +170,7 @@ def set_preferences():
     elif choice == '2':
         prefs["default_model"] = "claude-sonnet-4-5-20250929"
     elif choice == '3':
-        prefs["default_model"] = "gpt-5-mini"
+        prefs["default_model"] = "gpt-5.6-terra-medium"
         
     ch_choice = input("[?] Default Discord Channel ID (leave blank to skip/keep current): ").strip()
     if ch_choice:

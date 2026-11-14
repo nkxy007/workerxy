@@ -59,7 +59,7 @@ def load_third_party_subagents(
     all_mcp_tools: List[Any],
     available_models: Dict[str, Any],
     builtin_tools: Optional[Dict[str, Any]] = None,
-    default_model_key: str = "gpt-5-mini",
+    default_model_key: str = "gpt-5.6-terra-medium",
 ) -> List[Dict[str, Any]]:
     """Discover and load all enabled third-party subagent definitions.
 

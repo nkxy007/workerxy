@@ -45,7 +45,7 @@ class RoutingHistory:
         history.record(request_id, agent_name, domain, model, tier,
                        escalated, escalation_from, quality_score,
                        routing_bias, cost_usd)
-        rate = history.get_escalation_rate("gpt-5-mini", "network", days=30)
+        rate = history.get_escalation_rate("gpt-5.6-terra-medium", "network", days=30)
     """
     _instance: Optional["RoutingHistory"] = None
     _lock = threading.Lock()

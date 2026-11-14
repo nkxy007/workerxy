@@ -33,7 +33,7 @@ class ToolMonitorMiddleware(AgentMiddleware):
     and handles escalation if unsafe.
     """
     
-    def __init__(self, judgement_model: str = "gpt-5-mini", approval_mode: str = "legacy", approval_ttl_seconds: int = 600):
+    def __init__(self, judgement_model: str = "gpt-5.6-terra-medium", approval_mode: str = "legacy", approval_ttl_seconds: int = 600):
         super().__init__()
         self.judgement_model = judgement_model
         self.approval_mode = approval_mode if approval_mode in {"legacy", "structured"} else "legacy"

@@ -6,13 +6,13 @@ logger = logging.getLogger(__name__)
 
 class VoiceHelper:
     """Manages Gemini API audio processing for browser-based push-to-talk."""
-    def __init__(self, mode="transcription", model="gemini-2.5-flash"):
+    def __init__(self, mode="transcription", model="gemini-3.5-flash-lite"):
         """
         mode: 'transcription' (Option B) or 'agent_tool' (Option A - not applicable for simple push-to-talk, but kept for compatibility)
         """
         self.mode = mode
         # Live models aren't supported for static generate_content audio, use standard flash models
-        self.model = "gemini-2.5-flash" if "live" in model else model
+        self.model = "gemini-3.5-flash-lite" if "live" in model else model
         
         api_key = os.environ.get("GEMINI_API_KEY")
         if not api_key:

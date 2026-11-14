@@ -83,11 +83,9 @@ class LLMFactory:
             "gpt-5.6-luna-medium": ("gpt-5.6-luna", "medium"),
             "gpt-5.6-luna-high": ("gpt-5.6-luna", "high"),
             "gpt-5.6-luna-xhigh": ("gpt-5.6-luna", "high"),
-            # OpenAI GPT-5.1 / GPT-5
+            # OpenAI GPT-5.1
             "gpt-5.1-medium": ("gpt-5.1", "medium"),
             "gpt-5.1-high": ("gpt-5.1", "high"),
-            "gpt-5-medium-mini": ("gpt-5-mini", "medium"),
-            "gpt-5-high-mini": ("gpt-5-mini", "high"),
             "gpt-5.5-medium": ("gpt-5.5", "medium"),
             "gpt-5.5-pro-medium": ("gpt-5.5-pro", "medium"),
             # Claude Fable / Opus / Sonnet
@@ -104,6 +102,7 @@ class LLMFactory:
             "grok-4.5-high": ("grok-4.5", "high"),
             # Google Gemini
             "gemini-3.5-flash-medium": ("gemini-3.5-flash", "medium"),
+            "gemini-3.5-flash-lite-medium": ("gemini-3.5-flash-lite", "medium"),
             "gemini-3.1-flash-lite": ("gemini-3.1-flash-lite-preview", None),
             "gemini-3.1-pro": ("gemini-3.1-pro-preview", None),
             "gemini-3-flash": ("gemini-3-flash-preview", None),

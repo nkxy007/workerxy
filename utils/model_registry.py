@@ -7,7 +7,7 @@ from typing import Dict, List, Optional
 from langchain_core.language_models.chat_models import BaseChatModel
 
 
-DEFAULT_VISION_MODEL = "gemini-3.5-flash"
+DEFAULT_VISION_MODEL = "gemini-3.5-flash-lite"
 
 
 def get_default_vision_model() -> str:

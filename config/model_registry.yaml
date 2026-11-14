@@ -6,36 +6,6 @@ models:
 
   # ── Fast / Low Cost Tier ─────────────────────────────────────────────
 
-  gpt-5-mini:
-    display_name: "GPT-5 Mini"
-    provider: openai
-    api_model_name: "gpt-5-mini"
-    tier: fast
-    credential_key: OPENAI_KEY
-    use_responses_api: false
-    reasoning_effort: null
-    capabilities:
-      reasoning: 5
-      coding: 6
-      domain_knowledge: 5
-      context_window: 6
-      tool_use: 8
-      structured_output: 8
-      multi_step: 5
-      vision: 7
-    context_window_tokens: 128000
-    cost:
-      # Source: OpenAI Pricing page ($0.150 / 1M input tokens, $0.600 / 1M output tokens)
-      input_per_1m_tokens: 0.150
-      output_per_1m_tokens: 0.600
-    latency:
-      typical_ttft_ms: 300
-      rating: excellent
-    reliability:
-      uptime_sla: 99.9
-      fallback_model: gpt-5.4-nano
-    tags: [fast, cheap, tool-use, action, vision, multimodal]
-
   gpt-5.4-nano:
     display_name: "GPT-5.4 Nano"
     provider: openai
@@ -256,6 +226,83 @@ models:
       typical_ttft_ms: 300
       rating: blazing
     tags: [fast, vision, multimodal, long-context, recommended, diagram-reading]
+
+  gemini-3.5-flash-lite:
+    display_name: "Gemini 3.5 Flash-Lite"
+    provider: google_genai
+    api_model_name: "gemini-3.5-flash-lite"
+    tier: fast
+    credential_key: GEMINI_KEY
+    reasoning_effort: medium
+    capabilities:
+      reasoning: 7
+      coding: 7
+      domain_knowledge: 7
+      context_window: 10
+      tool_use: 9
+      structured_output: 9
+      multi_step: 7
+      vision: 9
+    context_window_tokens: 1048576
+    cost:
+      # Google Gemini Developer API standard paid tier, November 2026.
+      input_per_1m_tokens: 0.30
+      output_per_1m_tokens: 2.50
+    latency:
+      typical_ttft_ms: 250
+      rating: blazing
+    tags: [fast, vision, multimodal, long-context, recommended, low-cost, diagram-reading]
+
+  gemini-4-carbon:
+    display_name: "Gemini 4 Carbon"
+    provider: google_genai
+    api_model_name: "gemini-4-carbon"
+    tier: heavy
+    credential_key: GEMINI_KEY
+    capabilities:
+      reasoning: 10
+      coding: 10
+      domain_knowledge: 10
+      context_window: 10
+      tool_use: 10
+      structured_output: 9
+      multi_step: 10
+      vision: 9
+    context_window_tokens: 1048576
+    cost:
+      # Standard pricing effective December 1, 2026; using it now prevents
+      # the cost governor from underestimating work after the promotion ends.
+      input_per_1m_tokens: 4.00
+      output_per_1m_tokens: 20.00
+    latency:
+      typical_ttft_ms: 900
+      rating: moderate
+    tags: [heavy, frontier, reasoning, coding, long-context, vision, multimodal]
+
+  gemini-4-hydrogen:
+    display_name: "Gemini 4 Hydrogen"
+    provider: google_genai
+    api_model_name: "gemini-4-hydrogen"
+    tier: medium
+    credential_key: GEMINI_KEY
+    capabilities:
+      reasoning: 9
+      coding: 9
+      domain_knowledge: 9
+      context_window: 10
+      tool_use: 9
+      structured_output: 9
+      multi_step: 9
+      vision: 9
+    context_window_tokens: 1048576
+    cost:
+      # Google Gemini Developer API standard paid tier, November 2026.
+      input_per_1m_tokens: 1.50
+      output_per_1m_tokens: 7.50
+    latency:
+      typical_ttft_ms: 450
+      rating: good
+    tags: [medium, reasoning, coding, agentic, long-context, vision, multimodal]
 
   gemini-3.8-live:
     display_name: "Gemini 3.8 Live"

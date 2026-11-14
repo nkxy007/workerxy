@@ -102,7 +102,7 @@ def _run(subagents_dir, all_mcp_tools=None, available_models=None, builtin_tools
     ):
         return load_third_party_subagents(
             all_mcp_tools=all_mcp_tools or [],
-            available_models=available_models or _make_models("gpt-5-mini"),
+            available_models=available_models or _make_models("gpt-5.6-terra-medium"),
             builtin_tools=builtin_tools or {},
         )
 
@@ -272,7 +272,7 @@ class TestModelResolution:
         """The ``model`` key must map to the correct object."""
         d = tmp_path / "subagents"
         d.mkdir()
-        models = _make_models("gpt-5-mini", "gpt-5.1")
+        models = _make_models("gpt-5.6-terra-medium", "gpt-5.1")
         _write_agent(d, "big_agent", _base_spec(model="gpt-5.1"))
         result = _run(d, available_models=models)
         assert result[0]["model"] is models["gpt-5.1"]
@@ -281,17 +281,17 @@ class TestModelResolution:
         """When ``model`` is omitted the loader uses the default key."""
         d = tmp_path / "subagents"
         d.mkdir()
-        models = _make_models("gpt-5-mini")
+        models = _make_models("gpt-5.6-terra-medium")
         _write_agent(d, "default_agent", _base_spec())  # no model key
         result = _run(d, available_models=models)
-        assert result[0]["model"] is models["gpt-5-mini"]
+        assert result[0]["model"] is models["gpt-5.6-terra-medium"]
 
     def test_model_unknown_key_falls_back(self, tmp_path):
         """An unrecognised model key must fall back gracefully."""
         d = tmp_path / "subagents"
         d.mkdir()
-        models = _make_models("gpt-5-mini")
+        models = _make_models("gpt-5.6-terra-medium")
         _write_agent(d, "weird_model_agent", _base_spec(model="unknown-model-xyz"))
         result = _run(d, available_models=models)
         assert len(result) == 1
-        assert result[0]["model"] is models["gpt-5-mini"]
+        assert result[0]["model"] is models["gpt-5.6-terra-medium"]

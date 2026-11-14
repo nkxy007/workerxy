@@ -27,7 +27,7 @@ async def test_agent_integration_list_urls(mock_load):
     agent = await create_network_agent(
         mcp_server_urls=["http://localhost:8000/mcp", "http://localhost:8001/mcp"],
         main_model_name="gpt-5.1",
-        subagent_model_name="gpt-5-mini-minimal",
+        subagent_model_name="gpt-5.6-luna-low",
         design_model_name="gpt-5.1",
     )
     assert agent is not None
@@ -54,7 +54,7 @@ async def test_agent_integration_backward_compat(mock_load):
         agent = await create_network_agent(
             mcp_server_url="http://localhost:8000/mcp",  # old param
             main_model_name="gpt-5.1",
-            subagent_model_name="gpt-5-mini-minimal",
+            subagent_model_name="gpt-5.6-luna-low",
             design_model_name="gpt-5.1",
         )
     assert agent is not None
@@ -76,7 +76,7 @@ async def test_agent_integration_no_urls(mock_load):
     print("Initializing agent with no URLs (config-only)...")
     agent = await create_network_agent(
         main_model_name="gpt-5.1",
-        subagent_model_name="gpt-5-mini-minimal",
+        subagent_model_name="gpt-5.6-luna-low",
         design_model_name="gpt-5.1",
     )
     assert agent is not None

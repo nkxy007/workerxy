@@ -50,14 +50,14 @@ from rbac import AuthorizedResourceSet, current_authz
 
 
 # models
-thinking_model_mini = LLMFactory.get_llm(model_name="gpt-5-mini", api_key=get_credential("OPENAI_KEY"))
+thinking_model_mini = LLMFactory.get_llm(model_name="gpt-5.6-terra", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "medium"})
 thinking_model = LLMFactory.get_llm(model_name="gpt-5.1", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "low"})
 thinking_model_medium = LLMFactory.get_llm(model_name="gpt-5.1", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "medium"})
 thinking_model_high = LLMFactory.get_llm(model_name="gpt-5.1", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "high"})
-thinking_model_medium_mini = LLMFactory.get_llm(model_name="gpt-5-mini", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "medium"})
-thinking_model_high_mini = LLMFactory.get_llm(model_name="gpt-5-mini", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "high"})
+thinking_model_medium_mini = LLMFactory.get_llm(model_name="gpt-5.6-terra", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "medium"})
+thinking_model_high_mini = LLMFactory.get_llm(model_name="gpt-5.6-terra", api_key=get_credential("OPENAI_KEY"), use_responses_api=True, reasoning={"effort": "high"})
 thinking_model_response = LLMFactory.get_llm(model_name="gpt-5.1", api_key=get_credential("OPENAI_KEY"), use_responses_api=True)
-action_minimal_thinking_model = LLMFactory.get_llm(model_name="gpt-5-mini", api_key=get_credential("OPENAI_KEY"), reasoning={"effort": "minimal"}, use_responses_api=True)
+action_minimal_thinking_model = LLMFactory.get_llm(model_name="gpt-5.6-luna", api_key=get_credential("OPENAI_KEY"), reasoning={"effort": "low"}, use_responses_api=True)
 multi_purpose_model = LLMFactory.get_llm(model_name="gpt-5.1", api_key=get_credential("OPENAI_KEY"), use_responses_api=True)
 coding_model = LLMFactory.get_llm(model_name="gpt-5.1-codex", api_key=get_credential("OPENAI_KEY"))
 bias_removal_model = LLMFactory.get_llm(model_name="claude-sonnet-4-5-20250929", api_key=get_credential("ANTHROPIC_KEY"))
@@ -87,6 +87,9 @@ claude_sonnet_4_7_model = LLMFactory.get_llm(model_name="claude-sonnet-4.7", api
 claude_opus_4_6_model = LLMFactory.get_llm(model_name="claude-opus-4.6", api_key=get_credential("ANTHROPIC_KEY"))
 claude_opus_4_7_model = LLMFactory.get_llm(model_name="claude-opus-4.7", api_key=get_credential("ANTHROPIC_KEY"))
 gemini_3_5_flash_medium_model = LLMFactory.get_llm(model_name="gemini-3.5-flash", api_key=get_credential("GEMINI_KEY"), reasoning={"effort": "medium"})
+gemini_3_5_flash_lite_model = LLMFactory.get_llm(model_name="gemini-3.5-flash-lite", api_key=get_credential("GEMINI_KEY"), reasoning={"effort": "medium"})
+gemini_4_carbon_model = LLMFactory.get_llm(model_name="gemini-4-carbon", api_key=get_credential("GEMINI_KEY"))
+gemini_4_hydrogen_model = LLMFactory.get_llm(model_name="gemini-4-hydrogen", api_key=get_credential("GEMINI_KEY"))
 claude_opus_4_8_medium_model = LLMFactory.get_llm(model_name="claude-opus-4.8", api_key=get_credential("ANTHROPIC_KEY"), reasoning={"effort": "medium"})
 claude_opus_4_8_high_model = LLMFactory.get_llm(model_name="claude-opus-4.8", api_key=get_credential("ANTHROPIC_KEY"), reasoning={"effort": "high"})
 claude_sonnet_4_8_medium_model = LLMFactory.get_llm(model_name="claude-sonnet-4.8", api_key=get_credential("ANTHROPIC_KEY"), reasoning={"effort": "medium"})
@@ -359,7 +362,6 @@ def filter_tools_by_category(tools: List[BaseTool], category: str) -> List[BaseT
 
 # Dictionary of available models for selection
 AVAILABLE_MODELS = {
-    "gpt-5-mini": thinking_model_mini,
     "gpt-5.1": thinking_model,
     "gpt-5.4": gpt_5_4_model,
     "gpt-5.4-mini": gpt_5_4_mini_model,
@@ -368,7 +370,7 @@ AVAILABLE_MODELS = {
     "gemini-3.1-flash-lite": gemini_3_1_flash_lite_model,
     "gemini-3.1-pro": gemini_3_1_pro_model,
     "gpt-5-response": thinking_model_response,
-    "gpt-5-mini-minimal": action_minimal_thinking_model,
+    "gpt-5.6-luna-low": action_minimal_thinking_model,
     "gpt-5.1-no-thinking": multi_purpose_model,
     "gpt-5.1-codex": coding_model,
     "claude-4.5-sonnet": bias_removal_model,
@@ -376,8 +378,6 @@ AVAILABLE_MODELS = {
     "gemini-3-pro": googla_heavy_model,
     "gpt-5.1-medium": thinking_model_medium,
     "gpt-5.1-high": thinking_model_high,
-    "gpt-5-medium-mini": thinking_model_medium_mini,
-    "gpt-5-high-mini": thinking_model_high_mini,
     "deepseek-4-high": deepseek_4_high_model,
     "deepseek-4-flash": deepseek_4_flash_model,
     "deepseek-4-medium": deepseek_4_medium_model,
@@ -389,6 +389,9 @@ AVAILABLE_MODELS = {
     "claude-4.7-opus": claude_opus_4_7_model,
     "gemini-3.5-flash": gemini_3_5_flash_medium_model,
     "gemini-3.5-flash-medium": gemini_3_5_flash_medium_model,
+    "gemini-3.5-flash-lite": gemini_3_5_flash_lite_model,
+    "gemini-4-carbon": gemini_4_carbon_model,
+    "gemini-4-hydrogen": gemini_4_hydrogen_model,
     "deepseek-v4-flash-vision": deepseek_v4_flash_vision_model,
     "cerebras-gemini": cerebras_gemini_model,
     "claude-4.8-opus-medium": claude_opus_4_8_medium_model,
@@ -474,7 +477,7 @@ async def create_network_agent(
     prefix_mcp_tools: bool = True,
     mcp_config_path: str = "config/mcp_servers.json",
     main_model_name: str = "gpt-5.1",
-    subagent_model_name: str = "gpt-5-mini-minimal",
+    subagent_model_name: str = "gpt-5.6-luna-low",
     design_model_name: str = "gpt-5.1",
     custom_system_prompt: Optional[str] = None,
     extra_tools: List[Any] = [],
@@ -524,7 +527,7 @@ async def create_network_agent(
         mcp_config_path: Path to the MCP server JSON config file.
             Defaults to ``config/mcp_servers.json`` relative to the project root.
         main_model_name: Model to use for main agent (default: gpt-5.1)
-        subagent_model_name: Model to use for subagents (default: gpt-5-mini-minimal)
+        subagent_model_name: Model to use for subagents (default: gpt-5.6-luna-low)
         design_model_name: Model to use for design subagent (default: gpt-5.1)
         custom_system_prompt: Optional replacement system prompt for the main agent
         supplemental_system_prompt: Optional request-scoped instructions appended

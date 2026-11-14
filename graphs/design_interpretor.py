@@ -96,7 +96,7 @@ class TableOfContents(BaseModel):
 # Override by setting RAG_LLM / RAG_EMBEDDING environment variables or config.
 # ---------------------------------------------------------------------------
 _config = get_models_config()
-RAG_LLM: str = os.environ.get("RAG_LLM", _config.get("rag_llm_image", "gpt-5-mini"))
+RAG_LLM: str = os.environ.get("RAG_LLM", _config.get("rag_llm_image", "gpt-5.6-terra"))
 
 def get_rag_model_name(config: Optional[RunnableConfig] = None, state: Optional[InterpretorState] = None) -> str:
     """Resolve the RAG LLM model name dynamically from config, state, env, or config file."""
@@ -110,7 +110,7 @@ def get_rag_model_name(config: Optional[RunnableConfig] = None, state: Optional[
     env_rag = os.environ.get("RAG_LLM")
     if env_rag:
         return env_rag
-    return get_models_config().get("rag_llm_image", "gpt-5-mini")
+    return get_models_config().get("rag_llm_image", "gpt-5.6-terra")
 
 def get_rag_embedding_model(config: Optional[RunnableConfig] = None, state: Optional[InterpretorState] = None) -> str:
     """Resolve the RAG embedding model name dynamically from config, env, or config file."""

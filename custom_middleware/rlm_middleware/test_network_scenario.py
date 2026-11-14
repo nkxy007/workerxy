@@ -243,10 +243,10 @@ def test_scenario_with_rlm():
     # Import model
     from langchain_openai import ChatOpenAI
     #main model
-    main_model = ChatOpenAI(model="gpt-5-mini", temperature=0, api_key=creds.OPENAI_KEY)
+    main_model = ChatOpenAI(model="gpt-5.6-terra", reasoning_effort="medium", temperature=0, api_key=creds.OPENAI_KEY)
     
     # Use sub-model for llm_query calls
-    sub_model = ChatOpenAI(model="gpt-5-nano", temperature=0, api_key=creds.OPENAI_KEY)
+    sub_model = ChatOpenAI(model="gpt-5.6-luna", temperature=0, api_key=creds.OPENAI_KEY)
     
     rlm_middleware = NetworkDeviceRLMMiddleware(
         model=sub_model,

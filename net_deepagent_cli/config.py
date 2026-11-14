@@ -40,8 +40,8 @@ class AgentConfig:
         """Default configuration"""
         return {
             "agent_name": self.agent_name,
-            "main_model": "gpt-5-mini",
-            "subagent_model": "gpt-5-mini-minimal",
+            "main_model": "gpt-5.6-terra-medium",
+            "subagent_model": "gpt-5.6-luna-low",
             "design_model": "gpt-5.1",
             "mcp_server_urls": None,
             "auto_approve": False

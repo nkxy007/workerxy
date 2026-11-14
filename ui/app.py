@@ -419,7 +419,7 @@ if 'previous_main_model' not in st.session_state:
 if 'previous_subagent_model' not in st.session_state:
     st.session_state.previous_subagent_model = agent_service.get_default_models().get('subagent_model', agent_service.get_available_models()[0] if agent_service.get_available_models() else None)
 if 'selected_rag_llm' not in st.session_state:
-    st.session_state.selected_rag_llm = os.environ.get("RAG_LLM", getattr(agent_service, "default_rag_llm", "gpt-5-mini"))
+    st.session_state.selected_rag_llm = os.environ.get("RAG_LLM", getattr(agent_service, "default_rag_llm", "gpt-5.6-terra-medium"))
 if 'previous_rag_llm' not in st.session_state:
     st.session_state.previous_rag_llm = st.session_state.selected_rag_llm
 if 'selected_rag_embedding' not in st.session_state:
@@ -1356,7 +1356,7 @@ with st.sidebar:
         help="Intercept and check tool calls for safety using a judgement LLM."
     )
     
-    current_judge_model = mw_config.get("params", {}).get("judgement_model", "gpt-5-mini")
+    current_judge_model = mw_config.get("params", {}).get("judgement_model", "gpt-5.6-terra-medium")
     if monitor_enabled:
         CUSTOM_OPTION = "--- Enter Custom Model ---"
         base_models = agent_service.get_available_models()

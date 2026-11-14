@@ -18,7 +18,7 @@ class TopicDriftDetector:
         self.threshold = threshold
         self.decay_factor = decay_factor
         
-        self.model_name = model_name or os.getenv("DRIFT_LLM", "gpt-5-mini")
+        self.model_name = model_name or os.getenv("DRIFT_LLM", "gpt-5.6-terra-medium")
         self.embedding_model_name = embedding_model_name or os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
         
         llm_kwargs = {}

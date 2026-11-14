@@ -69,7 +69,7 @@ class MiddlewareManager:
                 "class_path": "custom_middleware.tool_monitor_middleware.ToolMonitorMiddleware",
                 "enabled": False,
                 "params": {
-                    "judgement_model": "gpt-5-mini"
+                    "judgement_model": "gpt-5.6-terra-medium"
                 }
             }
         }

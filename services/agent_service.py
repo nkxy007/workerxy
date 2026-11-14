@@ -80,11 +80,11 @@ class AgentService:
                 auto_save=True
             )
             self.mcp_server_urls = None
-            self.default_main_model = "gpt-5-mini"
-            self.default_subagent_model = "gpt-5-mini"
+            self.default_main_model = "gpt-5.6-terra-medium"
+            self.default_subagent_model = "gpt-5.6-terra-medium"
             self.default_design_model = "gpt-5.1"
             self.default_vision_model = get_default_vision_model()
-            self.default_rag_llm = os.environ.get("RAG_LLM", "gpt-5-mini")
+            self.default_rag_llm = os.environ.get("RAG_LLM", "gpt-5.6-terra-medium")
             self.default_rag_embedding = os.environ.get("RAG_EMBEDDING", "text-embedding-3-small")
             self.custom_system_prompt = None
             self.subagent_prompt_overrides: Dict[str, str] = {}
@@ -1843,6 +1843,9 @@ class AgentService:
         except Exception:
             pass
         return [
+            "gemini-3.5-flash-lite",
+            "gemini-4-carbon",
+            "gemini-4-hydrogen",
             "gemini-3.5-flash",
             "gemini-3.1-pro",
             "gemini-3-flash",
@@ -1854,7 +1857,7 @@ class AgentService:
             "claude-4.7-sonnet",
             "claude-5-fable-high",
             "grok-4.5-medium",
-            "gpt-5-mini",
+            "gpt-5.6-terra-medium",
         ]
 
     async def list_saved_sessions(

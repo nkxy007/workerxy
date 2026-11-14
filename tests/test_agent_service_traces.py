@@ -412,7 +412,7 @@ class TestScopedTelemetryContract:
             {
                 "event": "on_chat_model_stream",
                 "run_id": "judge-run",
-                "name": "gpt-5-mini",
+                "name": "gpt-5.6-terra-medium",
                 "tags": ["workerxy:internal", "workerxy:tool-monitor"],
                 "parent_ids": [],
                 "data": {"chunk": judge_chunk},
@@ -421,7 +421,7 @@ class TestScopedTelemetryContract:
             {
                 "event": "on_chat_model_stream",
                 "run_id": "answer-run",
-                "name": "gpt-5-mini",
+                "name": "gpt-5.6-terra-medium",
                 "tags": [],
                 "parent_ids": [],
                 "data": {"chunk": answer_chunk},

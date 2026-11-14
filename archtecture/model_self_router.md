@@ -126,7 +126,7 @@ The router optimises for:
         Fast Model         Medium Model      Reasoning Model
      (low cost/latency)   (balanced)       (max capability)
          e.g.                  e.g.              e.g.
-     gpt-5-mini             gpt-5.4          gpt-5.6-sol-high
+     gpt-5.6-terra-medium             gpt-5.4          gpt-5.6-sol-high
      gemini-3-flash       gpt-5.1-medium     grok-4.5-high
      gpt-5.4-nano         claude-4.6-sonnet  claude-5-fable-high
 ```
@@ -242,10 +242,10 @@ models:
 
   # ── Fast / Low Cost Tier ─────────────────────────────────────────────
 
-  gpt-5-mini:
+  gpt-5.6-terra-medium:
     display_name: "GPT-5 Mini"
     provider: openai
-    api_model_name: "gpt-5-mini"
+    api_model_name: "gpt-5.6-terra-medium"
     tier: fast
     credential_key: OPENAI_KEY
     use_responses_api: false
@@ -1378,7 +1378,7 @@ Every routing decision is logged. Phase 1 uses `main.log`; Phase 3 persists to S
   "escalation_triggered": false,
 
   "alternatives_considered": [
-    {"model": "gpt-5-mini", "cap_score": 0.45, "rejected_reason": "reasoning too low"},
+    {"model": "gpt-5.6-terra-medium", "cap_score": 0.45, "rejected_reason": "reasoning too low"},
     {"model": "gpt-5.6-sol-high", "cap_score": 0.99, "rejected_reason": "cost not justified"}
   ]
 }

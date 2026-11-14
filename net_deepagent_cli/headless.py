@@ -31,8 +31,8 @@ async def run_headless():
     parser = argparse.ArgumentParser(description="Net DeepAgent Headless - Process jobs from RabbitMQ")
     
     parser.add_argument("--agent", default="net-agent", help="Agent name")
-    parser.add_argument("--model", default="gpt-5-mini", help="Main model to use")
-    parser.add_argument("--subagent-model", default="gpt-5-mini-minimal", help="Subagent model to use")
+    parser.add_argument("--model", default="gpt-5.6-terra-medium", help="Main model to use")
+    parser.add_argument("--subagent-model", default="gpt-5.6-luna-low", help="Subagent model to use")
     parser.add_argument("--design-model", default="gpt-5.1", help="Design model to use")
     parser.add_argument("--mcp-server-url", default=None, help="Optional runtime-injected MCP server URL")
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"], help="Set the logging level")

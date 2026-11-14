@@ -7,7 +7,7 @@ Every value here can be overridden at graph invocation time via RunnableConfig:
 
     graph.invoke(
         {"problem_statement": "..."},
-        config={"configurable": {"max_replans": 5, "reasoning_model": "openai/o3"}}
+        config={"configurable": {"max_replans": 5, "reasoning_model": "openai/gpt-5.6-sol"}}
     )
 """
 
@@ -24,7 +24,7 @@ from langchain_core.runnables import RunnableConfig
 # Must support structured output and extended/chain-of-thought reasoning.
 # Supported values (examples):
 #   "anthropic/claude-3-7-sonnet-latest"   ← default, best balance
-#   "openai/o3"
+#   "openai/gpt-5.6-sol"
 #   "openai/o4-mini"
 #   "google_vertexai/gemini-2.0-flash-thinking-exp"
 REASONING_MODEL: str = "claude-sonnet-4-5-20250929"
@@ -67,7 +67,7 @@ COMPRESSOR_MAX_WORDS: int = 350
 # Model temperature settings
 # ---------------------------------------------------------------------------
 
-# Reasoning models (claude-3-7, o3, etc.) typically require temperature=1.
+# Reasoning models (Claude and GPT Sol, for example) typically require temperature=1.
 REASONING_TEMPERATURE: float = 1.0
 
 # Execution and synthesis models benefit from lower temperature for consistency.
@@ -86,7 +86,7 @@ class NetworkOperatorConfig:
 
     Usage:
         from langgraph.types import RunnableConfig
-        config = NetworkOperatorConfig(max_replans=5, reasoning_model="openai/o3")
+        config = NetworkOperatorConfig(max_replans=5, reasoning_model="openai/gpt-5.6-sol")
         graph.invoke(state, config={"configurable": config.as_dict()})
     """
 

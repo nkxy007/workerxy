@@ -54,7 +54,7 @@ INFO - First run - initializing agent
 INFO - Calling agent_service.initialize()...
 INFO - Starting agent initialization
 DEBUG - MCP URL: http://localhost:8000/mcp
-DEBUG - Main model: gpt-5-mini
+DEBUG - Main model: gpt-5.6-terra-medium
 INFO - Creating network agent...
 ```
 
@@ -69,7 +69,7 @@ You should see:
 ```
 INFO - Send button clicked. User input: <your message>...
 INFO - Session ID: <uuid>
-INFO - Selected model: gpt-5-mini
+INFO - Selected model: gpt-5.6-terra-medium
 INFO - Creating response placeholder
 INFO - Entered stream_agent_response async function
 INFO - About to call agent_service.stream_response()
@@ -309,7 +309,7 @@ When running:
 2026-01-04 10:30:02 - __main__ - INFO - Calling agent_service.initialize()...
 2026-01-04 10:30:02 - services.agent_service - INFO - Starting agent initialization
 2026-01-04 10:30:02 - services.agent_service - DEBUG - MCP URL: http://localhost:8000/mcp
-2026-01-04 10:30:02 - services.agent_service - DEBUG - Main model: gpt-5-mini
+2026-01-04 10:30:02 - services.agent_service - DEBUG - Main model: gpt-5.6-terra-medium
 2026-01-04 10:30:02 - services.agent_service - INFO - Creating network agent...
 2026-01-04 10:30:05 - services.agent_service - INFO - Network agent created successfully
 2026-01-04 10:30:05 - services.agent_service - DEBUG - Setting up clarification callback
@@ -322,7 +322,7 @@ When running:
 ```
 2026-01-04 10:31:00 - __main__ - INFO - Send button clicked. User input: What is the network issue?...
 2026-01-04 10:31:00 - __main__ - INFO - Session ID: abc-123-def-456
-2026-01-04 10:31:00 - __main__ - INFO - Selected model: gpt-5-mini
+2026-01-04 10:31:00 - __main__ - INFO - Selected model: gpt-5.6-terra-medium
 2026-01-04 10:31:00 - __main__ - INFO - Creating response placeholder
 2026-01-04 10:31:00 - __main__ - INFO - Entered stream_agent_response async function
 2026-01-04 10:31:00 - __main__ - INFO - About to call agent_service.stream_response()

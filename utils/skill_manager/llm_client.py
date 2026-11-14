@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 
 # ── Defaults (overridable via env or constructor) ─────────────────────────────
 DEFAULT_SKILL_PROVIDER = "openai"
-DEFAULT_SKILL_MODEL = "gpt-5-mini"
+DEFAULT_SKILL_MODEL = "gpt-5.6-terra-medium"
 
 # ── Token / char budgets ──────────────────────────────────────────────────────
 MAX_TOKENS_DETECT = 600

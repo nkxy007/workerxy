@@ -147,7 +147,7 @@ def get_datacenter_subagent(
         cfg:
             NetworkOperatorConfig instance.  Defaults to DEFAULT_CONFIG which
             uses the Claude Sonnet reasoning model.  Override per environment:
-            ``NetworkOperatorConfig(reasoning_model="openai/o3", max_replans=5)``
+            ``NetworkOperatorConfig(reasoning_model="openai/gpt-5.6-sol", max_replans=5)``
         interrupt_before_destructive:
             Set True to pause the graph for human approval before destructive
             steps (changes to live network devices).  Default False for

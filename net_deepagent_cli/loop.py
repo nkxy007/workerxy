@@ -168,7 +168,7 @@ async def interactive_loop(agent, args, ui: TerminalUI):
                 args.auto_approve,
                 task_input=user_input,
                 session_id=cli_session_id,
-                llm_model=getattr(args, "model", "gpt-5-mini"),
+                llm_model=getattr(args, "model", "gpt-5.6-terra-medium"),
             )
             
             # Check for skill updates (if middleware is attached)
@@ -277,7 +277,7 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
                                 if total:
                                     ui.total_tokens += total
 
-                                used_model = getattr(msg, "response_metadata", {}).get("model_name") or kwargs.get("llm_model", "gpt-5-mini")
+                                used_model = getattr(msg, "response_metadata", {}).get("model_name") or kwargs.get("llm_model", "gpt-5.6-terra-medium")
                                 if p_tok or c_tok or total:
                                     c_cost = calculate_cost(used_model, p_tok, c_tok)
                                     turn_prompt_tokens += p_tok
@@ -385,7 +385,8 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
         )
         final_out = final_ai.content if final_ai and isinstance(final_ai.content, str) else None
         used_models = stop_router_model_tracking(_tracking_token)
-        recorded_model = ", ".join(used_models) if used_models else kwargs.get("llm_model", "gpt-5-mini")
+        recorded_model = ", ".join(used_models) if used_models else kwargs.get("llm_model", "gpt-5.6-terra-medium")
+        await persist_router_audit_spans(trace_db, trace_id, used_models)
 
         span_id = f"span_{trace_id}"
         await trace_db.save_span(

@@ -242,12 +242,12 @@ async def test_legacy_free_text_approval_remains_backward_compatible():
 
 
 def test_dynamic_registry_injects_mode_without_persisting_it(monkeypatch):
-    registry = DynamicMiddlewareRegistry("test-agent", "gpt-5-mini", tool_monitor_mode="structured")
+    registry = DynamicMiddlewareRegistry("test-agent", "gpt-5.6-terra-medium", tool_monitor_mode="structured")
     monkeypatch.setattr(registry.manager, "load_config", lambda: None)
     monkeypatch.setattr(registry.manager, "get_enabled_middlewares", lambda: [{
         "name": "Tool Call Monitor",
         "class_path": "custom_middleware.tool_monitor_middleware.ToolMonitorMiddleware",
-        "params": {"judgement_model": "gpt-5-mini"},
+        "params": {"judgement_model": "gpt-5.6-terra-medium"},
     }])
     instance = registry._get_enabled_instances()[0]
     assert instance.approval_mode == "structured"

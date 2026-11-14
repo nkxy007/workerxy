@@ -98,7 +98,7 @@ class A2AServer:
         agent_description: str,
         agent_capabilities: List[str],
         agent_instance: Any = None, # Allow passing in an existing agent instance
-        model_name: str = "gpt-5-mini", # fallback model
+        model_name: str = "gpt-5.6-terra", # fallback model
         claude_model_name: str = "claude-4"
     ):
         self.agent_name = agent_name
