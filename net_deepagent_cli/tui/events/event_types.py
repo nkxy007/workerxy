@@ -25,6 +25,7 @@ class TaskStarted(_BaseEvent):
     user_input: str = ""
     session_id: str = ""         # Streamlit session_id or "tui_session" for TUI tasks
     owner: str = ""              # Authenticated owner; blank legacy traces are admin-only
+    knowledge_source_ids: list[str] = field(default_factory=list)
 
 
 @dataclass

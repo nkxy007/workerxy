@@ -48,6 +48,11 @@ class RoutingTelemetry:
             "estimated_cost_usd": decision.estimated_cost_usd,
             "escalated": escalated,
         }
+        analyzer = decision.routing_metadata.get("analyzer") if isinstance(decision.routing_metadata, dict) else None
+        if isinstance(analyzer, dict):
+            # The Decisions analyzer deliberately exposes only bounded metadata;
+            # raw operator input and raw provider responses never enter telemetry.
+            log_data["analyzer"] = analyzer
         
         if result and result.generations and len(result.generations) > 0:
             message = result.generations[0].message

@@ -4,6 +4,7 @@ Unit tests for Multi-User Model and Agent Instance Isolation.
 
 import pytest
 import copy
+import json
 import threading
 from unittest.mock import MagicMock, AsyncMock, patch
 from rbac.models import AuthorizedResourceSet
@@ -100,7 +101,9 @@ async def test_third_party_subagent_with_thread_lock_is_not_deep_copied():
         for subagent in mock_create.call_args.kwargs["subagents"]
         if isinstance(subagent, dict) and subagent.get("name") == "lock_model_plugin"
     )
-    assert created_plugin["system_prompt"] == "Session-only plugin prompt"
+    assert created_plugin["system_prompt"].startswith("Session-only plugin prompt")
+    assert "[WORKERXY ORCHESTRATION CONTINUITY]" in created_plugin["system_prompt"]
+    assert "Never infer access to an omitted capability" in created_plugin["system_prompt"]
     assert agent.subagent_prompt_overrides == {
         "lock_model_plugin": "Session-only plugin prompt"
     }
@@ -135,6 +138,40 @@ async def test_request_scoped_subagent_selection_filters_without_mutating_global
         )
 
     assert mock_create.call_args.kwargs["subagents"] == []
+
+
+@pytest.mark.asyncio
+async def test_knowledge_curator_receives_only_request_scoped_knowledge_tools():
+    authz = AuthorizedResourceSet(
+        username="curator", roles=["noc_engineer"],
+        capability_ids={"cap_skill_knowledge-navigation"},
+        allowed_subagents={"knowledge_curator"}, is_admin=False,
+    )
+    knowledge_tool = MagicMock()
+    knowledge_tool.name = "knowledge_search"
+    unrelated_tool = MagicMock()
+    unrelated_tool.name = "unrelated_request_tool"
+    compiled_agent = MagicMock()
+    compiled_agent.with_config.return_value = compiled_agent
+
+    with (
+        patch("net_deepagent.load_mcp_tools", new_callable=AsyncMock, return_value=[]),
+        patch("utils.skill_runtime.resolve_authorized_skills", return_value=["/home/toffe/workspace/workerxy/skills/knowledge-navigation/"]),
+        patch("net_deepagent.create_deep_agent", return_value=compiled_agent) as mock_create,
+    ):
+        await create_network_agent(
+            main_model_name="gpt-5.4-mini", subagent_model_name="gpt-5.4-mini",
+            authz=authz, enabled_subagents={"knowledge_curator"},
+            extra_tools=[knowledge_tool, unrelated_tool],
+        )
+
+    curator = next(item for item in mock_create.call_args.kwargs["subagents"] if item.get("name") == "knowledge_curator")
+    curator_tool_names = [str(getattr(item, "name", "")) for item in curator["tools"]]
+    assert curator_tool_names == [
+        "knowledge_search", "context_archive_search", "context_archive_read",
+    ]
+    assert unrelated_tool not in curator["tools"]
+    assert curator["skills"] == ["/home/toffe/workspace/workerxy/skills/knowledge-navigation/"]
 
 
 @pytest.mark.asyncio
@@ -222,6 +259,62 @@ async def test_skill_fingerprint_rebuilds_cached_session_agent(alice_authz):
     assert first is reused
     assert changed is changed_agent and changed is not first
     assert mock_create.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_capability_or_a2a_tool_change_rebuilds_cached_session_agent(alice_authz):
+    service = AgentService()
+    service._agent_instances.clear()
+    service._agent_configs.clear()
+    original_a2a_tools = service.a2a_tools
+    service.a2a_tools = []
+
+    try:
+        with patch("services.agent_service.create_network_agent", new_callable=AsyncMock) as mock_create:
+            first_agent = _create_mock_streamable_agent()
+            capability_agent = _create_mock_streamable_agent()
+            a2a_agent = _create_mock_streamable_agent()
+            mock_create.side_effect = [first_agent, capability_agent, a2a_agent]
+
+            first = await service.get_agent_for_session("authorization-cache", authz=alice_authz)
+            alice_authz.capability_ids.add("cap_a2a_remote-lab")
+            after_capability = await service.get_agent_for_session("authorization-cache", authz=alice_authz)
+            service.a2a_tools = [MagicMock(name="communicate_with_remote_lab")]
+            service.a2a_tools[0].name = "communicate_with_remote_lab"
+            after_tool = await service.get_agent_for_session("authorization-cache", authz=alice_authz)
+
+        assert after_capability is capability_agent and after_capability is not first
+        assert after_tool is a2a_agent and after_tool is not after_capability
+        assert mock_create.call_count == 3
+    finally:
+        service.a2a_tools = original_a2a_tools
+        service._agent_instances.clear()
+        service._agent_configs.clear()
+
+
+@pytest.mark.asyncio
+async def test_request_scoped_tool_scope_rebuilds_cached_agent_without_affecting_default_calls(alice_authz):
+    service = AgentService()
+    service._agent_instances.clear()
+    service._agent_configs.clear()
+    first_tool = MagicMock()
+    first_tool.name = "knowledge_search"
+    first_tool.metadata = {"workerxy_scope_fingerprint": "runbooks"}
+    second_tool = MagicMock()
+    second_tool.name = "knowledge_search"
+    second_tool.metadata = {"workerxy_scope_fingerprint": "wiki"}
+
+    with patch("services.agent_service.create_network_agent", new_callable=AsyncMock) as mock_create:
+        mock_create.side_effect = [_create_mock_streamable_agent(), _create_mock_streamable_agent()]
+        first = await service.get_agent_for_session("knowledge-cache", authz=alice_authz, extra_tools=[first_tool])
+        reused = await service.get_agent_for_session("knowledge-cache", authz=alice_authz, extra_tools=[first_tool])
+        changed = await service.get_agent_for_session("knowledge-cache", authz=alice_authz, extra_tools=[second_tool])
+
+    assert first is reused
+    assert changed is not first
+    assert mock_create.call_count == 2
+    assert first_tool in mock_create.call_args_list[0].kwargs["extra_tools"]
+    assert second_tool in mock_create.call_args_list[1].kwargs["extra_tools"]
 
 
 @pytest.mark.asyncio
@@ -627,6 +720,83 @@ async def test_stream_response_forwards_supplemental_system_prompt(alice_authz):
         assert kwargs["custom_system_prompt"] is None
         assert kwargs["supplemental_system_prompt"].startswith("\n\n[NOC attachment policy]")
         assert service._agent_configs["sess_stream_addendum_fwd"]["supplemental_prompt_fingerprint"]
+
+
+@pytest.mark.asyncio
+async def test_stream_response_injects_validated_runtime_without_replacing_operator_turn(alice_authz, monkeypatch):
+    service = AgentService()
+    captured = {}
+
+    async def capture_events(*, agent_input, **kwargs):
+        captured["messages"] = agent_input["messages"]
+        yield {"type": "model", "content": "done", "metadata": {}}
+
+    monkeypatch.setattr(service, '_stream_events_to_bus', capture_events)
+    runtime_context = {
+        "contract_version": 1,
+        "source": "workerxy_noc_runtime",
+        "kind": "interactive",
+        "owner": "alice",
+        "session_id": "sess-runtime",
+        "run_id": "run-runtime",
+        "authorization_fingerprint": __import__(
+            "utils.runtime_context", fromlist=["authorization_fingerprint"]
+        ).authorization_fingerprint(alice_authz),
+        "enabled_subagents": ["LAN_subagent"],
+        "knowledge_source_ids": [],
+        "attachment_ids": [],
+        "policy_pins": [],
+    }
+
+    with patch.object(
+        service, "get_agent_for_session", new_callable=AsyncMock,
+        return_value=MagicMock(),
+    ):
+        stream = service.stream_response(
+            message="Check interface state",
+            session_id="sess-runtime",
+            authz=alice_authz,
+            runtime_context=runtime_context,
+        )
+        chunk = await anext(stream)
+        await stream.aclose()
+
+    assert chunk["content"] == "done"
+    assert captured["messages"][-1] == {"role": "user", "content": "Check interface state"}
+    trusted = captured["messages"][-2]
+    assert trusted["role"] == "system"
+    assert "trusted runtime orchestration context" in trusted["content"]
+    assert json.dumps(runtime_context, sort_keys=True, separators=(",", ":")) in trusted["content"]
+    assert service.session_manager.get_messages("sess-runtime")[-1]["content"] == "Check interface state"
+
+
+@pytest.mark.asyncio
+async def test_stream_response_does_not_persist_synthetic_continuation(alice_authz, monkeypatch):
+    service = AgentService()
+
+    async def consume_events(**kwargs):
+        yield {"type": "model", "content": "resumed", "metadata": {}}
+
+    monkeypatch.setattr(service, '_stream_events_to_bus', consume_events)
+    continuation = {
+        "contract_version": 1,
+        "source": "workerxy_noc_runtime",
+        "wait_id": "wait-runtime",
+    }
+    with patch.object(
+        service, "get_agent_for_session", new_callable=AsyncMock,
+        return_value=MagicMock(),
+    ):
+        stream = service.stream_response(
+            message="Resume the deferred mission",
+            session_id="sess-continuation",
+            authz=alice_authz,
+            runtime_context=continuation,
+        )
+        await anext(stream)
+        await stream.aclose()
+
+    assert service.session_manager.get_messages("sess-continuation") == []
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import json
 import hashlib
@@ -33,11 +34,20 @@ class ToolMonitorMiddleware(AgentMiddleware):
     and handles escalation if unsafe.
     """
     
-    def __init__(self, judgement_model: str = "gpt-5.6-terra-medium", approval_mode: str = "legacy", approval_ttl_seconds: int = 600):
+    def __init__(
+        self,
+        judgement_model: str = "gpt-5.6-terra-medium",
+        approval_mode: str = "legacy",
+        approval_ttl_seconds: int = 600,
+        judgement_timeout_seconds: int = 30,
+    ):
         super().__init__()
         self.judgement_model = judgement_model
         self.approval_mode = approval_mode if approval_mode in {"legacy", "structured"} else "legacy"
         self.approval_ttl_seconds = max(30, int(approval_ttl_seconds))
+        self.judgement_timeout_seconds = int(judgement_timeout_seconds)
+        if not 5 <= self.judgement_timeout_seconds <= 60:
+            raise ValueError("judgement_timeout_seconds must be between 5 and 60")
         logger.info(f"🛡️ ToolMonitorMiddleware launched. Monitoring with judgement model: {self.judgement_model}")
 
     def _request_structured_approval(
@@ -246,9 +256,12 @@ your concise judgement of these specific calls, not placeholder text.
             # speaking to the user.  Its tokens are still available to tracing,
             # but the streaming adapter uses this tag to keep them out of the
             # user-facing response.
-            response = await judge_llm.ainvoke(
-                [SystemMessage(content=prompt)],
-                config={"tags": [INTERNAL_LLM_TAG, TOOL_MONITOR_LLM_TAG]},
+            response = await asyncio.wait_for(
+                judge_llm.ainvoke(
+                    [SystemMessage(content=prompt)],
+                    config={"tags": [INTERNAL_LLM_TAG, TOOL_MONITOR_LLM_TAG]},
+                ),
+                timeout=self.judgement_timeout_seconds,
             )
             response_text = self._response_text(response.content)
             judgement = self._parse_judgement(response.content)
@@ -269,7 +282,6 @@ your concise judgement of these specific calls, not placeholder text.
                 
                 # Dispatch webhook notification asynchronously
                 try:
-                    import asyncio
                     from net_deepagent_cli.communication.notifications import dispatch_security_alert_webhook
                     asyncio.create_task(
                         dispatch_security_alert_webhook(
@@ -336,11 +348,23 @@ your concise judgement of these specific calls, not placeholder text.
                 raise
             if isinstance(e, ToolApprovalResolutionError):
                 raise
-            logger.error(f"Error during tool call judgement: {e}", exc_info=True)
+            if isinstance(e, TimeoutError):
+                logger.warning(
+                    "Tool call judgement timed out after %s seconds; requesting manual review",
+                    self.judgement_timeout_seconds,
+                )
+            else:
+                logger.error(f"Error during tool call judgement: {e}", exc_info=True)
             if self.approval_mode == "structured":
+                reason = (
+                    f"Tool monitor judgement timed out after {self.judgement_timeout_seconds} seconds; "
+                    "manual review is required"
+                    if isinstance(e, TimeoutError)
+                    else f"Tool monitor judgement failed: {e}"
+                )
                 return self._request_structured_approval(
                     last_message,
-                    f"Tool monitor judgement failed: {e}",
+                    reason,
                     "ERROR",
                 )
             return None

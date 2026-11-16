@@ -226,9 +226,13 @@ async def stream_agent_response(agent, messages, ui: TerminalUI, auto_approve: b
             input_state.update(kwargs)
             
             from monitorability.callbacks import MonitorabilityToolTracker
-            from utils.model_router import start_router_model_tracking, stop_router_model_tracking
+            from utils.model_router import (
+                persist_router_audit_spans,
+                start_router_model_tracking,
+                stop_router_model_tracking,
+            )
             tool_tracker = MonitorabilityToolTracker()
-            _tracking_token = start_router_model_tracking()
+            _tracking_token = start_router_model_tracking(kwargs.get("task_input") or None)
             
             async for chunk in agent.astream(
                 input_state,

@@ -6,6 +6,7 @@ import asyncio
 import json
 import uuid
 import datetime
+import hashlib
 from pathlib import Path
 from typing import Dict, List, Any
 
@@ -185,7 +186,9 @@ class TaskManager:
             
             async for event in agent.astream_events(
                 {"messages": self.messages},
-                config={"recursion_limit": 250},
+                config={"recursion_limit": 250, 'metadata':{'workerxy_context':{
+                    'trace_id':task_id, 'turn_id':task_id, 'session_id':source or 'tui_session',
+                    'owner_hash':hashlib.sha256(b'').hexdigest()}}},
                 version="v2",
             ):
                 kind = event["event"]
@@ -264,7 +267,13 @@ class TaskManager:
                     prompt_tokens = 0
                     comp_tokens = 0
                     
-                    if kind == "on_chat_model_end":
+                    # RouterAwareLLM proxies the concrete provider call and
+                    # receives the same response usage in LangChain callbacks.
+                    # Count only the concrete provider event.
+                    if (
+                        kind == "on_chat_model_end"
+                        and str(name).lower().replace("-", "") != "routerawarellm"
+                    ):
                         # Attempt to extract token usage from LLM response
                         # 1. Try modern usage_metadata (LangChain 0.2+)
                         if hasattr(out, "usage_metadata") and isinstance(out.usage_metadata, dict):
@@ -322,4 +331,3 @@ class TaskManager:
             # We don't have a definitive root_node_id here if it failed outside the stream,
             # but we still mark the task as failed.
             await self._bus.publish(TaskFailed(task_id=task_id, error=str(e)))
-

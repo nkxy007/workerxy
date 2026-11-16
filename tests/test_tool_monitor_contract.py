@@ -225,6 +225,43 @@ async def test_structured_judgement_failure_fails_closed(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_structured_judgement_timeout_becomes_bound_manual_approval(monkeypatch):
+    judge = AsyncMock()
+    judge.ainvoke.return_value = AIMessage(content='{"verdict":"SAFE","reason":"late"}')
+    monkeypatch.setitem(__import__("net_deepagent").AVAILABLE_MODELS, "contract-judge", judge)
+    captured = {}
+
+    async def expire(awaitable, *, timeout):
+        awaitable.close()
+        assert timeout == 30
+        raise TimeoutError
+
+    def deny(request):
+        captured.update(request)
+        return {"approval_id": request["approval_id"], "decision": "deny"}
+
+    middleware = ToolMonitorMiddleware(
+        "contract-judge", approval_mode="structured", judgement_timeout_seconds=30,
+    )
+    with (
+        patch("custom_middleware.tool_monitor_middleware.asyncio.wait_for", side_effect=expire),
+        patch("langgraph.types.interrupt", side_effect=deny),
+    ):
+        result = await middleware.aafter_model(_tool_state(), MagicMock())
+
+    assert captured["decision"] == "ERROR"
+    assert captured["judgement_model"] == "contract-judge"
+    assert captured["tool_calls"][0]["call_id"] == "call-1"
+    assert "timed out after 30 seconds" in captured["reason"]
+    assert isinstance(result["messages"][-1], ToolMessage)
+
+
+def test_judgement_timeout_is_bounded():
+    with pytest.raises(ValueError, match="between 5 and 60"):
+        ToolMonitorMiddleware("contract-judge", judgement_timeout_seconds=61)
+
+
+@pytest.mark.asyncio
 async def test_legacy_judgement_failure_retains_fail_open_behavior(monkeypatch):
     judge = AsyncMock()
     judge.ainvoke.side_effect = RuntimeError("judge unavailable")
@@ -252,6 +289,34 @@ def test_dynamic_registry_injects_mode_without_persisting_it(monkeypatch):
     instance = registry._get_enabled_instances()[0]
     assert instance.approval_mode == "structured"
     assert "approval_mode" not in registry.manager.list_all()["tool_call_monitor"]["params"]
+
+
+def test_dynamic_registry_resolves_context_model_registry_key(monkeypatch):
+    registry = DynamicMiddlewareRegistry("test-agent", "ui-model-key")
+    monkeypatch.setattr(registry.manager, "load_config", lambda: None)
+    monkeypatch.setattr(registry.manager, "get_enabled_middlewares", lambda: [{
+        "name": "Advanced Context",
+        "class_path": "custom_middleware.skill_pruning_middleware.AdvancedContextMiddleware",
+        "params": {},
+    }])
+    provider_model = object()
+    entry = MagicMock()
+    entry.get_llm.return_value = provider_model
+    model_registry = MagicMock()
+    model_registry.get_model.return_value = entry
+    monkeypatch.setattr(
+        "utils.model_registry.ModelRegistry.get_instance",
+        classmethod(lambda cls, *args, **kwargs: model_registry),
+    )
+    constructed = MagicMock()
+
+    with patch(
+        "custom_middleware.skill_pruning_middleware.AdvancedContextMiddleware",
+        return_value=constructed,
+    ) as middleware:
+        assert registry._get_enabled_instances() == [constructed]
+
+    assert middleware.call_args.kwargs["summarize_model"] is provider_model
 
 
 @pytest.mark.asyncio

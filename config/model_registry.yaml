@@ -81,10 +81,10 @@ models:
       rating: excellent
     tags: [medium, cerebras, coding, tool-use]
 
-  cerebras_qwen-3-32b:
-    display_name: "Cerebras Qwen 3 32B"
+  cerebras_qwen-3.8-27b:
+    display_name: "Cerebras Qwen 3.8 27B"
     provider: cerebras
-    api_model_name: "qwen-3-32b"
+    api_model_name: "qwen-3.8-27b"
     tier: fast
     credential_key: CEREBRAS_KEY
     capabilities:
@@ -96,10 +96,13 @@ models:
       structured_output: 8
       multi_step: 5
       vision: 0
-    context_window_tokens: 32000
+    # Cerebras Shared Inference supports 64K on the free tier and 128K on
+    # paid tiers. Keep the conservative 64K window so context-pressure and
+    # compaction behavior can be exercised consistently across accounts.
+    context_window_tokens: 64000
     cost:
-      input_per_1m_tokens: 0.10
-      output_per_1m_tokens: 0.10
+      input_per_1m_tokens: 0.99
+      output_per_1m_tokens: 1.49
     latency:
       typical_ttft_ms: 90
       rating: blazing
@@ -303,6 +306,29 @@ models:
       typical_ttft_ms: 450
       rating: good
     tags: [medium, reasoning, coding, agentic, long-context, vision, multimodal]
+
+  gemini-3.1-flash-live-preview:
+    display_name: "Gemini 3.1 Flash Live (Legacy)"
+    provider: google_genai
+    api_model_name: "gemini-3.1-flash-live-preview"
+    tier: fast
+    credential_key: GEMINI_KEY
+    capabilities:
+      reasoning: 7
+      coding: 7
+      domain_knowledge: 8
+      context_window: 8
+      tool_use: 8
+      structured_output: 0
+      multi_step: 8
+      vision: 9
+    context_window_tokens: 131072
+    cost:
+      # Realtime modality usage is accounted for by the Live adapter rather
+      # than the standard text-token estimator.
+      input_per_1m_tokens: 0.50
+      output_per_1m_tokens: 2.00
+    tags: [realtime, realtime-vision, realtime-audio, duplex-audio, vision, multimodal, legacy]
 
   gemini-3.8-live:
     display_name: "Gemini 3.8 Live"

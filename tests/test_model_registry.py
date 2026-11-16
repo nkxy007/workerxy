@@ -58,6 +58,17 @@ def test_load_registry_from_yaml():
         assert registry.get_model(retired) is None
 
 
+def test_cerebras_qwen_38_uses_supported_test_window():
+    registry = ModelRegistry.get_instance("config/model_registry.yaml")
+    model = registry.get_model("cerebras_qwen-3.8-27b")
+
+    assert model is not None
+    assert model.display_name == "Cerebras Qwen 3.8 27B"
+    assert model.api_model_name == "qwen-3.8-27b"
+    assert model.context_window_tokens == 64000
+    assert registry.get_model("cerebras_qwen-3-32b") is None
+
+
 def test_bundled_registry_loads_when_process_runs_outside_workerxy(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     registry = ModelRegistry.get_instance("config/model_registry.yaml")
@@ -65,6 +76,36 @@ def test_bundled_registry_loads_when_process_runs_outside_workerxy(monkeypatch, 
     assert Path(registry._builtin_path).is_absolute()
     assert registry.get_model("gpt-5.4-nano") is not None
     assert registry.get_models_by_tier("heavy")
+
+
+def test_registry_entry_constructs_provider_api_name_and_options():
+    entry = ModelEntry(
+        name="gpt-6-luna-medium",
+        display_name="GPT-6 Luna Medium",
+        provider="openai",
+        api_model_name="gpt-6-luna",
+        tier="medium",
+        credential_key="OPENAI_KEY",
+        capabilities=ModelCapabilities(
+            reasoning=5, coding=5, domain_knowledge=5, context_window=5,
+            tool_use=5, structured_output=5, multi_step=5,
+        ),
+        context_window_tokens=512000,
+        cost=ModelCost(1.0, 3.0),
+        use_responses_api=True,
+        reasoning_effort="medium",
+    )
+
+    with (
+        patch("utils.credentials_helper.get_credential", return_value="test-key"),
+        patch("utils.llm_provider.LLMFactory.get_llm", return_value=object()) as factory,
+    ):
+        entry.get_llm()
+
+    factory.assert_called_once_with(
+        model_name="gpt-6-luna", api_key="test-key",
+        use_responses_api=True, reasoning_effort="medium",
+    )
 
 def test_get_models_by_tier():
     registry = ModelRegistry.get_instance("config/model_registry.yaml")

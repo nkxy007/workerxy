@@ -156,6 +156,9 @@ async def create_cli_agent(
     routing_bias: Optional[str] = None,
     intelligent_analyzer: bool = False,
     analyzer_model: Optional[str] = None,
+    analyzer_strategy: Optional[str] = None,
+    decisions_options: Optional[dict] = None,
+    routing_context: Optional[dict] = None,
     intelligent_evaluator: bool = False,
     evaluator_model: Optional[str] = None,
     authz: Any = None
@@ -244,6 +247,9 @@ async def create_cli_agent(
         routing_bias=routing_bias,
         intelligent_analyzer=intelligent_analyzer,
         analyzer_model=analyzer_model,
+        analyzer_strategy=analyzer_strategy,
+        decisions_options=decisions_options,
+        routing_context=routing_context,
         intelligent_evaluator=intelligent_evaluator,
         evaluator_model=evaluator_model,
         authz=authz

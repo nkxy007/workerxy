@@ -2,7 +2,7 @@ import logging
 import pytest
 from unittest.mock import patch, MagicMock
 from utils.llm_provider import LLMFactory
-from net_deepagent import _validate_router_aux_model, create_network_agent
+from net_deepagent import _resolve_registered_model, _validate_router_aux_model, create_network_agent
 from utils.request_analyzer import LLMAnalyzer
 from utils.confidence_evaluator import LLMEvaluator
 from utils.model_registry import ModelEntry, ModelRegistry
@@ -64,6 +64,36 @@ def test_registered_analyzer_and_evaluator_models_are_used_without_fallback():
     assert analyzer._model_name == "gpt-5.4"
     assert evaluator._model_name == "gpt-5.6-sol-high"
     assert get_llm.call_count == 2
+
+
+def test_static_selection_resolves_ui_registry_key_without_fallback(monkeypatch):
+    provider_model = object()
+    entry = MagicMock(
+        provider="openai", api_model_name="gpt-6-luna",
+    )
+    entry.get_llm.return_value = provider_model
+    registry = MagicMock()
+    registry.get_model.return_value = entry
+    monkeypatch.setattr(
+        ModelRegistry, "get_instance", classmethod(lambda cls, *args, **kwargs: registry),
+    )
+
+    assert _resolve_registered_model("gpt-6-luna-medium") is provider_model
+    registry.get_model.assert_called_once_with("gpt-6-luna-medium")
+    entry.get_llm.assert_called_once_with()
+
+
+def test_registered_model_construction_error_is_not_silently_fallbacked(monkeypatch):
+    entry = MagicMock(provider="openai", api_model_name="gpt-6-luna")
+    entry.get_llm.side_effect = RuntimeError("provider rejected configured model")
+    registry = MagicMock()
+    registry.get_model.return_value = entry
+    monkeypatch.setattr(
+        ModelRegistry, "get_instance", classmethod(lambda cls, *args, **kwargs: registry),
+    )
+
+    with pytest.raises(RuntimeError, match="provider rejected configured model"):
+        _resolve_registered_model("gpt-6-luna-medium")
 
 
 def test_enabled_unregistered_router_model_is_rejected_instead_of_falling_back():

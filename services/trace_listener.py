@@ -81,6 +81,18 @@ class TraceListener:
             start_time=e.timestamp,
             owner=e.owner or None,
         )
+        if e.knowledge_source_ids:
+            span_id = f"{e.task_id}:knowledge-scope"
+            await self.db.save_span(
+                span_id=span_id, trace_id=e.task_id, name="governed_knowledge_scope",
+                kind="context", status="running", start_time=e.timestamp,
+                metadata={"knowledge_source_ids": list(dict.fromkeys(e.knowledge_source_ids))},
+            )
+            await self.db.finish_span(
+                span_id=span_id, trace_id=e.task_id, status="done",
+                output_payload={"selected_source_count": len(set(e.knowledge_source_ids))},
+                end_time=e.timestamp,
+            )
 
     async def _on_task_completed(self, e: TaskCompleted) -> None:
         await self.db.finish_trace(
@@ -89,6 +101,7 @@ class TraceListener:
             task_output=e.final_output,
             end_time=e.timestamp,
         )
+        self._deliver_context(e.task_id)
         if self.active_trace_id == e.task_id:
             self.active_trace_id = None
 
@@ -99,6 +112,7 @@ class TraceListener:
             error_message=e.error,
             end_time=e.timestamp,
         )
+        self._deliver_context(e.task_id)
         if self.active_trace_id == e.task_id:
             self.active_trace_id = None
 
@@ -108,8 +122,16 @@ class TraceListener:
             status="cancelled",
             end_time=e.timestamp,
         )
+        self._deliver_context(e.task_id)
         if self.active_trace_id == e.task_id:
             self.active_trace_id = None
+
+    def _deliver_context(self, trace_id):
+        try:
+            from custom_middleware.context_journal import deliver_available
+            deliver_available(self.db, trace_id=trace_id)
+        except Exception as exc:
+            logger.warning('Context outbox delivery deferred: %s', type(exc).__name__)
 
     async def _on_agent_started(self, e: AgentStarted) -> None:
         trace_id = e.task_id or self.active_trace_id or "default_trace"
@@ -161,7 +183,12 @@ class TraceListener:
         )
 
         session_id = self._trace_session_map.get(trace_id, trace_id)
-        if model and (e.prompt_tokens > 0 or e.completion_tokens > 0):
+        normalized_model = str(model or "").lower().replace("-", "")
+        # RouterAwareLLM copies the concrete provider response into its own
+        # callback event. Retain that span as diagnostic evidence, but never
+        # add the copied usage to session billing totals.
+        is_router_wrapper = normalized_model == "routerawarellm"
+        if model and not is_router_wrapper and (e.prompt_tokens > 0 or e.completion_tokens > 0):
             await self.db.record_session_tokens(
                 session_id=session_id,
                 model=model,

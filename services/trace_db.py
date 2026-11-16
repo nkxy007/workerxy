@@ -22,6 +22,7 @@ This design eliminates:
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import queue
 import sqlite3
@@ -109,6 +110,17 @@ CREATE TABLE IF NOT EXISTS session_token_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_session_token_usage_session ON session_token_usage(session_id);
 CREATE INDEX IF NOT EXISTS idx_traces_session_started ON traces(session_id, start_time DESC);
+CREATE INDEX IF NOT EXISTS idx_spans_trace_id ON spans(trace_id);
+
+CREATE TABLE IF NOT EXISTS trace_store_metadata (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS context_trace_events (
+ event_id TEXT PRIMARY KEY, trace_id TEXT NOT NULL,
+ timestamp TEXT NOT NULL, branch TEXT NOT NULL, sequence INTEGER NOT NULL,
+ event_json TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS context_trace_events_trace ON context_trace_events(trace_id,timestamp,branch,sequence);
 """
 
 # Type alias for writer jobs
@@ -160,6 +172,42 @@ class _TraceWriter:
             "CREATE INDEX IF NOT EXISTS idx_traces_session_started "
             "ON traces(session_id, start_time DESC)"
         )
+        migration_key = "router_wrapper_usage_v2"
+        migrated = conn.execute(
+            "SELECT 1 FROM trace_store_metadata WHERE key = ?", (migration_key,)
+        ).fetchone()
+        if not migrated:
+            # RouterAwareLLM is a transparent callback wrapper. Older releases
+            # persisted its copied provider usage as if it were another model
+            # invocation. Repair those derived aggregates once; the concrete
+            # provider spans remain the durable billing evidence.
+            conn.execute(
+                "DELETE FROM session_token_usage "
+                "WHERE lower(replace(model, '-', '')) = 'routerawarellm'"
+            )
+            conn.execute(
+                """
+                UPDATE traces
+                SET total_tokens = COALESCE((
+                        SELECT SUM(CASE
+                            WHEN lower(replace(COALESCE(s.name, ''), '-', '')) = 'routerawarellm'
+                              OR lower(replace(COALESCE(s.model, ''), '-', '')) = 'routerawarellm'
+                            THEN 0 ELSE s.total_tokens END)
+                        FROM spans AS s WHERE s.trace_id = traces.trace_id
+                    ), 0),
+                    total_cost_usd = COALESCE((
+                        SELECT SUM(CASE
+                            WHEN lower(replace(COALESCE(s.name, ''), '-', '')) = 'routerawarellm'
+                              OR lower(replace(COALESCE(s.model, ''), '-', '')) = 'routerawarellm'
+                            THEN 0.0 ELSE s.cost_usd END)
+                        FROM spans AS s WHERE s.trace_id = traces.trace_id
+                    ), 0.0)
+                """
+            )
+            conn.execute(
+                "INSERT INTO trace_store_metadata (key, value) VALUES (?, ?)",
+                (migration_key, "complete"),
+            )
         conn.commit()
         logger.debug(f"[TraceWriter] ready at {self._db_path}")
         self._ready.set()
@@ -442,6 +490,57 @@ class TraceDB:
 
         self._writer.put(_job)
 
+    def ingest_context_events(self, events: list[dict]) -> list[str]:
+        """Commit safe outbox events through the existing single writer, then ACK."""
+        from custom_middleware.context_journal import EVENTS, runtime_context, safe_payload
+        import re
+        from datetime import datetime
+
+        accepted, failures = [], []
+        done = threading.Event()
+        def write(connection):
+            try:
+                connection.execute('BEGIN IMMEDIATE')
+                for event in events[:1000]:
+                    if (not re.fullmatch(r'ctxevt-[a-f0-9]{64}', str(event.get('event_id', '')))
+                            or not re.fullmatch(r'ctxop-[a-f0-9]{32}', str(event.get('context_operation_id', '')))
+                            or not re.fullmatch(r'[a-f0-9]{64}', str(event.get('branch', '')))
+                            or event.get('event_type') not in EVENTS
+                            or type(event.get('sequence')) is not int or event['sequence'] < 1):
+                        continue
+                    context = runtime_context(event)
+                    row = connection.execute('SELECT owner,session_id FROM traces WHERE trace_id=?',
+                        (context.get('trace_id'),)).fetchone()
+                    if row is None or context.get('session_id') != row[1]:
+                        continue
+                    if context.get('owner_hash') != hashlib.sha256((row[0] or '').encode()).hexdigest():
+                        continue
+                    timestamp = str(event.get('timestamp', ''))
+                    datetime.fromisoformat(timestamp)
+                    clean = {key:event[key] for key in ('event_id','context_operation_id','branch','sequence','event_type')}
+                    clean.update(context)
+                    clean.update(timestamp=timestamp, summary=safe_payload(event.get('summary')))
+                    encoded = json.dumps(clean, sort_keys=True)
+                    previous = connection.execute('SELECT event_json FROM context_trace_events WHERE event_id=?', (clean['event_id'],)).fetchone()
+                    if previous is not None and previous[0] != encoded:
+                        continue
+                    connection.execute('INSERT OR IGNORE INTO context_trace_events VALUES(?,?,?,?,?,?)', (
+                        clean['event_id'], context['trace_id'], timestamp, clean['branch'],clean['sequence'],encoded))
+                    accepted.append(clean['event_id'])
+                connection.commit()
+            except Exception as exc:
+                connection.rollback()
+                failures.append(type(exc).__name__)
+                accepted.clear()
+            finally:
+                done.set()
+        self._writer.put(write)
+        if not done.wait(10):
+            raise TimeoutError('Context trace delivery has not acknowledged commit')
+        if failures:
+            raise RuntimeError('Context trace delivery did not commit')
+        return accepted
+
     # ── Read Operations ───────────────────────────────────────────────────────
     # Declared async def for TUI backward compat (TaskManager does `await db.get_trace()`).
     # Implemented with synchronous sqlite3 — safe on any event loop, no aiosqlite.
@@ -455,6 +554,8 @@ class TraceDB:
         include_all_attributed: bool = False,
         span_limit: Optional[int] = None,
         span_offset: int = 0,
+        context_limit: int = 100,
+        context_offset: int = 0,
     ) -> Optional[Dict[str, Any]]:
         """Fetch a trace, optionally enforcing owner scope and bounding spans.
 
@@ -502,6 +603,14 @@ class TraceDB:
                 ).fetchall()
             trace["spans"] = [dict(s) for s in span_rows]
             trace["span_total"] = span_total
+            total = conn.execute('SELECT count(*) FROM context_trace_events WHERE trace_id=?', (trace_id,)).fetchone()[0]
+            offset, limit = max(0, int(context_offset)), max(1, min(200, int(context_limit)))
+            rows = conn.execute('SELECT event_json FROM context_trace_events WHERE trace_id=? ORDER BY timestamp,branch,sequence LIMIT ? OFFSET ?',
+                (trace_id, limit, offset)).fetchall()
+            trace['context_lifecycle'] = {'events':[json.loads(item[0]) for item in rows],
+                'offset':offset, 'limit':limit, 'total':total, 'has_more':offset + len(rows) < total,
+                'next_offset':offset + len(rows) if offset + len(rows) < total else None,
+                'status':'available'}
             return trace
         finally:
             conn.close()
@@ -639,13 +748,28 @@ class TraceDB:
 # ─── Module-level helpers ─────────────────────────────────────────────────────
 
 def _update_trace_totals(conn: sqlite3.Connection, trace_id: str) -> None:
-    """Recalculate trace aggregate metrics.  Called inside the writer thread."""
+    """Recalculate trace aggregate metrics.  Called inside the writer thread.
+
+    ``RouterAwareLLM`` is a transparent LangChain wrapper around the concrete
+    provider model.  LangChain reports the provider response (including its
+    usage metadata) for both callback runs, so counting the wrapper would bill
+    the same model invocation twice.  Keep the wrapper span for diagnostics,
+    but only concrete model spans contribute usage and cost to trace totals.
+    """
     row = conn.execute(
         """
         SELECT
             COUNT(*),
-            COALESCE(SUM(total_tokens), 0),
-            COALESCE(SUM(cost_usd), 0.0),
+            COALESCE(SUM(
+                CASE WHEN lower(replace(COALESCE(name, ''), '-', '')) = 'routerawarellm'
+                           OR lower(replace(COALESCE(model, ''), '-', '')) = 'routerawarellm'
+                     THEN 0 ELSE total_tokens END
+            ), 0),
+            COALESCE(SUM(
+                CASE WHEN lower(replace(COALESCE(name, ''), '-', '')) = 'routerawarellm'
+                           OR lower(replace(COALESCE(model, ''), '-', '')) = 'routerawarellm'
+                     THEN 0.0 ELSE cost_usd END
+            ), 0.0),
             SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END)
         FROM spans WHERE trace_id = ?
         """,

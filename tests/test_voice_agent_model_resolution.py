@@ -10,7 +10,9 @@ from services.agent_service import AgentService
 
 @pytest.fixture
 def mock_agent_service():
-    service = AgentService.__new__(AgentService)
+    # Bypass the production singleton so per-test method stubs and incomplete
+    # fixture state cannot leak into unrelated AgentService tests.
+    service = object.__new__(AgentService)
     service.default_main_model = "gpt-5.6-terra-medium"
     service.default_subagent_model = "gpt-5.6-terra-medium"
     service.default_design_model = "gpt-5.1"
@@ -23,6 +25,8 @@ def mock_agent_service():
     service.routing_bias = None
     service.intelligent_analyzer = False
     service.analyzer_model = None
+    service.analyzer_strategy = "existing_heuristic"
+    service.decisions_options = {}
     service.intelligent_evaluator = False
     service.evaluator_model = None
     service.history_feedback = False
@@ -72,7 +76,9 @@ async def test_voice_preserves_session_configured_models(mock_agent_service):
     mock_agent_service._agent_instances[session_id] = mock_agent_instance
 
     captured_kwargs = {}
-    async def mock_stream_response(message, session_id, main_model=None, subagent_model=None, authz=None):
+    async def mock_stream_response(
+        message, session_id, main_model=None, subagent_model=None, authz=None, **kwargs,
+    ):
         captured_kwargs["main_model"] = main_model
         captured_kwargs["subagent_model"] = subagent_model
         yield {"type": "model", "content": "Done checking BGP neighbors."}

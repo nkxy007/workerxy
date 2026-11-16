@@ -1,7 +1,10 @@
 import logging
+import threading
+import time
+from dataclasses import replace
 from typing import List, Optional, Any, Sequence, Callable
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.outputs import ChatResult
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
@@ -31,14 +34,34 @@ _routing_model_tracker: ContextVar[_Opt[list]] = ContextVar(
 )
 
 
-def start_router_model_tracking() -> Token:
-    """Start tracking dynamically selected models for the current async context."""
-    return _routing_model_tracker.set([])
+class RoutedModelSelections(list):
+    """List-compatible model tracker with bounded per-decision audit records.
+
+    Keeping this as a ``list`` preserves every existing CLI/TUI caller that
+    joins or iterates the value returned by ``stop_router_model_tracking``.
+    """
+
+    def __init__(self, operator_request: Optional[str] = None) -> None:
+        super().__init__()
+        self.routing_decisions: list[dict[str, Any]] = []
+        candidate = str(operator_request) if operator_request is not None else ""
+        self.operator_request = candidate if candidate.strip() else None
+        self.routing_requirements: Any = None
+        self.routing_analyzer_metadata: Optional[dict[str, Any]] = None
+        self.decisions_calls = 0
+        self._routing_lock = threading.RLock()
+
+
+def start_router_model_tracking(operator_request: Optional[str] = None) -> Token:
+    """Start model tracking and bind one original operator request to the turn."""
+    return _routing_model_tracker.set(RoutedModelSelections(operator_request))
 
 
 def stop_router_model_tracking(token: Token) -> list:
     """Return the list of models selected and reset the tracker."""
-    models = _routing_model_tracker.get() or []
+    models = _routing_model_tracker.get()
+    if models is None:
+        models = []
     _routing_model_tracker.reset(token)
     return models
 
@@ -47,6 +70,88 @@ def _track_model(model_name: str) -> None:
     tracker = _routing_model_tracker.get()
     if tracker is not None and model_name not in tracker:
         tracker.append(model_name)
+
+
+def _bounded_audit_value(value: Any, *, depth: int = 0) -> Any:
+    """Copy only small scalar containers into persisted routing evidence."""
+    if depth > 3:
+        return None
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return value[:160]
+    if isinstance(value, dict):
+        return {
+            str(key)[:64]: _bounded_audit_value(item, depth=depth + 1)
+            for key, item in list(value.items())[:24]
+        }
+    if isinstance(value, (list, tuple)):
+        return [_bounded_audit_value(item, depth=depth + 1) for item in list(value)[:24]]
+    return str(value)[:160]
+
+
+def _track_routing_decision(decision: RoutingDecision) -> None:
+    """Track redacted analyzer evidence without prompts or provider responses."""
+    tracker = _routing_model_tracker.get()
+    if not isinstance(tracker, RoutedModelSelections):
+        return
+    metadata = decision.routing_metadata if isinstance(decision.routing_metadata, dict) else {}
+    analyzer = metadata.get("analyzer")
+    if not isinstance(analyzer, dict):
+        return
+    allowed = {
+        key: analyzer.get(key)
+        for key in (
+            "strategy", "contract_version", "model", "outcome", "fallback",
+            "latency_ms", "answers", "usage",
+        )
+        if key in analyzer
+    }
+    tracker.routing_decisions.append({
+        "event_type": "routing_decision",
+        "timestamp": time.time(),
+        "selected_model": str(decision.model_name)[:160],
+        "selected_tier": str(decision.tier)[:40],
+        "selection_reason": str(decision.reason)[:500],
+        "estimated_cost_usd": float(decision.estimated_cost_usd or 0.0),
+        "analyzer": _bounded_audit_value(allowed),
+    })
+
+
+async def persist_router_audit_spans(trace_db: Any, trace_id: str, selections: Any) -> None:
+    """Attach bounded routing evidence to an existing execution trace."""
+    decisions = getattr(selections, "routing_decisions", None)
+    if not isinstance(decisions, list):
+        return
+    for index, event in enumerate(decisions[:100]):
+        analyzer = event.get("analyzer") if isinstance(event, dict) else None
+        if not isinstance(analyzer, dict):
+            continue
+        started = float(event.get("timestamp") or time.time())
+        latency = max(0, min(int(analyzer.get("latency_ms") or 0), 60_000))
+        span_id = f"routing-{trace_id}-{index}"
+        await trace_db.save_span(
+            span_id=span_id,
+            trace_id=trace_id,
+            name="OpenAI Decisions routing",
+            kind="routing",
+            agent_name="model_router",
+            model=str(analyzer.get("model") or ""),
+            status="running",
+            start_time=started,
+            metadata={"routing_decision": event},
+        )
+        await trace_db.finish_span(
+            span_id=span_id,
+            trace_id=trace_id,
+            status="done",
+            output_payload={
+                "outcome": analyzer.get("outcome"),
+                "fallback": analyzer.get("fallback"),
+                "selected_model": event.get("selected_model"),
+            },
+            end_time=started + (latency / 1000.0),
+        )
 
 
 class RouterAwareLLM(BaseChatModel):
@@ -116,6 +221,7 @@ class RouterAwareLLM(BaseChatModel):
             agent_context=self.agent_context,
             message_history=messages,
         )
+        _track_routing_decision(decision)
 
         print(f"[ROUTER] ✅ Selected model: {decision.model_name} (tier: {decision.tier}) - Reason: {decision.reason}\n")
         logger.info(f"[ROUTER] Selected model: {decision.model_name} (tier: {decision.tier}) - Reason: {decision.reason}")
@@ -186,6 +292,7 @@ class RouterAwareLLM(BaseChatModel):
             agent_context=self.agent_context,
             message_history=messages,
         )
+        _track_routing_decision(decision)
 
         print(f"[ROUTER] ✅ Selected model: {decision.model_name} (tier: {decision.tier}) - Reason: {decision.reason}\n")
         logger.info(f"[ROUTER] Selected model: {decision.model_name} (tier: {decision.tier}) - Reason: {decision.reason}")
@@ -235,8 +342,11 @@ class RouterAwareLLM(BaseChatModel):
         return result
 
     def _extract_request(self, messages: List[BaseMessage]) -> str:
+        tracker = _routing_model_tracker.get()
+        if isinstance(tracker, RoutedModelSelections) and tracker.operator_request is not None:
+            return tracker.operator_request
         for msg in reversed(messages):
-            if hasattr(msg, "content") and msg.content:
+            if isinstance(msg, HumanMessage) and msg.content:
                 return str(msg.content)[:500]
         return ""
 
@@ -259,13 +369,29 @@ class ModelRouter:
         intelligent_evaluator: bool = False,
         evaluator_model: Optional[str] = None,
         history_feedback: bool = False,
+        analyzer_strategy: Optional[str] = None,
+        decisions_options: Optional[dict] = None,
     ):
         self.registry = registry
+        strategy = analyzer_strategy or ("existing_llm" if intelligent_analyzer else "existing_heuristic")
+        if strategy not in {"existing_heuristic", "existing_llm", "openai_decisions"}:
+            raise ValueError(f"Unsupported analyzer strategy: {strategy}")
+        self.analyzer_strategy = strategy
         if analyzer:
             self.analyzer = analyzer
-        elif intelligent_analyzer:
+        elif strategy == "existing_llm":
             from utils.request_analyzer import LLMAnalyzer
             self.analyzer = LLMAnalyzer(registry=registry, analyzer_model=analyzer_model)
+        elif strategy == "openai_decisions":
+            from utils.openai_decisions_analyzer import OpenAIDecisionsAnalyzer
+            options = dict(decisions_options or {})
+            fallback_strategy = options.pop("fallback_strategy", "existing_heuristic")
+            if fallback_strategy == "existing_llm":
+                from utils.request_analyzer import LLMAnalyzer
+                fallback = LLMAnalyzer(registry=registry, analyzer_model=analyzer_model)
+            else:
+                fallback = HeuristicAnalyzer()
+            self.analyzer = OpenAIDecisionsAnalyzer(fallback=fallback, **options)
         else:
             self.analyzer = HeuristicAnalyzer()
             
@@ -295,13 +421,53 @@ class ModelRouter:
             "history_tokens": len(str(message_history)) // 4,
             **agent_context,
         }
-        requirements = self.analyzer.analyze(request, context)
+        analyzer_metadata = None
+        reused_analysis = False
+        tracker = _routing_model_tracker.get()
+        if self.analyzer_strategy == "openai_decisions" and isinstance(tracker, RoutedModelSelections):
+            # The Decisions contract permits exactly one external classification
+            # per operator turn. All later model/tool iterations reuse the typed
+            # capability result while local context sizing and policy selection
+            # remain free to evolve.
+            with tracker._routing_lock:
+                if tracker.routing_requirements is None:
+                    operator_request = tracker.operator_request
+                    if operator_request is None:
+                        operator_request = request
+                        tracker.operator_request = operator_request
+                    requirements = self.analyzer.analyze(operator_request, context)
+                    tracker.decisions_calls += 1
+                    current_metadata = getattr(self.analyzer, "last_metadata", None)
+                    if isinstance(current_metadata, dict) and current_metadata:
+                        tracker.routing_analyzer_metadata = dict(current_metadata)
+                        analyzer_metadata = dict(current_metadata)
+                    tracker.routing_requirements = requirements
+                else:
+                    requirements = tracker.routing_requirements
+                    estimated = max(
+                        int(requirements.estimated_context_tokens),
+                        int(len((tracker.operator_request or "").split()) * 1.3 + context["history_tokens"]),
+                    )
+                    requirements = replace(requirements, estimated_context_tokens=estimated)
+                    reused_analysis = True
+        else:
+            requirements = self.analyzer.analyze(request, context)
+            current_metadata = getattr(self.analyzer, "last_metadata", None)
+            if isinstance(current_metadata, dict) and current_metadata:
+                analyzer_metadata = dict(current_metadata)
         decision = self.policy.select(
             requirements=requirements,
             registry=self.registry,
             agent_context=agent_context,
             budget_override=self.budget_tier,
         )
+        if isinstance(analyzer_metadata, dict) and analyzer_metadata:
+            decision.routing_metadata["analyzer"] = analyzer_metadata
+        elif reused_analysis:
+            decision.routing_metadata["analyzer_reused"] = {
+                "strategy": "openai_decisions",
+                "source": "operator_turn_cache",
+            }
         return decision
 
     def _prepare_escalation(

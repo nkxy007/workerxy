@@ -27,6 +27,28 @@ get_helper()
 # Configure logging for visibility using centralized utility
 logger = setup_logger("a2a_server")
 
+
+def _text_content(content: Any) -> str:
+    """Return only user-visible text from a LangChain message content value."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        block_type = content.get("type")
+        if block_type and block_type not in {"text", "output_text"}:
+            return ""
+        text = content.get("text")
+        if isinstance(text, str):
+            return text
+        nested = content.get("content")
+        return nested if isinstance(nested, str) else ""
+    if isinstance(content, (list, tuple)):
+        return "\n".join(
+            text for item in content
+            if (text := _text_content(item)).strip()
+        )
+    text = getattr(content, "text", None)
+    return text if isinstance(text, str) else str(content or "")
+
 # ============================================================================
 # A2A Data Models (Pydantic)
 # ============================================================================
@@ -191,10 +213,10 @@ class A2AServer:
             # Extract response
             # Result from DeepAgent usually has "messages" key where last is AIMessage
             if isinstance(result, dict) and "messages" in result:
-                response_content = result["messages"][-1].content
+                response_content = _text_content(result["messages"][-1].content)
             else:
                 # Fallback if result format differs
-                response_content = str(result)
+                response_content = _text_content(result)
             
             logger.info(f"✅ [{self.agent_name}] Completed task {task_id}")
             
@@ -366,4 +388,3 @@ def create_a2a_app(
         return {"status": "healthy", "agent": agent_name}
     
     return app
-

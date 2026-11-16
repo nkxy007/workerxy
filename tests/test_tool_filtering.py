@@ -6,7 +6,7 @@ from typing import List
 # Add the project root to sys.path
 sys.path.append(str(Path(__file__).parent.parent))
 
-from net_deepagent import filter_tools_by_category, _bare_name
+from net_deepagent import filter_tools_by_category, _bare_name, _is_main_agent_tool
 
 
 class MockTool:
@@ -31,6 +31,12 @@ def test_bare_name_no_prefix_unchanged():
 def test_bare_name_multiple_separators():
     # Only first __ stripped
     assert _bare_name("server__tool__sub") == "tool__sub"
+
+
+def test_episodic_memory_tools_are_specialist_only_with_or_without_mcp_prefix():
+    assert not _is_main_agent_tool(MockTool("memory_episode_open"))
+    assert not _is_main_agent_tool(MockTool("network_tools_server__memory_episode_add_step"))
+    assert _is_main_agent_tool(MockTool("execute_shell_command"))
 
 
 # ---------------------------------------------------------------------------

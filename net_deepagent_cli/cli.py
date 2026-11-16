@@ -77,6 +77,21 @@ async def run_cli():
     parser.add_argument("--multi-user", action="store_true", help="Enable RBAC multi-user mode with login prompt")
     parser.add_argument("--router-enabled", action="store_true", help="Enable the Dynamic Model Router (Phase 1). Overrides static model selections.")
     parser.add_argument("--intelligent-analyzer", action="store_true", help="Enable the LLM-based intelligent request analyzer (Phase 2). Requires --router-enabled.")
+    parser.add_argument(
+        "--analyzer-strategy",
+        choices=["existing_heuristic", "existing_llm", "openai_decisions"],
+        default=None,
+        help="Router analyzer strategy. Omit to preserve --intelligent-analyzer behavior.",
+    )
+    parser.add_argument("--decisions-timeout-ms", type=int, default=5000, help="OpenAI Decisions timeout in milliseconds.")
+    parser.add_argument("--decisions-confidence-threshold", type=float, default=0.70, help="Minimum accepted Decisions confidence.")
+    parser.add_argument("--decisions-input-character-limit", type=int, default=16000, help="Maximum canonical Decisions input size.")
+    parser.add_argument(
+        "--decisions-fallback-strategy",
+        choices=["existing_heuristic", "existing_llm"],
+        default="existing_heuristic",
+        help="Single fallback used when the Decisions response is unusable.",
+    )
     parser.add_argument("--analyzer-model", type=str, help="Override the default model used for the intelligent analyzer.")
     parser.add_argument("--intelligent-evaluator", action="store_true", help="Enable the LLM-based intelligent confidence evaluator (Phase 3). Requires --router-enabled.")
     parser.add_argument("--evaluator-model", type=str, help="Override the default model used for the intelligent evaluator.")
@@ -95,6 +110,10 @@ async def run_cli():
     )
 
     args = parser.parse_args()
+    if args.analyzer_strategy and not args.router_enabled:
+        parser.error("--analyzer-strategy requires --router-enabled")
+    if args.intelligent_analyzer and args.analyzer_strategy not in {None, "existing_llm"}:
+        parser.error("--intelligent-analyzer conflicts with the selected --analyzer-strategy")
     
     # Determine routing bias
     routing_bias = None
@@ -170,6 +189,13 @@ async def run_cli():
             routing_bias=routing_bias,
             intelligent_analyzer=args.intelligent_analyzer,
             analyzer_model=args.analyzer_model,
+            analyzer_strategy=args.analyzer_strategy,
+            decisions_options={
+                "timeout_ms": args.decisions_timeout_ms,
+                "confidence_threshold": args.decisions_confidence_threshold,
+                "input_character_limit": args.decisions_input_character_limit,
+                "fallback_strategy": args.decisions_fallback_strategy,
+            } if args.analyzer_strategy == "openai_decisions" else None,
             intelligent_evaluator=args.intelligent_evaluator,
             evaluator_model=args.evaluator_model,
             authz=authz

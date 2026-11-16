@@ -60,6 +60,12 @@ class TestTaskStartedSessionId:
         assert hasattr(e, "session_id")
         assert e.session_id == ""
 
+    def test_governed_knowledge_scope_defaults_empty_and_is_typed(self):
+        from net_deepagent_cli.tui.events.event_types import TaskStarted
+        assert TaskStarted(task_id="plain").knowledge_source_ids == []
+        event = TaskStarted(task_id="knowledge", knowledge_source_ids=["noc-runbooks"])
+        assert event.knowledge_source_ids == ["noc-runbooks"]
+
     def test_session_id_can_be_set(self):
         from net_deepagent_cli.tui.events.event_types import TaskStarted
         e = TaskStarted(
@@ -134,6 +140,29 @@ class TestTraceListenerSessionId:
         kwargs = mock_db.save_trace.call_args.kwargs
         assert kwargs["session_id"] == "tui_session"
 
+    @pytest.mark.asyncio
+    async def test_router_wrapper_usage_is_not_added_to_session_totals(self):
+        from services.trace_listener import TraceListener
+        from net_deepagent_cli.tui.events.event_types import AgentFinished
+
+        mock_db = AsyncMock()
+        listener = TraceListener(db=mock_db)
+        listener._node_trace_map["wrapper-run"] = "trace-001"
+        listener._node_model_map["wrapper-run"] = "RouterAwareLLM"
+        listener._trace_session_map["trace-001"] = "session-001"
+
+        await listener._on_agent_finished(AgentFinished(
+            node_id="wrapper-run",
+            prompt_tokens=1_000,
+            completion_tokens=100,
+        ))
+
+        # The diagnostic span retains the callback payload, while the copied
+        # usage is excluded from the durable per-session billing aggregate.
+        assert mock_db.finish_span.call_args.kwargs["prompt_tokens"] == 1_000
+        assert mock_db.finish_span.call_args.kwargs["completion_tokens"] == 100
+        mock_db.record_session_tokens.assert_not_called()
+
 
 # ─── 4. _stream_events_to_bus event publishing ───────────────────────────────
 
@@ -196,6 +225,65 @@ class TestStreamEventsToBus:
 
         started = next(event for event in published if isinstance(event, TaskStarted))
         assert started.owner == "alice"
+
+    @pytest.mark.asyncio
+    async def test_nested_identical_tool_wrapper_is_recorded_once(self):
+        from services.agent_service import AgentService
+        from net_deepagent_cli.tui.events.event_types import AgentStarted, AgentFinished
+
+        tool_input = {"command": "ping -c 1 8.8.8.8", "timeout": 10}
+        events = [
+            {"event": "on_tool_start", "run_id": "outer", "name": "execute_shell_command",
+             "parent_ids": ["root"], "data": {"input": tool_input}, "metadata": {}},
+            {"event": "on_tool_start", "run_id": "inner", "name": "execute_shell_command",
+             "parent_ids": ["root", "outer"], "data": {"input": tool_input}, "metadata": {}},
+            {"event": "on_tool_end", "run_id": "inner", "name": "execute_shell_command",
+             "parent_ids": ["root", "outer"], "data": {"output": "one ping result"}, "metadata": {}},
+            {"event": "on_tool_end", "run_id": "outer", "name": "execute_shell_command",
+             "parent_ids": ["root"], "data": {"output": "one ping result"}, "metadata": {}},
+        ]
+        published = []
+        bus = AsyncMock()
+        bus.publish.side_effect = lambda event: published.append(event)
+
+        with patch("services.event_bus.get_event_bus", return_value=bus):
+            chunks = [chunk async for chunk in object.__new__(AgentService)._stream_events_to_bus(
+                agent=self._make_agent(events), agent_input={"messages": []},
+                task_id="nested-tool", task_name="nested tool", session_id="session",
+                user_input="ping",
+            )]
+
+        assert [chunk["metadata"]["tool_name"] for chunk in chunks if chunk["type"] == "tool"] == [
+            "execute_shell_command"
+        ]
+        starts = [event for event in published if isinstance(event, AgentStarted) and event.kind == "tool_call"]
+        finishes = [event for event in published if isinstance(event, AgentFinished) and event.node_id in {"outer", "inner"}]
+        assert [event.node_id for event in starts] == ["outer"]
+        assert [event.node_id for event in finishes] == ["outer"]
+
+    @pytest.mark.asyncio
+    async def test_sequential_identical_tool_calls_remain_distinct(self):
+        from services.agent_service import AgentService
+
+        tool_input = {"host": "8.8.8.8"}
+        events = []
+        for run_id in ("first", "second"):
+            events.extend([
+                {"event": "on_tool_start", "run_id": run_id, "name": "ping",
+                 "parent_ids": ["root"], "data": {"input": tool_input}, "metadata": {}},
+                {"event": "on_tool_end", "run_id": run_id, "name": "ping",
+                 "parent_ids": ["root"], "data": {"output": "reachable"}, "metadata": {}},
+            ])
+        bus = AsyncMock()
+
+        with patch("services.event_bus.get_event_bus", return_value=bus):
+            chunks = [chunk async for chunk in object.__new__(AgentService)._stream_events_to_bus(
+                agent=self._make_agent(events), agent_input={"messages": []},
+                task_id="sequential-tools", task_name="sequential tools", session_id="session",
+                user_input="ping twice",
+            )]
+
+        assert len([chunk for chunk in chunks if chunk["type"] == "tool"]) == 2
 
 
 class TestScopedTelemetryContract:
@@ -401,13 +489,15 @@ class TestScopedTelemetryContract:
         assert model_chunks[0]["content"] == "Hello world"
 
     @pytest.mark.asyncio
-    async def test_internal_tool_monitor_tokens_are_not_user_facing_model_chunks(self):
+    async def test_internal_middleware_tokens_are_not_user_facing_model_chunks(self):
         from services.agent_service import AgentService
 
         judge_chunk = MagicMock()
         judge_chunk.content = '{"verdict":"SAFE","reason":"Read-only inspection"}'
         answer_chunk = MagicMock()
         answer_chunk.content = "The diagram contains two routers."
+        checkpoint_chunk = MagicMock()
+        checkpoint_chunk.content = "Objective\nInternal checkpoint\nConstraints\nDo not display"
         events = [
             {
                 "event": "on_chat_model_stream",
@@ -417,6 +507,15 @@ class TestScopedTelemetryContract:
                 "parent_ids": [],
                 "data": {"chunk": judge_chunk},
                 "metadata": {},
+            },
+            {
+                "event": "on_chat_model_stream",
+                "run_id": "checkpoint-run",
+                "name": "gpt-5.6-terra-medium",
+                "tags": [],
+                "parent_ids": [],
+                "data": {"chunk": checkpoint_chunk},
+                "metadata": {"lc_source": "summarization"},
             },
             {
                 "event": "on_chat_model_stream",
@@ -505,6 +604,36 @@ class TestScopedTelemetryContract:
         failed = [e for e in published if isinstance(e, TaskFailed)]
         assert len(failed) == 1
         assert "agent exploded" in failed[0].error
+
+    @pytest.mark.asyncio
+    async def test_publishes_task_failed_and_preserves_cancellation(self):
+        from services.agent_service import AgentService
+        from net_deepagent_cli.tui.events.event_types import TaskFailed
+
+        async def _cancelled(*args, **kwargs):
+            raise asyncio.CancelledError
+            yield  # pragma: no cover - make this an async generator
+
+        agent = MagicMock()
+        agent.astream_events = _cancelled
+        published = []
+        mock_bus = AsyncMock()
+        mock_bus.publish.side_effect = lambda event: published.append(event)
+
+        with patch("services.event_bus.get_event_bus", return_value=mock_bus):
+            svc = object.__new__(AgentService)
+            with pytest.raises(asyncio.CancelledError):
+                async for _ in svc._stream_events_to_bus(
+                    agent=agent,
+                    agent_input={"messages": []},
+                    task_id="cancelled-task", task_name="cancelled",
+                    session_id="cancelled-session", user_input="cancel",
+                ):
+                    pass
+
+        failed = [event for event in published if isinstance(event, TaskFailed)]
+        assert len(failed) == 1
+        assert failed[0].error == "Execution interrupted by cancellation"
 
 
 # ─── 5. TUI backwards compatibility ───────────────────────────────────────────
