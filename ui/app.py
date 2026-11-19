@@ -1,10 +1,17 @@
+from pathlib import Path
+import sys
+
+# Set the source root before dependencies can cache another checkout's packages.
+WORKERXY_ROOT = str(Path(__file__).resolve().parents[1])
+while WORKERXY_ROOT in sys.path:
+    sys.path.remove(WORKERXY_ROOT)
+sys.path.insert(0, WORKERXY_ROOT)
+
 import streamlit as st
 import time
 from datetime import datetime
 import asyncio
 import os
-import sys
-from pathlib import Path
 import uuid
 import logging
 import json
@@ -22,17 +29,6 @@ logging.basicConfig(
     ]
 )
 logger = logging.getLogger(__name__)
-
-# Streamlit places the script directory (``workerxy/ui``), rather than the
-# repository root, at the front of sys.path.  This environment may also contain
-# older editable checkouts that expose the same generic top-level packages
-# (``graphs``, ``services``, ``utils``).  Appending the root lets those editable
-# finders win and can create a mixed process.  Always make this checkout the
-# authoritative source before importing any WorkerXY module.
-WORKERXY_ROOT = str(Path(__file__).resolve().parents[1])
-while WORKERXY_ROOT in sys.path:
-    sys.path.remove(WORKERXY_ROOT)
-sys.path.insert(0, WORKERXY_ROOT)
 
 # Shared trace store (written by AgentService and TUI TaskManager)
 from services.trace_db import get_trace_db as _get_trace_db

@@ -1,0 +1,316 @@
+#!/usr/bin/python3 -I
+"""Narrow host-route broker. Plans derive from local Docker and installed IPsec SAs."""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+
+VERSION = 1
+PROTOCOL = '242'
+METRIC = 42420
+STATE_DIR = Path('/var/lib/workerxy-vpn-routing')
+PATH = '/usr/sbin:/usr/bin:/sbin:/bin'
+IP = shutil.which('ip', path=PATH) or '/usr/sbin/ip'
+DOCKER = shutil.which('docker', path=PATH) or '/usr/bin/docker'
+GATEWAY = 'workerxy-vpn-gateway'
+ENV = {'PATH':PATH, 'LC_ALL':'C', 'HOME':'/root', 'DOCKER_HOST':'unix:///var/run/docker.sock',
+       'DOCKER_CONFIG':'/nonexistent-workerxy-vpn-route-config'}
+DEADLINE = None
+VICI_QUERY = """import json,vici
+def convert(value):
+ if isinstance(value,dict): return {str(k):convert(v) for k,v in value.items()}
+ if isinstance(value,(list,tuple)): return [convert(v) for v in value]
+ return value.decode() if isinstance(value,bytes) else value
+print(json.dumps([convert(value) for value in vici.Session().list_sas()]))
+"""
+
+
+class RouteError(ValueError):
+    pass
+
+
+def execute(args):
+    remaining = DEADLINE-time.monotonic() if DEADLINE is not None else 20
+    if remaining <= 0:
+        raise RouteError('Host routing deadline reached; inspect owned routes before retrying')
+    try:
+        result = subprocess.run(args, env=ENV, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=min(20,remaining))
+    except (OSError, subprocess.TimeoutExpired):
+        raise RouteError('Host route command unavailable or timed out') from None
+    if result.returncode:
+        raise RouteError('Host route operation failed; check OS permissions, Docker access and route conflicts')
+    return result.stdout
+
+
+def query(run, args):
+    payload = run(args)
+    try:
+        return json.loads(payload)
+    except (TypeError, ValueError):
+        raise RouteError('Host routing inspection returned invalid data') from None
+
+
+def route_key(route):
+    destination=route.get('dst','default')
+    destination='0.0.0.0/0' if destination=='default' else str(ipaddress.IPv4Network(destination,strict=False))
+    return (destination, route.get('gateway'), route.get('dev'),
+            route.get('prefsrc', route.get('src')), int(route.get('metric',0)))
+
+
+def kernel_routes(run):
+    routes = query(run,[IP,'-j','-4','route','show','table','main'])
+    tagged = query(run,[IP,'-j','-4','route','show','table','main','proto',PROTOCOL])
+    return routes,{route_key(route) for route in tagged if 'dst' in route}
+
+
+def discover(run,uid):
+    template = '{"running":{{json .State.Running}},"labels":{{json .Config.Labels}},"networks":{{json .NetworkSettings.Networks}}}'
+    gateway = query(run,[DOCKER,'inspect','--type','container','--format',template,GATEWAY])
+    if not gateway.get('running') or gateway.get('labels',{}).get('com.docker.compose.project')!='workerxy-vpn' or gateway.get('labels',{}).get('com.docker.compose.service')!='vpn-gateway':
+        raise RouteError('The local WorkerXY VPN gateway is not running in its expected Compose project')
+    sas = query(run,[DOCKER,'exec',GATEWAY,'/opt/strongman/venv/bin/python','-c',VICI_QUERY])
+    children=[]
+    for event in sas:
+        parent=event.get('workerxy-site-to-site',{})
+        if parent.get('state')=='ESTABLISHED':
+            children.extend((parent.get('remote-host'),child)
+                for child in parent.get('child-sas',{}).values()
+                if child.get('name')=='protected-subnets' and child.get('state')=='INSTALLED')
+    if not children:
+        raise RouteError('IPsec CHILD_SA is not installed; establish the protected tunnel before applying host routes')
+    if run([DOCKER,'exec',GATEWAY,'cat','/proc/sys/net/ipv4/ip_forward']).strip()!='1':
+        raise RouteError('IPv4 forwarding is disabled in the VPN gateway')
+    candidates=[]
+    for network in gateway.get('networks',{}).values():
+        try:
+            via=ipaddress.IPv4Address(network['IPAddress'])
+            source=ipaddress.IPv4Address(network['Gateway'])
+            bridge=ipaddress.IPv4Network(str(via)+'/'+str(network['IPPrefixLen']),strict=False)
+        except (KeyError,ValueError):
+            continue
+        lookup=query(run,[IP,'-j','-4','route','get',str(via),'uid',str(uid)])
+        if len(lookup)!=1 or lookup[0].get('gateway') or lookup[0].get('prefsrc',lookup[0].get('src'))!=str(source):
+            continue
+        device=lookup[0].get('dev','')
+        if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,15}',device):
+            continue
+        links=query(run,[IP,'-d','-j','link','show','dev',device])
+        addresses=query(run,[IP,'-j','-4','addr','show','dev',device])
+        if not links or links[0].get('linkinfo',{}).get('info_kind')!='bridge':
+            continue
+        if not any(item.get('local')==str(source) for address in addresses for item in address.get('addr_info',[])):
+            continue
+        destinations=set()
+        for peer,child in children:
+            try:
+                local=[ipaddress.IPv4Network(value) for value in child.get('local-ts',[])]
+                remote=[ipaddress.IPv4Network(value) for value in child.get('remote-ts',[])]
+                peer=ipaddress.IPv4Address(peer)
+            except ValueError:
+                raise RouteError('Host routing currently supports IPv4 CIDR traffic selectors only') from None
+            if not any(source in prefix for prefix in local):
+                continue
+            for prefix in remote:
+                forbidden=['0.0.0.0/8','127.0.0.0/8','169.254.0.0/16','224.0.0.0/4']
+                if peer in prefix or prefix.overlaps(bridge) or any(prefix.overlaps(ipaddress.IPv4Network(value)) for value in forbidden):
+                    raise RouteError('Protected subnet overlaps VPN transport, local bridge or a reserved host network; refusing a routing loop')
+                destinations.add(str(prefix))
+        if destinations:
+            candidates.append([{'dst':destination,'gateway':str(via),'dev':device,
+                                'prefsrc':str(source),'metric':METRIC}
+                               for destination in sorted(destinations)])
+    if len(candidates)!=1:
+        raise RouteError('No unique local Docker bridge source is covered by the tunnel. Remote/rootless Docker or narrowed local selectors require a different setup')
+    if len(candidates[0])>32:
+        raise RouteError('Too many negotiated protected subnets for automatic host routing')
+    return candidates[0]
+
+
+def read_state(directory):
+    path=directory/'routes.json'
+    if not path.exists():
+        return {}
+    if path.is_symlink() or path.stat().st_size>1048576:
+        raise RouteError('Host routing ownership registry is invalid')
+    try:
+        state=json.loads(path.read_text())
+        if state.get('version')!=VERSION or not isinstance(state.get('owners'),dict):
+            raise ValueError()
+        return state['owners']
+    except (OSError,ValueError):
+        raise RouteError('Cannot read host routing ownership registry') from None
+
+
+def write_state(directory,owners):
+    if len(owners)>128:
+        raise RouteError('Host routing owner registry is full')
+    fd,temporary=tempfile.mkstemp(dir=directory)
+    try:
+        with os.fdopen(fd,'w') as stream:
+            json.dump({'version':VERSION,'owners':owners},stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary,directory/'routes.json')
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def route_args(action,route):
+    return [IP,'-4','route',action,route['dst'],'via',route['gateway'],'dev',route['dev'],
+            'src',route['prefsrc'],'proto',PROTOCOL,'metric',str(METRIC)]
+
+
+def validate_records(records):
+    if not isinstance(records,list) or len(records)>64:
+        raise RouteError('Invalid owned host-route records')
+    for record in records:
+        try:
+            ipaddress.IPv4Network(record['dst'])
+            ipaddress.IPv4Address(record['gateway'])
+            ipaddress.IPv4Address(record['prefsrc'])
+            if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,15}',record['dev']) or record['metric']!=METRIC:
+                raise ValueError()
+        except (KeyError,TypeError,ValueError):
+            raise RouteError('Invalid owned host-route record') from None
+
+
+def inspect_plan(plan,previous,run,uid):
+    routes,protocol=kernel_routes(run)
+    previous_keys={route_key(route) for route in previous}
+    details=[]
+    for route in plan:
+        prefix=ipaddress.IPv4Network(route['dst'])
+        conflicts=[]
+        for existing in routes:
+            if existing.get('dst','default')=='default':
+                continue
+            try:
+                destination=ipaddress.IPv4Network(existing['dst'])
+            except ValueError:
+                continue
+            same_owned=route_key(existing) in protocol and route_key(existing) in previous_keys
+            if destination.subnet_of(prefix) and not same_owned:
+                conflicts.append(str(destination))
+        probe=str(prefix.network_address+(1 if prefix.num_addresses>1 else 0))
+        lookup=query(run,[IP,'-j','-4','route','get',probe,'uid',str(uid)])
+        actual=lookup[0] if len(lookup)==1 else {}
+        installed=route_key(route) in protocol and any(route_key(item)==route_key(route) for item in routes)
+        verified=(actual.get('gateway')==route['gateway'] and actual.get('dev')==route['dev']
+                  and actual.get('prefsrc',actual.get('src'))==route['prefsrc'])
+        details.append({**route,'installed':installed,'owned':installed and route_key(route) in previous_keys,
+                        'verified':verified,'conflicts':conflicts})
+    return details
+
+
+def change(action,plan,owner,directory,run,uid):
+    owners=read_state(directory)
+    previous=owners.get(owner,[])
+    validate_records(previous)
+    if action=='inspect':
+        details=inspect_plan(plan,previous,run,uid)
+        return {'routes':details,'ready':all(item['owned'] and item['verified'] and not item['conflicts'] for item in details)}
+    if action=='remove':
+        routes,protocol=kernel_routes(run)
+        removed,retained=[],[]
+        for route in previous:
+            if route_key(route) in protocol and any(route_key(item)==route_key(route) for item in routes):
+                run(route_args('del',route))
+                removed.append(route['dst'])
+            else:
+                retained.append(route['dst'])
+        if owner in owners:
+            owners.pop(owner)
+            write_state(directory,owners)
+        return {'removed':removed,'not_removed':retained,'ready':False}
+    details=inspect_plan(plan,previous,run,uid)
+    if any(item['conflicts'] for item in details):
+        raise RouteError('A foreign or more-specific host route conflicts with the protected subnet; no routes changed')
+    combined={route_key(route):route for route in [*previous,*plan]}
+    owners[owner]=list(combined.values())
+    write_state(directory,owners)
+    added=[]
+    replaced=[]
+    try:
+        for route,detail in zip(plan,details):
+            if not detail['installed']:
+                for old in previous:
+                    if route_key(old)[0]==route_key(route)[0] and route_key(old)!=route_key(route):
+                        current,tagged=kernel_routes(run)
+                        if route_key(old) in tagged and any(route_key(item)==route_key(old) for item in current):
+                            run(route_args('del',old))
+                            replaced.append(old)
+                run(route_args('add',route))
+                added.append(route)
+        verified=inspect_plan(plan,list(combined.values()),run,uid)
+        if not all(item['verified'] and item['owned'] and not item['conflicts'] for item in verified):
+            raise RouteError('Kernel route lookup did not select the VPN gateway and protected source')
+    except Exception:
+        for route in added:
+            routes,protocol=kernel_routes(run)
+            if route_key(route) in protocol and any(route_key(item)==route_key(route) for item in routes):
+                run(route_args('del',route))
+        for route in replaced:
+            run(route_args('add',route))
+        owners[owner]=previous
+        write_state(directory,owners)
+        raise
+    desired={route_key(route) for route in plan}
+    routes,protocol=kernel_routes(run)
+    for route in previous:
+        if route_key(route) not in desired and route_key(route) in protocol and any(route_key(item)==route_key(route) for item in routes):
+            run(route_args('del',route))
+    owners[owner]=plan
+    write_state(directory,owners)
+    final=inspect_plan(plan,plan,run,uid)
+    return {'routes':final,'ready':all(item['owned'] and item['verified'] and not item['conflicts'] for item in final)}
+
+
+@contextmanager
+def registry(directory):
+    directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+    metadata=directory.stat()
+    if directory.is_symlink() or metadata.st_uid!=0 or metadata.st_mode&0o022:
+        raise RouteError('Host routing registry must be root-owned and not writable by others')
+    with (directory/'.lock').open('a') as stream:
+        os.chmod(stream.name,0o600)
+        fcntl.flock(stream,fcntl.LOCK_EX)
+        yield
+
+
+def main():
+    global DEADLINE
+    DEADLINE=time.monotonic()+45
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action',choices=['inspect','apply','remove'])
+    parser.add_argument('--owner',required=True)
+    args=parser.parse_args()
+    try:
+        if not re.fullmatch(r'[0-9a-f]{32}',args.owner):
+            raise RouteError('Invalid VPN route owner identifier')
+        uid=int(os.environ.get('SUDO_UID',os.getuid()))
+        owner=str(uid)+':'+args.owner
+        plan=[] if args.action=='remove' else discover(execute,uid)
+        if os.geteuid()!=0:
+            if args.action!='inspect':
+                raise RouteError('Host route changes require the installed privileged route helper')
+            result={'routes':inspect_plan(plan,[],execute,uid),'ready':False,'helper_required':True}
+        else:
+            with registry(STATE_DIR):
+                result=change(args.action,plan,owner,STATE_DIR,execute,uid)
+        print(json.dumps({'ok':True,'version':VERSION,**result}))
+    except (RouteError,OSError,ValueError) as error:
+        print(json.dumps({'ok':False,'error':str(error) if isinstance(error,RouteError) else 'Host routing inspection or state access failed'}))
+        raise SystemExit(1)
+
+
+if __name__=='__main__':
+    main()

@@ -7,6 +7,15 @@ from warnings import filterwarnings
 
 logger = logging.getLogger(__name__)
 
+
+def _streamlit_environment(project_root):
+    """Put this checkout ahead of other editable applications from process start."""
+    environment = os.environ.copy()
+    paths = [path for path in environment.get('PYTHONPATH', '').split(os.pathsep)
+             if path and path != project_root]
+    environment['PYTHONPATH'] = os.pathsep.join([project_root, *paths])
+    return environment
+
 filterwarnings("ignore", category=DeprecationWarning)
 filterwarnings("ignore", category=RuntimeWarning)
 # ignore typing.NotRequired
@@ -88,7 +97,8 @@ def main():
                 os.environ["WORKERXY_MULTI_USER"] = "1"
             ui_app_path = os.path.join(project_root, "ui", "app.py")
             streamlit_args = [a for a in sys.argv[1:] if a != "--multi-user"]
-            subprocess.run(["streamlit", "run", ui_app_path] + streamlit_args, cwd=project_root)
+            subprocess.run([sys.executable, "-m", "streamlit", "run", ui_app_path] + streamlit_args,
+                           cwd=project_root, env=_streamlit_environment(project_root))
         except KeyboardInterrupt:
             # Matches existing streamlit behavior
             logger.info("Streamlit app stopped by user.")
@@ -151,7 +161,12 @@ def main():
             elif command == "start-gui":
                 logger.info("[Composite] Starting Streamlit UI...")
                 ui_app_path = os.path.join(project_root, "ui", "app.py")
-                p_ui = Popen(["streamlit", "run", ui_app_path] + sys.argv[1:], cwd=project_root)
+                streamlit_args = [a for a in sys.argv[1:] if a != "--multi-user"]
+                streamlit_env = _streamlit_environment(project_root)
+                if "--multi-user" in sys.argv:
+                    streamlit_env["WORKERXY_MULTI_USER"] = "1"
+                p_ui = Popen([sys.executable, "-m", "streamlit", "run", ui_app_path] + streamlit_args,
+                             cwd=project_root, env=streamlit_env)
                 processes.append(p_ui)
                 p_ui.wait()
                 
@@ -175,7 +190,8 @@ def main():
                     os.environ["WORKERXY_MULTI_USER"] = "1"
                 ui_app_path = os.path.join(project_root, "ui", "app.py")
                 streamlit_args = [a for a in sys.argv[1:] if a != "--multi-user"]
-                p_ui = Popen(["streamlit", "run", ui_app_path] + streamlit_args, cwd=project_root)
+                p_ui = Popen([sys.executable, "-m", "streamlit", "run", ui_app_path] + streamlit_args,
+                             cwd=project_root, env=_streamlit_environment(project_root))
                 processes.append(p_ui)
                 p_ui.wait()
                 

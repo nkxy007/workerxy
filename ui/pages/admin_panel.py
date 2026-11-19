@@ -8,6 +8,14 @@ and global session auditing.
 """
 
 from pathlib import Path
+import sys
+
+# This page can be loaded before the main workspace script.
+WORKERXY_ROOT = str(Path(__file__).resolve().parents[2])
+while WORKERXY_ROOT in sys.path:
+    sys.path.remove(WORKERXY_ROOT)
+sys.path.insert(0, WORKERXY_ROOT)
+
 import streamlit as st
 import pandas as pd
 
@@ -35,9 +43,14 @@ st.markdown("---")
 
 repo = get_repository()
 
-tab_users, tab_roles, tab_sso, tab_sessions = st.tabs([
-    "👥 User Management", "🛡️ Role Management", "⚙️ SSO / Keycloak Settings", "💾 Active Sessions Audit"
+tab_users, tab_roles, tab_sso, tab_sessions, tab_vpn, tab_vpn_logs = st.tabs([
+    "👥 User Management", "🛡️ Role Management", "⚙️ SSO / Keycloak Settings", "💾 Active Sessions Audit",
+    "🔐 VPN Setup", "📜 VPN Logs"
 ])
+
+with tab_vpn:
+    from ui.vpn_setup import render_vpn_setup
+    render_vpn_setup(active_authz, log_container=tab_vpn_logs)
 
 # ── Tab 1: User Management ───────────────────────────────────────────────────
 with tab_users:

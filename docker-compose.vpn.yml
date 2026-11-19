@@ -10,6 +10,7 @@ services:
       - path: ./.env.vpn
         required: false
     environment:
+      VPN_BOOTSTRAP_ENABLED: ${VPN_BOOTSTRAP_ENABLED:-true}
       VPN_REMOTE_ADDRESS: ${VPN_REMOTE_ADDRESS:-203.0.113.10}
       VPN_LOCAL_ID: ${VPN_LOCAL_ID:-workerxy.example.com}
       VPN_REMOTE_ID: ${VPN_REMOTE_ID:-remote-gateway.example.com}
@@ -18,6 +19,7 @@ services:
       VPN_IKE_PROPOSALS: ${VPN_IKE_PROPOSALS:-aes256gcm16-prfsha384-ecp384}
       VPN_ESP_PROPOSALS: ${VPN_ESP_PROPOSALS:-aes256gcm16-ecp384}
       VPN_START_ACTION: ${VPN_START_ACTION:-start}
+      STRONGMAN_ADMIN_USERNAME: ${STRONGMAN_ADMIN_USERNAME:-admin}
     cap_add:
       - NET_ADMIN
     sysctls:
@@ -26,17 +28,18 @@ services:
       net.ipv4.conf.all.send_redirects: "0"
     secrets:
       - vpn_psk
+      - strongman_admin_password
     ports:
       - "500:500/udp"
       - "4500:4500/udp"
-      - "8000:8000"
-      - "8001:8001"
-      - "8501:8501"
+      - "${STRONGMAN_BIND_ADDRESS:-127.0.0.1}:${STRONGMAN_PORT:-1515}:1515"
     networks:
       vpn-edge:
-        ipv4_address: 172.30.0.2
+        ipv4_address: ${VPN_GATEWAY_ADDRESS:-172.30.0.2}
+    volumes:
+      - strongman_data:/var/lib/strongman
     healthcheck:
-      test: ["CMD", "swanctl", "--stats"]
+      test: ["CMD", "/usr/local/bin/strongswan-healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -86,13 +89,16 @@ services:
 
 secrets:
   vpn_psk:
-    file: ./secrets/vpn.psk
+    file: ${VPN_PSK_SOURCE:-./secrets/vpn.psk}
+  strongman_admin_password:
+    file: ${STRONGMAN_PASSWORD_SOURCE:-./secrets/strongman-admin-password}
 
 networks:
   vpn-edge:
     ipam:
       config:
-        - subnet: 172.30.0.0/24
+        - subnet: ${VPN_DOCKER_SUBNET:-172.30.0.0/24}
 
 volumes:
   rabbitmq_vpn_data:
+  strongman_data:
