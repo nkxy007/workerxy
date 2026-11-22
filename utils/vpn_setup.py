@@ -154,7 +154,10 @@ class VpnSetup:
     def __init__(self, authz, *, state_dir=None, root=None):
         require_admin(authz)
         self.authz = authz
-        self.root = Path(root) if root else Path(__file__).resolve().parents[1]
+        import sysconfig
+        source_root = Path(__file__).resolve().parents[1]
+        installed_root = Path(sysconfig.get_path("data")) / "share" / "workerxy"
+        self.root = Path(root) if root else (source_root if (source_root / "docker-compose.vpn.yml").is_file() else installed_root)
         self.directory = Path(state_dir) if state_dir else Path(
             os.environ.get('WORKERXY_VPN_CONFIG_DIR', Path.home() / '.net-deepagent' / 'vpn'))
         self.directory = self.directory.expanduser().absolute()

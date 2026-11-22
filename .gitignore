@@ -39,4 +39,3 @@ test_script.py
 
 # Package Managers
 .venv/
-uv.lock

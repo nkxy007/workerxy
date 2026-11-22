@@ -33,6 +33,12 @@ class CredentialsHelper:
 
     def _load_all(self, vault_password: Optional[str] = None, use_vault: bool = True, use_hashicorp: bool = False):
         """Loads all available credentials into internal cache and environment variables."""
+        from utils.container_secrets import configured, load
+        if configured():
+            self._credentials.update(load())
+            self._inject_into_env()
+            self._initialized = True
+            return
         # 1. Load from legacy creds.py if available
         if self.CREDS_FILE.exists():
             self._load_from_creds_py()

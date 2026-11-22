@@ -119,15 +119,14 @@ class AIHelper:
 
     def gemini_wrapper(self, image_data: str, context: str, image_type="png"):
         """Generates interpretation using Google Gemini."""
-        import google.generativeai as genai
-        if self.key:
-            genai.configure(api_key=self.key)
-        model = genai.GenerativeModel(self.exact_model)
+        from google import genai
+        from google.genai import types
         raw_bytes = base64.b64decode(image_data) if isinstance(image_data, str) else image_data
-        response = model.generate_content([
-            context,
-            {"mime_type": f"image/{image_type}", "data": raw_bytes}
-        ])
+        client = genai.Client(api_key=self.key)
+        response = client.models.generate_content(
+            model=self.exact_model,
+            contents=[context, types.Part.from_bytes(data=raw_bytes, mime_type=f"image/{image_type}")],
+        )
         return response.text if hasattr(response, "text") else str(response)
 
     def anthropic_wrapper(self, image_data: ByteString, context: str, image_type="png"):

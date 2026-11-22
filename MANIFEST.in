@@ -1,0 +1,8 @@
+recursive-include config *.json *.yaml
+recursive-include skills *.md *.sh *.yaml
+recursive-include ui *.html
+recursive-include net_deepagent_cli *.tcss
+recursive-include subagents *.json
+include a2a_capability/agents_registry.json
+include skills/skills_control.json
+recursive-exclude * __pycache__ *.py[cod]

@@ -31,13 +31,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
 @pytest.fixture(autouse=True)
-def reset_agent_service_singleton():
+def reset_agent_service_singleton(packaging_test_state):
     """Reset the AgentService singleton before and after every test."""
     from services import agent_service as _module
 
     _module.AgentService._instance = None
     _module.AgentService._initialized = False
     yield
+    instance = _module.AgentService._instance
+    loop = getattr(instance, "_automata_loop", None)
+    thread = getattr(instance, "_automata_thread", None)
+    if loop is not None and thread is not None and thread.is_alive():
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=3)
+        assert not thread.is_alive(), "Automata test thread did not stop"
     _module.AgentService._instance = None
     _module.AgentService._initialized = False
 
@@ -92,12 +99,17 @@ def wired_service(agent_service, mock_manager):
     agent_service._automata_loop = loop
 
     t = threading.Thread(target=loop.run_forever, daemon=True, name="test-automata-loop")
+    ready = threading.Event()
+    loop.call_soon(ready.set)
     t.start()
-
-    yield agent_service
-
-    loop.call_soon_threadsafe(loop.stop)
-    t.join(timeout=2)
+    assert ready.wait(timeout=3), "Automata test loop did not become ready"
+    try:
+        yield agent_service
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(timeout=3)
+        assert not t.is_alive(), "Automata test loop did not stop"
+        loop.close()
 
 
 # ---------------------------------------------------------------------------

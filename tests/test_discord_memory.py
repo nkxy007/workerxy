@@ -7,17 +7,20 @@ from pathlib import Path
 from unittest.mock import MagicMock, AsyncMock
 
 # Add current path to sys.path
-sys.path.append(str(Path.home() / "workspace" / "agentic"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 from net_deepagent_cli.communication.session import TOKEN_THRESHOLD, load_session, clear_session, save_session, filter_tool_messages, build_llm_messages
-from net_deepagent_cli.loop import stream_agent_response
 
 logging.basicConfig(level=logging.INFO)
 
-async def test_memory_and_summarization():
+async def test_memory_and_summarization(tmp_path, monkeypatch, packaging_test_state):
+    from net_deepagent_cli.loop import stream_agent_response
+    import net_deepagent_cli.communication.session as session_module
+    monkeypatch.setattr(session_module, "SESSIONS_DIR", tmp_path / "sessions")
     # Setup mocks
-    agent = AsyncMock()
+    from types import SimpleNamespace
+    agent = SimpleNamespace()
     # Mock astream to return a few chunks
     async def mock_astream(*args, **kwargs):
         input_messages = args[0].get("messages", []) if args else kwargs.get("messages", [])
@@ -34,13 +37,16 @@ async def test_memory_and_summarization():
     agent.astream = mock_astream
     
     ui = MagicMock()
+    ui.agent_name = "memory-fixture"
+    ui.current_session_id = "memory-fixture"
+    ui.total_tokens = 0
     ui.show_progress.return_value.__enter__.return_value = MagicMock()
     
     # Mock communication tools globally to avoid side effects
     import net_deepagent_cli.communication.tools as comm_tools
-    comm_tools.send_discord_message = AsyncMock()
-    comm_tools.send_final_reply_to_discord = AsyncMock()
-    comm_tools.init_rabbit_channel = AsyncMock()
+    monkeypatch.setattr(comm_tools, "send_chat_message", MagicMock(ainvoke=AsyncMock(return_value="ok")))
+    monkeypatch.setattr(comm_tools, "send_final_reply_to_chat", AsyncMock())
+    monkeypatch.setattr(comm_tools, "init_rabbit_channel", AsyncMock())
 
     # Payload for normal message
     channel_id = "test_channel_123"
@@ -67,7 +73,7 @@ async def test_memory_and_summarization():
     )
     
     # Check file on disk
-    p = Path.home() / ".net_deepagent" / "online_chat_sessions" / f"{channel_id}.json"
+    p = session_module.SESSIONS_DIR / f"{channel_id}.json"
     print(f"DEBUG: File exists: {p.exists()}")
     if p.exists():
         print(f"DEBUG: File size: {p.stat().st_size}")
@@ -79,7 +85,7 @@ async def test_memory_and_summarization():
     print(f"Session count: {len(session['messages'])} messages")
     if len(session['messages']) < 2:
         print("FAIL: Session should have Human + AI message")
-        return False
+        assert False, str(ui.console.print.call_args_list)
 
     # Stage 2: Threshold Summarization
     print("\\n--- Stage 2: Threshold Summarization ---")
@@ -97,7 +103,7 @@ async def test_memory_and_summarization():
         print(f"Threshold hit as expected: {current_tokens} tokens")
         # Mock summarizer
         import net_deepagent_cli.communication.summariser as summariser
-        summariser.summarise_session = AsyncMock(return_value="FIXED TEST SUMMARY")
+        monkeypatch.setattr(summariser, "summarise_session", AsyncMock(return_value="FIXED TEST SUMMARY"))
         
         # Summarize
         from net_deepagent_cli.communication.session import RECENT_EXCHANGES_TO_KEEP
@@ -129,10 +135,7 @@ async def test_memory_and_summarization():
     print(f"Final session summary: {session['summary']}")
     if session['summary'] != "FIXED TEST SUMMARY":
         print("FAIL: Summary not in session")
-        return False
+        assert False
         
     print("SUCCESS: Memory and Summarization verified!")
-    return True
-
-if __name__ == "__main__":
-    asyncio.run(test_memory_and_summarization())
+    assert session["summary"] == "FIXED TEST SUMMARY"

@@ -2,17 +2,10 @@ import os
 import asyncio
 from typing import Optional, List, Dict, Any
 from langchain_core.tools import tool
-from browser_use import Agent, ChatOpenAI
 from utils.credentials_helper import get_credential
 from subagents.prompts import NMS_BROWSER_PROMPT
 
-# Set OPENAI_API_KEY for langchain compatibility if needed
-os.environ["OPENAI_API_KEY"] = get_credential("OPENAI_KEY")
-
-_llm = ChatOpenAI(
-    model=os.environ.get("NMS_BROWSER_MODEL", "gpt-4o"),
-    api_key=os.environ["OPENAI_API_KEY"],
-)
+_llm = None
 
 @tool
 def nms_browser(task: str, trajectories: Optional[List[Dict[str, Any]]] = None) -> str:
@@ -25,6 +18,16 @@ def nms_browser(task: str, trajectories: Optional[List[Dict[str, Any]]] = None) 
     """
     #TODO: move this tool to the tools folder so that it can be used by ather agents
     async def _run():
+        try:
+            from browser_use import Agent, ChatOpenAI
+        except ImportError:
+            raise RuntimeError("Browser automation requires the browser-enabled WorkerXY profile") from None
+        global _llm
+        if _llm is None:
+            key = get_credential("OPENAI_KEY") or get_credential("OPENAI_API_KEY")
+            if not key:
+                raise RuntimeError("Configure the browser model credential before browser automation")
+            _llm = ChatOpenAI(model=os.environ.get("NMS_BROWSER_MODEL", "gpt-4o"), api_key=key)
         agent = Agent(task=task, llm=_llm, initial_actions=trajectories)
         return str(await agent.run())
 

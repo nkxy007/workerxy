@@ -59,6 +59,14 @@ class LLMFactory:
 
     @classmethod
     def get_llm(cls, model_name: str, **kwargs) -> BaseChatModel:
+        import os
+        if os.getenv("WORKERXY_DEFER_MODEL_CLIENTS", "false").lower() == "true":
+            from utils.lazy_model import DeferredChatModel
+            return DeferredChatModel(model_name, lambda: cls._create_llm(model_name, **kwargs))
+        return cls._create_llm(model_name, **kwargs)
+
+    @classmethod
+    def _create_llm(cls, model_name: str, **kwargs) -> BaseChatModel:
         """
         Initialize and return a chat model.
 
