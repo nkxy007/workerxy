@@ -164,6 +164,12 @@ class CredentialsHelper:
             "DEVICES_SSH_PASSWORD": "DEVICES_SSH_PASSWORD"
         }
         
+        from utils.container_secrets import configured
+        controlled = {"WORKERXY_SECRET_KEY", "WORKERXY_ROUTING_SAFETY_SECRET", "WORKERXY_CONTEXT_ARCHIVE_KEY", "KC_CLIENT_SECRET"}
+        if configured():
+            for key in controlled:
+                if key in self._credentials and os.environ.get(key + "_FILE") and os.environ.get(key) not in (None, self._credentials[key]):
+                    raise ValueError("Credential source conflicts with a deployment secret")
         for key, value in self._credentials.items():
             # Inject the original key
             os.environ[key] = value

@@ -61,3 +61,13 @@ def test_conflicting_mounted_aliases_fail_without_values(tmp_path,monkeypatch):
     monkeypatch.setenv('WORKERXY_CREDS_FILE',str(target));monkeypatch.delenv('WORKERXY_CREDENTIALS_DIR',raising=False)
     with pytest.raises(ValueError) as caught:CredentialsHelper(use_vault=False)
     assert 'CANARY' not in str(caught.value)
+
+
+def test_provider_source_cannot_override_file_backed_deployment_signing_key(tmp_path,monkeypatch):
+    from utils.credentials_helper import CredentialsHelper
+    target=tmp_path/'credentials.json';target.write_text('{"WORKERXY_SECRET_KEY":"UNTRUSTED_PROVIDER_VALUE"}')
+    monkeypatch.setenv('WORKERXY_CREDS_FILE',str(target));monkeypatch.delenv('WORKERXY_CREDENTIALS_DIR',raising=False)
+    monkeypatch.setenv('WORKERXY_SECRET_KEY_FILE','/run/secrets/WORKERXY_SECRET_KEY')
+    monkeypatch.setenv('WORKERXY_SECRET_KEY','DEPLOYMENT_VALUE')
+    with pytest.raises(ValueError) as caught:CredentialsHelper(use_vault=False)
+    assert 'VALUE' not in str(caught.value)
