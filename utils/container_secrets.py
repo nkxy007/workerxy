@@ -10,7 +10,7 @@ import stat
 
 ALLOWED_KEYS=frozenset('''OPENAI_KEY OPENAI_API_KEY ANTHROPIC_KEY ANTHROPIC_API_KEY
 GEMINI_KEY GEMINI_API_KEY GOOGLE_API_KEY GROQ_KEY GROQ_API_KEY DEEPSEEK_KEY
-DEEPSEEK_API_KEY XAI_KEY XAI_API_KEY CEREBRAS_KEY CEREBRAS_API_KEY TAVILY_SEARCH_KEY
+DEEPSEEK_API_KEY GROK_KEY XAI_KEY XAI_API_KEY CEREBRAS_KEY CEREBRAS_API_KEY TAVILY_SEARCH_KEY
 TAVILY_API_KEY LLM_PROXY_API_KEY LLM_PROXY_BASE_URL DISCORDID DISCORD_API_THINGY
 DISCORD_API_KEY DISCORD_URI DISCORD_PERMISSION_CHANNEL DISCORD_PERMISSION_WEBHOOK
 SLACK_PERMISSION_WEBHOOK SLACK_BOT_AUTH_TOKEN SLACK_BOT_SOCKET_TOKEN RABBITMQUSER
@@ -30,10 +30,11 @@ def configured():
 
 def _read(path):
     try:
-        metadata=path.lstat()
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size>65536:
-            raise ValueError()
-        with path.open('rb') as stream:
+        descriptor=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(descriptor,'rb') as stream:
+            metadata=os.fstat(stream.fileno())
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_size>65536 or metadata.st_mode & 0o022:
+                raise ValueError()
             value=stream.read(65537)
         if len(value)>65536:raise ValueError()
         return value.decode('utf-8').strip()

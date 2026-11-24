@@ -147,12 +147,13 @@ def main():
                 try:
                     if project_root not in sys.path:
                         sys.path.insert(0, project_root)
-                    import creds
-                    if getattr(creds, "SLACK_BOT_AUTH_TOKEN", None) and getattr(creds, "SLACK_BOT_SOCKET_TOKEN", None):
+                    from utils.credentials_helper import get_helper
+                    credentials = get_helper()
+                    if credentials.get_credential("SLACK_BOT_AUTH_TOKEN") and credentials.get_credential("SLACK_BOT_SOCKET_TOKEN"):
                         logger.info("[Composite] Starting Slack Bot...")
                         processes.append(Popen(["workerxy", "slack"] + sys.argv[1:], cwd=project_root))
                 except ImportError:
-                    logger.warning("[Composite] Slack bot not started: creds.py not found.")
+                    logger.warning("[Composite] Slack bot not started: credential helper unavailable.")
                 
                 logger.info("[Composite] Starting Headless Agent...")
                 from net_deepagent_cli.headless import run_headless, logger as headless_logger
@@ -177,12 +178,13 @@ def main():
                 try:
                     if project_root not in sys.path:
                         sys.path.insert(0, project_root)
-                    import creds
-                    if getattr(creds, "SLACK_BOT_AUTH_TOKEN", None) and getattr(creds, "SLACK_BOT_SOCKET_TOKEN", None):
+                    from utils.credentials_helper import get_helper
+                    credentials = get_helper()
+                    if credentials.get_credential("SLACK_BOT_AUTH_TOKEN") and credentials.get_credential("SLACK_BOT_SOCKET_TOKEN"):
                         logger.info("[Composite] Starting Slack Bot...")
                         processes.append(Popen(["workerxy", "slack"] + sys.argv[1:], cwd=project_root))
                 except ImportError:
-                    logger.warning("[Composite] Slack bot not started: creds.py not found.")
+                    logger.warning("[Composite] Slack bot not started: credential helper unavailable.")
                 
                 logger.info("[Composite] Starting Headless Agent...")
                 processes.append(Popen(["workerxy", "headless"] + sys.argv[1:], cwd=project_root))

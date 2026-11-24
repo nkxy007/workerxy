@@ -12,6 +12,13 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 # Configure logging
 logger = logging.getLogger(__name__)
 
+CONTAINER_ALIASES = (
+    ("OPENAI_KEY", "OPENAI_API_KEY"), ("ANTHROPIC_KEY", "ANTHROPIC_API_KEY"),
+    ("GEMINI_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY"), ("DEEPSEEK_KEY", "DEEPSEEK_API_KEY"),
+    ("XAI_KEY", "XAI_API_KEY", "GROK_KEY"), ("GROQ_KEY", "GROQ_API_KEY"),
+    ("CEREBRAS_KEY", "CEREBRAS_API_KEY"), ("TAVILY_SEARCH_KEY", "TAVILY_API_KEY"),
+)
+
 class CredentialsHelper:
     """
     Unified class for managing credentials.
@@ -36,6 +43,13 @@ class CredentialsHelper:
         from utils.container_secrets import configured, load
         if configured():
             self._credentials.update(load())
+            for names in CONTAINER_ALIASES:
+                found = {self._credentials[name] for name in names if name in self._credentials}
+                if len(found) > 1:
+                    raise ValueError("Configured credential aliases conflict")
+                if found:
+                    value = next(iter(found))
+                    self._credentials.update({name: value for name in names})
             self._inject_into_env()
             self._initialized = True
             return
@@ -159,6 +173,12 @@ class CredentialsHelper:
                 
     def get_credential(self, key: str, default: Optional[str] = None) -> Optional[str]:
         """Retrieves a credential by key, checking cache, then os.environ."""
+        from utils.container_secrets import configured
+        if configured():
+            names = next((pair for pair in CONTAINER_ALIASES if key in pair), (key,))
+            for name in (key, *names):
+                if name in self._credentials:
+                    return self._credentials[name] or default
         val = self._credentials.get(key) or os.environ.get(key)
         if not val:
             aliases = {
@@ -229,7 +249,8 @@ def get_helper(password: Optional[str] = None, use_vault: bool = True, use_hashi
         # If the singleton was already created without HashiCorp, but it's now requested, we must load it.
         # Check if we should re-load HashiCorp
         was_hashicorp_loaded = getattr(_instance, '_hashicorp_loaded', False)
-        if use_hashicorp and not was_hashicorp_loaded:
+        from utils.container_secrets import configured
+        if use_hashicorp and not was_hashicorp_loaded and not configured():
             _instance._load_from_hashicorp()
             _instance._hashicorp_loaded = True
             _instance._inject_into_env()
