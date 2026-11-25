@@ -90,7 +90,7 @@ py-modules = ["creds", "custom_middleware_gpt", "design_crunch_tool", "local_too
 config = ["*.json", "*.yaml", "seed_rbac/*.json"]
 skills = ["**/*.md", "**/*.sh", "**/*.yaml", "skills_control.json"]
 a2a_capability = ["agents_registry.json"]
-ui = ["*.html"]
+ui = ["*.html", "favicon.png"]
 subagents = ["*.json"]
 net_deepagent_cli = ["tui/themes/*.tcss"]
 
