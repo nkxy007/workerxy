@@ -46,6 +46,11 @@ def set_process_log_file(log_file: str):
     Also configures the root logger to catch all unconfigured module logs.
     """
     global _PROCESS_LOG_FILE
+    if os.getenv("WORKERXY_LOG_STDOUT_ONLY") == "true":
+        # The packaged process owns redaction, correlation and Docker rotation.
+        # Do not replace its root handlers or create shared unbounded log files.
+        _PROCESS_LOG_FILE = None
+        return
     path = Path(log_file)
     if not path.is_absolute():
         path = DEFAULT_LOG_DIR / path
@@ -92,6 +97,15 @@ def setup_logger(name: str, log_file: Optional[str] = None, level=None):
     File handler level respects _PROCESS_LOG_LEVEL.
     The logger itself is set to the most permissive of the two.
     """
+
+    if os.getenv("WORKERXY_LOG_STDOUT_ONLY") == "true":
+        logger = logging.getLogger(name)
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+            handler.close()
+        logger.propagate = True
+        logger.setLevel(logging.NOTSET)
+        return logger
 
     formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
