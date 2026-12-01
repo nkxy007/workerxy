@@ -27,6 +27,7 @@ def read_private(path):
 def write(path,value,mode=0o600):
     path=Path(path)
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,mode)
+    os.fchmod(fd,mode)
     with os.fdopen(fd,'w') as stream:
         stream.write(value);stream.flush();os.fsync(stream.fileno())
 

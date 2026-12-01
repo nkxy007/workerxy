@@ -45,7 +45,9 @@ def test_fresh_initialization_is_password_protected_and_never_reseeds(tmp_path,m
     root=tmp_path/'data';root.mkdir(mode=0o700)
     for name in ('home','providers','control','broker'):(root/name).mkdir(mode=0o700)
     monkeypatch.setenv('HOME',str(root/'home'))
-    first=runtime.initialize(root)
+    prior=os.umask(0o077)
+    try:first=runtime.initialize(root)
+    finally:os.umask(prior)
     before={p.relative_to(root):p.read_bytes() for p in root.rglob('*') if p.is_file() and p.name!='.initialize.lock'}
     second=runtime.initialize(root)
     assert first==second
@@ -59,6 +61,8 @@ def test_fresh_initialization_is_password_protected_and_never_reseeds(tmp_path,m
     definitions=json.loads((root/'broker/definitions.json').read_text())
     assert [user['name'] for user in definitions['users']]==['workerxy']
     assert definitions['vhosts']==[{'name':'workerxy'}]
+    assert (root/'broker/rabbitmq.conf').stat().st_mode&0o777==0o444
+    assert (root/'broker/definitions.json').stat().st_mode&0o777==0o444
     assert (root/'admin-password').stat().st_mode&0o777==0o600
     (root/'control/voice.key').write_text('changed')
     with pytest.raises(ValueError,match='key changed'):runtime.initialize(root)
