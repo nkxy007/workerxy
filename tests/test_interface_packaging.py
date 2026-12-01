@@ -27,6 +27,8 @@ def test_separate_compose_profiles_exclude_noc_models_and_duplicate_voice():
     assert services['cli']['tty'] and services['tui']['stdin_open']
     assert all(port.startswith('127.0.0.1:') for port in services['streamlit']['ports'])
     assert not services['broker'].get('ports') and not services['mcp'].get('ports')
+    assert services['broker']['hostname']=='broker'
+    assert services['broker']['environment']['RABBITMQ_NODENAME']=='rabbit@broker'
     assert set(services['mcp']['depends_on'])=={'initialize'}
 
 

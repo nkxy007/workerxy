@@ -1,4 +1,5 @@
 ARG PYTHON_IMAGE=python:3.12-slim-trixie@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217
+ARG SOURCE_DATE_EPOCH=1795219200
 FROM ${PYTHON_IMAGE} AS dependencies
 RUN python -m venv /opt/venv
 COPY core.txt /build/core.txt
@@ -14,9 +15,10 @@ FROM ${PYTHON_IMAGE} AS cli
 ARG DEBIAN_SNAPSHOT=20261124T000000Z
 RUN rm -f /etc/apt/sources.list.d/debian.sources \
     && printf '%s\n' "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg check-valid-until=no] https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ trixie main" > /etc/apt/sources.list.d/workerxy.list \
-    && apt-get update && apt-get install -y --no-install-recommends tini tshark git libgomp1 openssh-client iputils-ping traceroute inetutils-telnet curl \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tini tshark git libgomp1 libstdc++6 openssh-client iputils-ping traceroute inetutils-telnet curl \
     && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache \
     && groupadd --gid 10001 workerxy && useradd --no-log-init --uid 10001 --gid 10001 --home-dir /data/home --shell /usr/sbin/nologin workerxy \
+    && chage --lastday 2026-11-21 workerxy && rm -f /etc/shadow- /etc/gshadow- /etc/passwd- /etc/group- \
     && install -d -o 10001 -g 10001 -m 0700 /data/home
 COPY --from=dependencies /opt/venv /opt/venv
 COPY runtime.py source.json /opt/workerxy-interfaces/

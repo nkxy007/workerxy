@@ -29,15 +29,17 @@ def main():
     if output.exists() or ROOT in output.parents or any(p.is_symlink() for p in (output,*output.parents)):
         parser.error('Choose a new output directory outside the source repository')
     inputs=[*sorted((ROOT/'docker/interfaces').glob('*')),ROOT/'compose.interfaces.yaml',
-            ROOT/'scripts/workerxy-interfaces',Path(__file__).resolve()]
+            ROOT/'scripts/workerxy-interfaces',ROOT/'docs/deployment/INTERFACES.md',Path(__file__).resolve()]
     names=[str(p.relative_to(ROOT)) for p in inputs if p.is_file()]
     tracked=set(subprocess.check_output(['git','ls-files','-z','--',*names],cwd=ROOT,text=True).split('\0'))
     if set(names)-tracked or subprocess.run(['git','diff','--quiet','HEAD','--',*names],cwd=ROOT).returncode:
         parser.error('Commit the interface build inputs first; unrelated working files are never exported')
     source=json.loads((ROOT/'docker/interfaces/source.json').read_text())
+    fingerprints={name:sha(ROOT/name) for name in names}
     revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     report={'schema_version':1,'workerxy_revision':source['workerxy_revision'],
-            'wheel_sha256':source['wheel_sha256'],'packaging_revision':revision,'images':{}}
+            'wheel_sha256':source['wheel_sha256'],'packaging_revision':revision,
+            'packaging_inputs':fingerprints,'images':{}}
     output.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix='workerxy-interface-build-') as temporary:
         context=Path(temporary)/'context';context.mkdir()
@@ -78,6 +80,8 @@ def main():
         (output/'scripts').mkdir();shutil.copyfile(ROOT/'scripts/workerxy-interfaces',output/'scripts/workerxy-interfaces')
         (output/'scripts/workerxy-interfaces').chmod(0o755)
         shutil.copyfile(ROOT/'docs/deployment/INTERFACES.md',output/'README.md')
+        if fingerprints!={name:sha(ROOT/name) for name in names}:
+            raise ValueError('Interface build inputs changed during the build; no complete bundle is published')
         (output/'build.json').write_text(json.dumps(report,indent=2)+'\n')
         (output/'SHA256SUMS').write_text(''.join(sha(p)+'  '+p.relative_to(output).as_posix()+'\n'
             for p in sorted(output.rglob('*')) if p.is_file() and p.name!='SHA256SUMS'))
