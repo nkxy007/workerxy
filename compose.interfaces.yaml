@@ -1,0 +1,127 @@
+# Standalone WorkerXY interfaces; independent of the NOC Compose deployment.
+x-runtime: &runtime
+  image: ${CLI_IMAGE:?Configure an immutable CLI image}
+  pull_policy: never
+  user: ${APP_UID:?Configure the host owner}:${APP_GID:?Configure the host owner}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ['/tmp:rw,noexec,nosuid,size=128m']
+  mem_limit: 2g
+  cpus: 1.5
+  pids_limit: 256
+  stop_grace_period: 30s
+  logging: {driver: json-file, options: {max-size: 5m, max-file: '2'}}
+  environment:
+    HOME: /data/home
+    WORKERXY_CREDENTIALS_DIR: /run/provider-credentials
+    WORKERXY_DEFER_MODEL_CLIENTS: 'true'
+    WORKERXY_MULTI_USER: '1'
+    WORKERXY_LOG_STDOUT_ONLY: 'true'
+  volumes:
+    - type: bind
+      source: ${INTERFACE_DATA_ROOT:?Configure the private data root}/home
+      target: /data/home
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${INTERFACE_DATA_ROOT}/providers
+      target: /run/provider-credentials
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${INTERFACE_DATA_ROOT}/control
+      target: /run/workerxy-control
+      read_only: true
+      bind: {create_host_path: false}
+  networks: [interfaces, outbound]
+  depends_on:
+    initialize: {condition: service_completed_successfully}
+    broker: {condition: service_healthy}
+    mcp: {condition: service_healthy}
+
+services:
+  initialize:
+    image: ${CLI_IMAGE}
+    pull_policy: never
+    user: ${APP_UID}:${APP_GID}
+    command: [initialize]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    tmpfs: ['/tmp:rw,noexec,nosuid,size=32m']
+    mem_limit: 384m
+    pids_limit: 64
+    restart: 'no'
+    volumes:
+      - type: bind
+        source: ${INTERFACE_DATA_ROOT}
+        target: /installation
+        bind: {create_host_path: false}
+  broker:
+    image: rabbitmq@sha256:fa8746831e6096fc9111365960e1e56871dd5d0d362af67fd48bd8d156aba818
+    environment:
+      RABBITMQ_CONFIG_FILE: /etc/rabbitmq/workerxy/rabbitmq
+    volumes:
+      - type: bind
+        source: ${INTERFACE_DATA_ROOT}/broker
+        target: /etc/rabbitmq/workerxy
+        read_only: true
+        bind: {create_host_path: false}
+      - broker-data:/var/lib/rabbitmq
+    mem_limit: 768m
+    cpus: 1
+    pids_limit: 256
+    restart: unless-stopped
+    logging: {driver: json-file, options: {max-size: 5m, max-file: '2'}}
+    networks: [interfaces]
+    depends_on:
+      initialize: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, ping]
+      interval: 10s
+      timeout: 10s
+      start_period: 30s
+      retries: 12
+  mcp:
+    <<: *runtime
+    command: [mcp]
+    restart: unless-stopped
+    depends_on:
+      initialize: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, python, -c, 'import socket; socket.create_connection(("127.0.0.1",8000),timeout=3).close()']
+      interval: 15s
+      timeout: 6s
+      start_period: 45s
+      retries: 6
+  cli:
+    <<: *runtime
+    command: [cli]
+    stdin_open: true
+    tty: true
+    restart: 'no'
+    profiles: [cli]
+  tui:
+    <<: *runtime
+    image: ${TUI_IMAGE:-${CLI_IMAGE}}
+    command: [tui]
+    stdin_open: true
+    tty: true
+    restart: 'no'
+    profiles: [tui]
+  streamlit:
+    <<: *runtime
+    image: ${STREAMLIT_IMAGE:-${CLI_IMAGE}}
+    command: [streamlit]
+    ports:
+      - '127.0.0.1:${STREAMLIT_PORT:-8501}:8501'
+      - '127.0.0.1:${VOICE_PORT:-8765}:8765'
+    restart: unless-stopped
+    profiles: [streamlit]
+
+networks:
+  interfaces: {internal: true}
+  outbound: {}
+volumes:
+  broker-data: {}

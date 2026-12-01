@@ -1,0 +1,72 @@
+#!/bin/sh
+# Docker-only standalone launcher. Never sources an environment file as code.
+set -eu
+umask 077
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+data=${WORKERXY_INTERFACES_DATA_ROOT:-"$HOME/.net-agent/interfaces"}
+action=${1:-help}
+[ "$#" = 0 ] || shift
+case "$data" in /*) ;; *) echo 'Use an absolute WORKERXY_INTERFACES_DATA_ROOT' >&2; exit 2 ;; esac
+case "$data" in *[!a-zA-Z0-9_./-]*|*/../*|*/..|/) echo 'Unsafe interface data root' >&2; exit 2 ;; esac
+if [ "$action" = configure ]; then
+    cli= tui= streamlit= project=workerxy-interfaces
+    while [ "$#" -gt 0 ]; do
+        [ "$#" -ge 2 ] || { echo 'A configuration option lacks its value' >&2; exit 2; }
+        case "$1" in
+            --cli-image) cli=$2 ;; --tui-image) tui=$2 ;; --streamlit-image) streamlit=$2 ;; --project) project=$2 ;;
+            *) echo 'Unknown configuration option' >&2; exit 2 ;;
+        esac
+        shift 2
+    done
+    [ -n "$cli" ] || { echo 'Supply --cli-image with the verified image digest' >&2; exit 2; }
+    for image in "$cli" "$tui" "$streamlit"; do
+        [ -n "$image" ] || continue
+        case "$image" in sha256:*) digest=${image#sha256:} ;; *@sha256:*) digest=${image##*@sha256:} ;; *) echo 'Use digest-bound images' >&2; exit 2 ;; esac
+        case "$digest" in *[!0-9a-f]*|'') exit 2 ;; esac
+        [ "${#digest}" = 64 ] || exit 2
+        case "$image" in *[!a-zA-Z0-9_./:@-]*) exit 2 ;; esac
+    done
+    case "$project" in ''|*[!a-z0-9_-]*) echo 'Use a lowercase Compose project name' >&2; exit 2 ;; esac
+    [ "$(id -u)" != 0 ] || { echo 'Configure as the non-root installation owner' >&2; exit 2; }
+    mkdir -p "$data"
+    [ ! -L "$data" ] && [ "$(cd -- "$data" && pwd -P)" = "$data" ] && \
+        [ "$(stat -c %u "$data")" = "$(id -u)" ] && [ "$(stat -c %a "$data")" = 700 ] || {
+        echo 'Data root must be owned, private, and free of symlink aliases' >&2; exit 2;
+    }
+    [ ! -e "$data/compose.env" ] || { echo 'Configuration exists; inspect it rather than implicitly replacing images or identity' >&2; exit 2; }
+    for directory in home providers control broker; do
+        [ ! -L "$data/$directory" ] || exit 2
+        mkdir -p "$data/$directory"
+    done
+    set -C
+    {
+        printf 'INTERFACE_DATA_ROOT=%s\nAPP_UID=%s\nAPP_GID=%s\nCOMPOSE_PROJECT_NAME=%s\nCLI_IMAGE=%s\n' "$data" "$(id -u)" "$(id -g)" "$project" "$cli"
+        [ -z "$tui" ] || printf 'TUI_IMAGE=%s\n' "$tui"
+        [ -z "$streamlit" ] || printf 'STREAMLIT_IMAGE=%s\n' "$streamlit"
+        printf 'STREAMLIT_PORT=8501\nVOICE_PORT=8765\n'
+    } > "$data/compose.env"
+    echo 'Configured standalone WorkerXY; supply provider files before running tasks.'
+    exit 0
+fi
+case "$action" in
+    help|--help|-h) echo 'Usage: workerxy-interfaces configure --cli-image DIGEST [--tui-image DIGEST] [--streamlit-image DIGEST] [--project NAME]'; echo 'Then: workerxy-interfaces initialize|cli|tui|streamlit|down|status|logs'; exit 0 ;;
+esac
+[ -f "$data/compose.env" ] && [ ! -L "$data/compose.env" ] || { echo 'Run configure first' >&2; exit 2; }
+case "$action" in
+    tui) grep -q '^TUI_IMAGE=' "$data/compose.env" || { echo 'Configure an explicitly selected TUI image first' >&2; exit 2; } ;;
+    streamlit) grep -q '^STREAMLIT_IMAGE=' "$data/compose.env" || { echo 'Configure an explicitly selected Streamlit image first' >&2; exit 2; } ;;
+esac
+compose() {
+    # The owned configuration wins over stale exports from another installation.
+    unset INTERFACE_DATA_ROOT APP_UID APP_GID CLI_IMAGE TUI_IMAGE STREAMLIT_IMAGE COMPOSE_PROJECT_NAME STREAMLIT_PORT VOICE_PORT
+    exec docker compose --env-file "$data/compose.env" -f "$repo/compose.interfaces.yaml" "$@"
+}
+case "$action" in
+    initialize) compose run --rm --no-deps initialize ;;
+    cli|tui) compose --profile "$action" run --rm "$action" "$action" "$@" ;;
+    streamlit) compose --profile streamlit up -d --wait --wait-timeout 240 streamlit ;;
+    down) compose --profile cli --profile tui --profile streamlit down ;;
+    status) compose --profile cli --profile tui --profile streamlit ps -a ;;
+    logs) compose --profile streamlit logs --tail 100 ;;
+    *) echo 'Unknown interface action' >&2; exit 2 ;;
+esac
