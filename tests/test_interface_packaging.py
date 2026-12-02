@@ -45,6 +45,8 @@ def test_fresh_initialization_is_password_protected_and_never_reseeds(tmp_path,m
     root=tmp_path/'data';root.mkdir(mode=0o700)
     for name in ('home','providers','control','broker'):(root/name).mkdir(mode=0o700)
     monkeypatch.setenv('HOME',str(root/'home'))
+    monkeypatch.setenv('WORKERXY_CREDENTIALS_DIR',str(root/'providers'))
+    monkeypatch.setenv('WORKERXY_SECRET_KEY','isolated-initializer-test')
     prior=os.umask(0o077)
     try:first=runtime.initialize(root)
     finally:os.umask(prior)

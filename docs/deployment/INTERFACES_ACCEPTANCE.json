@@ -1,0 +1,31 @@
+{
+  "local_container_checks_passed": 11,
+  "interface_unit_tests_passed": 5,
+  "clean_customer_host_accepted": false,
+  "operator_accepted_12_8": false,
+  "production_security_cleared": false,
+  "runtime_packaging_revision": "a2ea78f97e0086453c61d47c33d8c1a415753e0f",
+  "workerxy_revision": "6d57521bae077dfcd1967eae56e8d565942dcb9a",
+  "wheel_sha256": "f358a1528b1a4dd45ebcb5d24c2fdccc95170f063443091478c707f59a2bfeed",
+  "images": {
+    "cli": {
+      "reference": "workerxy-cli:0.3.0rc1",
+      "manifest_digest": "sha256:e877ab7ee4f5d9a2b4f657eba5ac3f01cac95ad95a707d675800965034e94a0f",
+      "archive": "cli.oci.tar",
+      "sha256": "6cabdaf52aafe8b16b119565989a1ee9c9a0e8dcdb18d38e73b129caf456ef62"
+    },
+    "tui": {
+      "reference": "workerxy-tui:0.3.0rc1",
+      "manifest_digest": "sha256:fa0ffe337928ff527c4b8907bfce209f26ec6d66d9c5b4bfae2debde35fd11d7",
+      "archive": "tui.oci.tar",
+      "sha256": "ee81c5ae8188bf2f92f7d0eed3f87d6312f6cadbf020009de1aa1fdc1d8a31a5"
+    },
+    "streamlit": {
+      "reference": "workerxy-streamlit:0.3.0rc1",
+      "manifest_digest": "sha256:2b28702d06ab6691d2fc768b1d2f256e2802650764e62d79847bed066276477e",
+      "archive": "streamlit.oci.tar",
+      "sha256": "43a04fcbf9f7e8742dc723e7899a43b3b908690fe18b994139bd32ddc6217256"
+    }
+  },
+  "scope": "Normal committed images, no source overlays; local Docker/container/browser checks only. User-provided clean-host acceptance remains pending."
+}
