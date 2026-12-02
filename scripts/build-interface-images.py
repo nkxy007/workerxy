@@ -22,8 +22,6 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--wheel',type=Path,help='Reuse an already prepared wheel; its pinned checksum is still verified')
-    parser.add_argument('--with-tui',action='store_true')
-    parser.add_argument('--with-streamlit',action='store_true')
     args=parser.parse_args()
     output=args.output.expanduser().absolute()
     if output.exists() or ROOT in output.parents or any(p.is_symlink() for p in (output,*output.parents)):
@@ -59,7 +57,7 @@ def main():
             wheel=next(built.glob('*.whl'))
         if sha(wheel)!=source['wheel_sha256']:raise ValueError('WorkerXY wheel differs from the committed source pin')
         shutil.copyfile(wheel,context/'wheels'/wheel.name)
-        roles=['cli',*(['tui'] if args.with_tui else []),*(['streamlit'] if args.with_streamlit else [])]
+        roles=['interfaces']
         for role in roles:
             reference='workerxy-'+role+':'+source['workerxy_version']
             archive=output/(role+'.oci.tar');metadata=output/(role+'.metadata.json')

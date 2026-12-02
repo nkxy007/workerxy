@@ -1,6 +1,6 @@
 # Standalone WorkerXY interfaces; independent of the NOC Compose deployment.
 x-runtime: &runtime
-  image: ${CLI_IMAGE:?Configure an immutable CLI image}
+  image: ${INTERFACE_IMAGE:?Configure an immutable interface image}
   pull_policy: never
   user: ${APP_UID:?Configure the host owner}:${APP_GID:?Configure the host owner}
   read_only: true
@@ -41,7 +41,7 @@ x-runtime: &runtime
 
 services:
   initialize:
-    image: ${CLI_IMAGE}
+    image: ${INTERFACE_IMAGE}
     pull_policy: never
     user: ${APP_UID}:${APP_GID}
     command: [initialize]
@@ -106,7 +106,6 @@ services:
     profiles: [cli]
   tui:
     <<: *runtime
-    image: ${TUI_IMAGE:-${CLI_IMAGE}}
     command: [tui]
     stdin_open: true
     tty: true
@@ -114,13 +113,24 @@ services:
     profiles: [tui]
   streamlit:
     <<: *runtime
-    image: ${STREAMLIT_IMAGE:-${CLI_IMAGE}}
     command: [streamlit]
+    healthcheck:
+      test: [CMD, python, -c, 'import urllib.request; assert urllib.request.urlopen("http://127.0.0.1:8501/_stcore/health",timeout=3).status==200']
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 6
     ports:
       - '127.0.0.1:${STREAMLIT_PORT:-8501}:8501'
       - '127.0.0.1:${VOICE_PORT:-8765}:8765'
     restart: unless-stopped
     profiles: [streamlit]
+
+  headless:
+    <<: *runtime
+    command: [headless]
+    restart: unless-stopped
+    profiles: [headless]
 
 networks:
   interfaces: {internal: true}

@@ -1,4 +1,4 @@
-# Standalone CLI, enhanced TUI and Streamlit containers
+# One WorkerXY image: CLI, enhanced TUI, Streamlit and headless
 
 `compose.interfaces.yaml` belongs to WorkerXY and is independent of the NOC
 Compose stack. It reuses the existing WorkerXY CLI and Streamlit application;
@@ -6,54 +6,43 @@ the enhanced TUI runs through `workerxy cli --multi-user --tui-enhanced`, which
 attaches the real agent and event bus. This is not the dashboard-only `workerxy tui`
 entrypoint. No NOC, Keycloak or Ollama container is started by this Compose file.
 
-The CLI image contains the pinned WorkerXY wheel and core dependencies. The TUI
-and Streamlit images share that base and add their own hash-locked extras. No
-Playwright browser, GPU library or model weight is included. Optional images are
-built/downloaded only when selected. All frontends use the baked-in installed
-SDK; no checkout or `.env` source file is mounted into an application.
+The single `workerxy-interfaces` image contains the pinned WorkerXY wheel and both
+hash-locked UI dependency sets. Select `--cli`, `--tui`, `--streamlit` or
+`--headless` at startup; positional mode names are also accepted. Selecting a
+mode starts only that frontend, not all four. No Playwright browser, GPU library
+or model weight is included. All modes use the baked-in SDK; no checkout or
+`.env` source file is mounted into an application. MCP and initialization reuse
+this same image; RabbitMQ remains a separate vendor image.
 
-## Build selected images
+## Build the combined image
 
 Builder prerequisites: Linux amd64, Docker with Buildx/OCI image store, Python
 3.12+, uv and the pinned Git object recorded in `docker/interfaces/source.json`.
 Installation hosts need Docker/Compose and standard shell tools, not Python or uv.
 
 ```sh
-python3 scripts/build-interface-images.py --output /tmp/workerxy-cli-release
-# Explicit optional interfaces:
-python3 scripts/build-interface-images.py --output /tmp/workerxy-all-interfaces \
-  --with-tui --with-streamlit
+python3 scripts/build-interface-images.py --output /tmp/workerxy-interface-release
 ```
 
 The builder exports only the pinned Git revision for the wheel. Unrelated working
 edits, development data and credentials are not build inputs. An existing normal
 wheel can be supplied using `--wheel PATH`; its pinned checksum is mandatory.
-Outputs include OCI archives, source/image identities, the launcher/Compose file
-and SHA256SUMS. No registry push or release publication is performed.
+Outputs include one `interfaces.oci.tar` archive, source/image identities, the
+launcher/Compose file and SHA256SUMS. No registry push or release publication is performed.
 
 ## Install and select an interface
 
 Verify downloaded artifacts against checksums obtained from a trusted release
-channel, then load only their supplied, selected OCI archives. Set the real
-immutable image digests from `build.json` below; placeholder values are deliberately
-not runnable. The local image policy is `never`, so a missing optional image is
-refused instead of silently downloading another image.
+channel. Use the immutable digest from `build.json`; the placeholder is deliberately
+not runnable. All services reuse this digest. The image pull policy is `never`.
 
 ```sh
-docker load -i /path/to/verified/cli.oci.tar
-# Only for the interfaces you explicitly requested:
-docker load -i /path/to/verified/tui.oci.tar
-docker load -i /path/to/verified/streamlit.oci.tar
-
-./scripts/workerxy-interfaces configure \
-  --cli-image sha256:VERIFIED_CLI_DIGEST \
-  --tui-image sha256:VERIFIED_TUI_DIGEST \
-  --streamlit-image sha256:VERIFIED_STREAMLIT_DIGEST
+docker load -i /path/to/verified/interfaces.oci.tar
+./scripts/workerxy-interfaces configure --image sha256:VERIFIED_INTERFACE_DIGEST
 ./scripts/workerxy-interfaces initialize
 ```
 
-Omit either optional image flag when it is not needed. Configuration is private
-and is never sourced as shell code. Data defaults to `~/.net-agent/interfaces`;
+Configuration is private and is never sourced as shell code. Data defaults to `~/.net-agent/interfaces`;
 set `WORKERXY_INTERFACES_DATA_ROOT` to an absolute private alternative before every
 launcher command. Configure as the non-root Docker installation owner. Existing
 configuration is not overwritten; unmarked legacy data is not adopted or migrated.
@@ -68,12 +57,32 @@ for example `OPENAI_KEY` or `GEMINI_KEY`; keep each file mode 0600. No key is
 needed to render Streamlit's login screen. Real tasks need the relevant provider.
 
 ```sh
-./scripts/workerxy-interfaces cli --model YOUR_CONFIGURED_MODEL
-./scripts/workerxy-interfaces tui --model YOUR_CONFIGURED_MODEL
-./scripts/workerxy-interfaces streamlit
+./scripts/workerxy-interfaces --cli --model YOUR_CONFIGURED_MODEL
+./scripts/workerxy-interfaces --tui --model YOUR_CONFIGURED_MODEL
+./scripts/workerxy-interfaces --streamlit
 ./scripts/workerxy-interfaces status
 ./scripts/workerxy-interfaces down
 ```
+
+Headless mode preserves the existing `workerxy headless` RabbitMQ job listener,
+without a terminal UI or Streamlit. It uses the same private broker and MCP.
+Pass the existing agent/model options through the launcher:
+
+```sh
+./scripts/workerxy-interfaces --headless --agent net-agent --model YOUR_CONFIGURED_MODEL
+```
+
+This runs in the foreground without a TTY; stop with Ctrl+C. For a background
+worker using the SDK's default options:
+
+```sh
+docker compose --env-file "$HOME/.net-agent/interfaces/compose.env" \
+  -f compose.interfaces.yaml --profile headless up -d headless
+```
+
+Headless keeps the existing unattended/auto-approval semantics. A2A flags remain
+available, but no A2A host port is published by default. Provider credentials are
+needed for actual jobs. `--headless --help` lists SDK options without model calls.
 
 CLI/TUI are interactive `run --rm` clients. Streamlit is a persistent service at
 `http://127.0.0.1:8501`; its existing embedded voice server is published at
@@ -82,10 +91,10 @@ are loopback-only; use an SSH tunnel for remote access. The existing Streamlit
 voice link uses HTTP and port 8765; externally exposed HTTPS/SSO requires a
 separately configured matching proxy/origin and is not silently enabled here.
 
-Each selected frontend starts only its initializer, private MCP and RabbitMQ
+Each selected mode starts only its initializer, private MCP and RabbitMQ
 dependencies. Neither dependency publishes a host port. Services run with bounded
 resources; applications are non-root, read-only and have no Docker socket or extra
-capabilities. One active frontend owns each data root, preventing duplicate
+capabilities. One active mode owns each data root, preventing duplicate
 scheduled consumers against shared state. Stop it before switching, or use a
 separate data root AND Compose project for an independent installation.
 

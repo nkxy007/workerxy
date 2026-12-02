@@ -16,9 +16,10 @@ runtime=importlib.util.module_from_spec(spec);spec.loader.exec_module(runtime)
 def test_separate_compose_profiles_exclude_noc_models_and_duplicate_voice():
     compose=yaml.safe_load((ROOT/'compose.interfaces.yaml').read_text())
     services=compose['services']
-    assert set(services)=={'initialize','broker','mcp','cli','tui','streamlit'}
-    for name in ('cli','tui','streamlit'):
+    assert set(services)=={'initialize','broker','mcp','cli','tui','streamlit','headless'}
+    for name in ('cli','tui','streamlit','headless'):
         service=services[name]
+        assert service['image']=='${INTERFACE_IMAGE:?Configure an immutable interface image}'
         assert service['profiles']==[name] and service['command']==[name]
         assert service['read_only'] and service['cap_drop']==['ALL']
         assert service['pull_policy']=='never' and not service.get('build')
@@ -35,6 +36,7 @@ def test_separate_compose_profiles_exclude_noc_models_and_duplicate_voice():
 def test_existing_cli_and_agent_backed_tui_commands_are_preserved():
     assert runtime.interface_command('cli',['--model','chosen'])==['workerxy','cli','--multi-user','--model','chosen']
     assert runtime.interface_command('tui',[])==['workerxy','cli','--multi-user','--tui-enhanced']
+    assert runtime.interface_command('headless',['--model','chosen'])==['workerxy','headless','--model','chosen']
     with pytest.raises(ValueError):runtime.interface_command('cli',['--tui-enhanced'])
     with pytest.raises(ValueError):runtime.interface_command('streamlit',['--server.port=9999'])
     command=runtime.interface_command('streamlit',[])
@@ -87,14 +89,25 @@ def test_docker_only_configuration_requires_digest_and_forwards_cli_arguments(tm
     docker=tools/'docker';docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$TEST_DOCKER_LOG"\n');docker.chmod(0o700)
     env=dict(os.environ,WORKERXY_INTERFACES_DATA_ROOT=str(data),PATH=str(tools)+os.pathsep+os.environ['PATH'],TEST_DOCKER_LOG=str(log))
     script=['sh',str(ROOT/'scripts/workerxy-interfaces')]
-    bad=subprocess.run([*script,'configure','--cli-image','workerxy:latest'],env=env,capture_output=True)
+    bad=subprocess.run([*script,'configure','--image','workerxy:latest'],env=env,capture_output=True)
     assert bad.returncode and not data.exists()
-    configured=subprocess.run([*script,'configure','--cli-image','sha256:'+'a'*64],env=env,capture_output=True)
+    configured=subprocess.run([*script,'configure','--image','sha256:'+'a'*64],env=env,capture_output=True)
     assert configured.returncode==0,configured.stderr
     before=(data/'compose.env').read_bytes()
-    assert b'TUI_IMAGE=' not in before and b'STREAMLIT_IMAGE=' not in before
-    assert subprocess.run([*script,'tui'],env=env,capture_output=True).returncode and not log.exists()
+    assert b'INTERFACE_IMAGE=sha256:' in before and b'CLI_IMAGE=' not in before
+    for mode in ('--cli','--tui','--headless'):
+        assert subprocess.run([*script,mode,'--model','chosen'],env=env,capture_output=True).returncode==0
+        assert log.read_text().splitlines()[-3:]==[mode[2:],'--model','chosen']
     assert subprocess.run([*script,'cli','--model','chosen'],env=env,capture_output=True).returncode==0
     assert log.read_text().splitlines()[-3:]==['cli','--model','chosen']
-    assert subprocess.run([*script,'configure','--cli-image','sha256:'+'b'*64],env=env,capture_output=True).returncode
+    assert subprocess.run([*script,'configure','--image','sha256:'+'b'*64],env=env,capture_output=True).returncode
     assert (data/'compose.env').read_bytes()==before
+
+
+def test_single_image_builder_has_all_extras_and_no_mode_specific_healthcheck():
+    dockerfile=(ROOT/'docker/interfaces/Dockerfile').read_text()
+    assert 'AS interfaces' in dockerfile and 'AS tui' not in dockerfile and 'AS streamlit' not in dockerfile
+    assert '-r /build/tui.txt -r /build/streamlit.txt' in dockerfile
+    assert 'HEALTHCHECK NONE' in dockerfile
+    builder=(ROOT/'scripts/build-interface-images.py').read_text()
+    assert "roles=['interfaces']" in builder and '--with-tui' not in builder and '--with-streamlit' not in builder

@@ -32,18 +32,20 @@ def port():
 
 with tempfile.TemporaryDirectory(prefix='workerxy-interface-check-') as temporary:
     work=Path(temporary);data=work/'installation';project='workerxy-interface-check-'+uuid.uuid4().hex[:8]
-    keys={'INTERFACE_DATA_ROOT','APP_UID','APP_GID','CLI_IMAGE','TUI_IMAGE','STREAMLIT_IMAGE','COMPOSE_PROJECT_NAME','STREAMLIT_PORT','VOICE_PORT','COMPOSE_PROFILES'}
+    keys={'INTERFACE_DATA_ROOT','APP_UID','APP_GID','INTERFACE_IMAGE','CLI_IMAGE','TUI_IMAGE','STREAMLIT_IMAGE','COMPOSE_PROJECT_NAME','STREAMLIT_PORT','VOICE_PORT','COMPOSE_PROFILES'}
     environment={k:v for k,v in os.environ.items() if k not in keys}
     environment['WORKERXY_INTERFACES_DATA_ROOT']=str(data)
     images={name:row['manifest_digest'] for name,row in build['images'].items()}
     run(['sh',repo/'scripts/workerxy-interfaces','configure','--project',project,
-         '--cli-image',images['cli'],'--tui-image',images['tui'],'--streamlit-image',images['streamlit']],env=environment)
+         '--image',images['interfaces']],env=environment)
     uiport,voiceport=port(),port()
     path=data/'compose.env';path.write_text(path.read_text().replace('STREAMLIT_PORT=8501','STREAMLIT_PORT='+str(uiport)).replace('VOICE_PORT=8765','VOICE_PORT='+str(voiceport)))
     compose=['docker','compose','--env-file',path,'-f',repo/'compose.interfaces.yaml']
     started=False
     try:
         config=json.loads(run([*compose,'--profile','streamlit','config','--format','json'],env=environment))
+        assert set(images)=={'interfaces'}
+        assert all(row['image']==images['interfaces'] for name,row in config['services'].items() if name!='broker')
         assert not any('noc' in name or 'local-model' in name or 'vpn' in name for name in config['services'])
         record('separate-standalone-compose-excludes-noc-ollama-vpn-and-extra-voice-service')
         run([*compose,'run','--rm','--no-deps','initialize'],env=environment)
@@ -57,15 +59,16 @@ with tempfile.TemporaryDirectory(prefix='workerxy-interface-check-') as temporar
             '--mount','type=bind,source='+str(data/'home')+',target=/data/home',
             '--mount','type=bind,source='+str(data/'providers')+',target=/run/provider-credentials,readonly',
             '--mount','type=bind,source='+str(data/'control')+',target=/run/workerxy-control,readonly']
-        for kind in ('cli','tui'):
-            helptext=run([*common,images[kind],kind,'--help'])
-            assert '--multi-user' in helptext and '--tui-enhanced' in helptext
-        record('actual-installed-sdk-cli-and-agent-backed-tui-help-without-provider-access')
-        text=run([*common,'--entrypoint','python',images['cli'],'-c',
-            'import importlib.util,importlib.metadata;assert importlib.util.find_spec("streamlit") is None;assert importlib.util.find_spec("textual") is None;print(importlib.metadata.version("workerxy"))'])
+        for kind in ('cli','tui','headless'):
+            helptext=run([*common,images['interfaces'],'--'+kind,'--help'])
+            if kind=='headless':assert '--agent' in helptext and '--a2a' in helptext
+            else:assert '--multi-user' in helptext and '--tui-enhanced' in helptext
+        record('actual-installed-sdk-cli-agent-backed-tui-and-headless-flags-without-provider-access')
+        text=run([*common,'--entrypoint','python',images['interfaces'],'-c',
+            'import importlib.util,importlib.metadata;assert importlib.util.find_spec("streamlit") is not None;assert importlib.util.find_spec("textual") is not None;print(importlib.metadata.version("workerxy"))'])
         assert text.strip()=='0.3.0rc1'
-        record('cli-image-has-pinned-sdk-without-streamlit-or-textual-extras')
-        run([*common,'--entrypoint','python',images['tui'],'-c',
+        record('one-image-contains-pinned-sdk-and-both-streamlit-and-textual')
+        run([*common,'--entrypoint','python',images['interfaces'],'-c',
             'import asyncio;from net_deepagent_cli.tui.app import WorkerXYApp;from net_deepagent_cli.tui.screens.dashboard import DashboardScreen\n'
             'async def check():\n app=WorkerXYApp()\n async with app.run_test(size=(120,40)) as pilot:\n  await pilot.pause();assert isinstance(app.screen,DashboardScreen)\nasyncio.run(check())'],timeout=120)
         record('actual-textual-dashboard-mounted-offline-from-installed-wheel')
@@ -91,8 +94,9 @@ with tempfile.TemporaryDirectory(prefix='workerxy-interface-check-') as temporar
         output=run(['node',args.browser_driver],env=dict(environment,INTERFACE_TEST_URL='http://127.0.0.1:'+str(uiport)),timeout=120)
         assert '"ok":true' in output
         record('actual-streamlit-browser-login-renders-without-provider-keys')
-        denied=subprocess.run([*map(str,common),images['cli'],'cli'],capture_output=True,text=True,timeout=30)
-        assert denied.returncode and 'Another interface owns this data root' in denied.stderr
+        for kind in ('--cli','--headless'):
+            denied=subprocess.run([*map(str,common),images['interfaces'],kind],capture_output=True,text=True,timeout=30)
+            assert denied.returncode and 'Another interface owns this data root' in denied.stderr
         record('active-frontend-ownership-refuses-duplicate-agent-scheduler-process')
         publish='''import asyncio,aio_pika
 from pathlib import Path
@@ -127,5 +131,5 @@ asyncio.run(main())'''
             for secret in [data/'admin-password',*list((data/'control').glob('*'))]:
                 if secret.is_file():text=text.replace(secret.read_text().strip(),'[REDACTED]')
             (args.output/'private-compose.log').write_text(text)
-        subprocess.run(list(map(str,[*compose,'--profile','cli','--profile','tui','--profile','streamlit','down','--volumes','--remove-orphans'])),env=environment,capture_output=True,timeout=120)
+        subprocess.run(list(map(str,[*compose,'--profile','cli','--profile','tui','--profile','streamlit','--profile','headless','down','--volumes','--remove-orphans'])),env=environment,capture_output=True,timeout=120)
 print(json.dumps({'ok':True,'checks':len(checks)}),flush=True)

@@ -84,8 +84,10 @@ def initialize(root):
 
 def interface_command(kind,extra):
     if kind in {'cli','tui'}:
-        if '--tui-enhanced' in extra and kind=='cli':raise ValueError('Select the TUI image for enhanced TUI dependencies')
+        if '--tui-enhanced' in extra and kind=='cli':raise ValueError('Select --tui for enhanced TUI mode')
         return ['workerxy','cli','--multi-user',*(['--tui-enhanced'] if kind=='tui' else []),*extra]
+    if kind=='headless':
+        return ['workerxy','headless',*extra]
     if kind=='streamlit':
         if extra:raise ValueError('Streamlit server options are fixed by the container contract')
         module=importlib.util.find_spec('ui')
@@ -98,8 +100,9 @@ def interface_command(kind,extra):
 def main():
     os.umask(0o077)
     kind=sys.argv[1] if len(sys.argv)>1 else 'cli';extra=sys.argv[2:]
+    if kind in {'--cli','--tui','--streamlit','--headless'}:kind=kind[2:]
     if kind in {'--help','-h'}:
-        print('WorkerXY interface modes: initialize, cli, tui, streamlit, mcp');return
+        print('WorkerXY interface modes: --cli, --tui, --streamlit, --headless (also positional); internal: initialize, mcp');return
     if kind=='initialize':
         print(json.dumps({'initialized':True,'id':initialize('/installation')['id']}));return
     home=Path(os.environ['HOME'])
