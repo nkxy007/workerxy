@@ -1229,69 +1229,19 @@ async def linux_server_ssh_tool(management_ip: str, command: List[str], intentio
 
 @mcp.tool()
 async def execute_shell_command(command: str, intention: str = "", timeout: int = 60) -> str:
+    """Execute diagnostic CLI commands inside this MCP executor.
+
+    Packaged commands include ping, curl, SSH clients, routing/DNS tools and
+    Wireshark analysis utilities. Remote-device commands use the dedicated SSH
+    tools. System packages are installed at image build time; managed executors
+    have read-only application filesystems. Nonzero exits and timeouts return
+    MCP tool errors, including the command's diagnostic output.
     """
-    Execute a shell or bash command on the host machine in a safe manner.
-    This can safely be used with AI agent with no risk of damaging the local machine.
-    Use this for network diagnostics (ping, traceroute, dig, curl, tshark, netstatetc.) or other CLI tasks.
-    sometime when tools are missing you may install them using apt-get or yum or dnf etc.
-    
-    Args:
-        command (str): The shell command to execute.
-        intention (str): Optional LLM intention to call this tool. When omitted,
-            the server records a bounded diagnostic fallback instead of failing
-            argument validation. The command remains subject to the normal
-            authorization and tool-monitor controls.
-        timeout (int): Timeout in seconds (default: 60).
-        
-    Returns:
-        str: Combined stdout and stderr output.
-    """
+    from utils.shell_execution import run_shell_command
     effective_intention = str(intention or "").strip() or "Execute the operator-requested host diagnostic command"
-    logger.debug(f"Executing tool: execute_shell_command with args: command={command}, timeout={timeout}")
-    logger.info(f"Intention: {effective_intention}")
     log_tool_call_to_csv(execute_shell_command.__name__, effective_intention, command=command, timeout=timeout)
-    logger.info(f"Executing shell command: {command}")
-    
-    try:
-        # Use asyncio.create_subprocess_shell for non-blocking execution
-        process = await asyncio.create_subprocess_shell(
-            command,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE
-        )
-        
-        try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-            
-            output = ""
-            if stdout:
-                output += stdout.decode().strip()
-            if stderr:
-                if output:
-                    output += "\nSTDERR:\n"
-                output += stderr.decode().strip()
-                
-            return_code = process.returncode
-            if return_code != 0:
-                output += f"\nCommand failed with return code {return_code}"
-                
-            logger.debug(f"Tool execute_shell_command output: {output}")
-            return output
-            
-        except asyncio.TimeoutError:
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-            result = f"Error: Command timed out after {timeout} seconds"
-            logger.debug(f"Tool execute_shell_command output: {result}")
-            return result
-            
-    except Exception as e:
-        logger.error(f"Error executing shell command: {e}\n{traceback.format_exc()}")
-        result = f"Error executing command: {str(e)}"
-        logger.debug(f"Tool execute_shell_command output: {result}")
-        return result
+    return await run_shell_command(command, timeout=timeout)
+
 
 @mcp.tool()
 async def execute_generated_code(code: str, intention: str, mode: str = "docker", dependencies: List[str] = []) -> str:

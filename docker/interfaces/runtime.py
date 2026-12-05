@@ -120,6 +120,8 @@ def main():
         print('WorkerXY interface modes: --cli, --tui, --streamlit, --headless (also positional); internal: initialize, mcp');return
     if kind=='initialize':
         print(json.dumps({'initialized':True,'id':initialize('/installation')['id']}));return
+    from utils.mcp_runtime import check_commands
+    check_commands()
     home=Path(os.environ['HOME'])
     marker=home/'.net-deepagent/interface-installation.json'
     identity=json.loads(read_private(marker))

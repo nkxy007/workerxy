@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "packages": {
+    "iputils-ping": ["ping", "ping6"],
+    "iputils-tracepath": ["tracepath"],
+    "curl": ["curl"],
+    "openssh-client": ["ssh", "scp", "sftp"],
+    "iproute2": ["ip", "ss"],
+    "traceroute": ["traceroute"],
+    "inetutils-telnet": ["telnet"],
+    "netcat-openbsd": ["nc"],
+    "bind9-dnsutils": ["dig", "nslookup"],
+    "bind9-host": ["host"],
+    "net-tools": ["netstat", "arp", "route"],
+    "tcpdump": ["tcpdump"],
+    "nmap": ["nmap"],
+    "mtr-tiny": ["mtr"],
+    "procps": ["ps", "free"],
+    "lsof": ["lsof"],
+    "jq": ["jq"],
+    "openssl": ["openssl"],
+    "ca-certificates": [],
+    "tshark": ["tshark", "capinfos", "editcap", "mergecap", "text2pcap", "dumpcap"],
+    "git": ["git"],
+    "bash": ["bash"],
+    "coreutils": ["timeout", "cat", "head", "tail", "sort", "uniq", "cut", "date", "df", "du"],
+    "grep": ["grep"],
+    "sed": ["sed"],
+    "mawk": ["awk"],
+    "findutils": ["find", "xargs"]
+  },
+  "external_backends": {
+    "cloud_ssh_tool": "AWS/Azure/gcloud executables run on the configured remote management machine via Paramiko, not in MCP.",
+    "net_run_command": "Device operating-system commands execute remotely via Paramiko; they are not local Linux binary dependencies.",
+    "execute_generated_code.docker": "Requires an explicitly provisioned Docker execution backend; the managed MCP application has no Docker socket.",
+    "live_capture_and_raw_scans": "Require appropriate network namespace and kernel permissions; installing binaries does not grant host capture or raw sockets. Offline packet analysis and TCP connect scans work without those capabilities."
+  }
+}

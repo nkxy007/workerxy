@@ -213,3 +213,16 @@ mounted token and configured Vault connection. It conflicts visibly with an
 explicit `local-vault` or `environment` selection. Setting
 `CREDENTIALS_SOURCE=hashicorp` in the owned environment remains the preferred way
 to select the same source for both the frontend and its MCP dependency.
+
+## MCP utilities and session-close compatibility
+
+The combined image installs the shared `config/mcp_runtime_tools.json` command
+contract, including network/DNS/HTTP/SSH and packet-analysis utilities. Image
+builds and startup check the required commands. The same source-specific MCP
+1.30.0 transport backport used by NOC is applied during the build and recorded at
+`/opt/workerxy-interfaces/mcp-transport-patch.json`. Stateful HTTP/SSE behavior
+is preserved; normal close races are fixed without hiding unexpected errors.
+Shell nonzero exits and timeouts are MCP errors and cancelled subprocesses are
+reaped. No Docker socket or new application capabilities are granted. Cloud
+CLIs run on the remote SSH management endpoint; live capture/raw scan operations
+still require appropriate kernel/network permissions.

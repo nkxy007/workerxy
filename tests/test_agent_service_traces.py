@@ -768,3 +768,32 @@ class TestPayloadNormalizationAndToolExtraction:
         finished = [e for e in published if isinstance(e, AgentFinished) and e.node_id == "tool-run-1"]
         assert len(finished) == 1
         assert finished[0].raw_output == "64 bytes from 8.8.8.8"
+
+
+@pytest.mark.asyncio
+async def test_explicit_tool_error_result_publishes_failed_span_and_ui_status():
+    from langchain_core.messages import ToolMessage
+    from services.agent_service import AgentService
+    from net_deepagent_cli.tui.events.event_types import AgentFailed, AgentFinished
+    output=ToolMessage(content="diagnostic failed",tool_call_id="call-1",status="error")
+    events=[
+        {"event":"on_tool_start","name":"execute_shell_command","run_id":"tool-1","data":{"input":{}}},
+        {"event":"on_tool_end","name":"execute_shell_command","run_id":"tool-1","data":{"output":output}},
+    ]
+    agent=MagicMock();agent.astream_events=MagicMock(return_value=_fake_astream_events(events))
+    published=[];bus=AsyncMock();bus.publish.side_effect=lambda event:published.append(event)
+    with patch("services.event_bus.get_event_bus",return_value=bus):
+        chunks=[chunk async for chunk in object.__new__(AgentService)._stream_events_to_bus(
+            agent=agent,agent_input={"messages":[]},task_id="task-1",task_name="diagnostic",session_id="session-1",user_input="diagnose")]
+    assert any(isinstance(event,AgentFailed) and event.node_id=="tool-1" for event in published)
+    assert not any(isinstance(event,AgentFinished) and event.node_id=="tool-1" for event in published)
+    assert next(chunk for chunk in chunks if chunk["type"]=="tool")["metadata"]["is_error"] is True
+
+
+@pytest.mark.parametrize("result,failed",[
+    ({"isError":True},True),({"status":"error"},True),({"status":"success"},False),
+    ("Error budget is healthy",False),({"message":"error rate is zero"},False),
+])
+def test_tool_failure_detection_requires_explicit_status(result,failed):
+    from services.agent_service import AgentService
+    assert AgentService._tool_result_failed(result) is failed

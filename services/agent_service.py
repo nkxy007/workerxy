@@ -1069,6 +1069,15 @@ class AgentService:
         return str(obj)
 
     @staticmethod
+    def _tool_result_failed(result: Any) -> bool:
+        """Use explicit tool/MCP status, never guess failure from prose."""
+        if getattr(result, "status", None) == "error" or getattr(result, "isError", False) is True:
+            return True
+        if isinstance(result, dict):
+            return result.get("status") == "error" or result.get("isError") is True
+        return False
+
+    @staticmethod
     def _extract_tool_output(out_obj: Any) -> str:
         """Extract clean text/string output from tool results (ToolMessage, Command, dict, list)."""
         if out_obj is None:
@@ -1284,7 +1293,7 @@ class AgentService:
                     yield {
                         "type": "tool",
                         "content": clean_tool_text,
-                        "metadata": {"tool_name": name},
+                        "metadata": {"tool_name": name, "is_error": self._tool_result_failed(raw_tool_out)},
                     }
 
                 # ── EventBus telemetry (node filtering matches TUI) ──────────────
@@ -1436,6 +1445,9 @@ class AgentService:
                         norm_out = self._normalize_payload(out)
                         raw_output_str = json.dumps(norm_out, default=str) if isinstance(norm_out, (dict, list)) else (str(norm_out) if norm_out is not None else None)
 
+                    if kind == "on_tool_end" and self._tool_result_failed(out):
+                        await bus.publish(AgentFailed(node_id=run_id, error=raw_output_str or "Tool execution failed"))
+                        continue
                     await bus.publish(AgentFinished(
                         node_id=run_id,
                         prompt_tokens=prompt_tokens,
