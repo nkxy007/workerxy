@@ -1,4 +1,4 @@
-"""Explicit container credential source; legacy launches remain unchanged.
+"""Explicit credential sources; legacy launches remain unchanged.
 
 Files are a read-only JSON object or allow-listed individual secret files. Never
 scan arbitrary home directories, log values or execute a credential file.
@@ -26,21 +26,29 @@ VOICE_SECRET_KEY KC_CLIENT_SECRET VAULT_ADDR VAULT_TOKEN VAULT_MOUNT VAULT_PATH'
 
 
 def configured():
-    return bool(os.getenv('WORKERXY_CREDS_FILE') or os.getenv('WORKERXY_CREDENTIALS_DIR'))
+    return bool(os.getenv('WORKERXY_CREDENTIALS_BACKEND') or os.getenv('WORKERXY_CREDS_FILE')
+                or os.getenv('WORKERXY_CREDENTIALS_DIR'))
 
 
-def _read(path):
+def _read_bytes(path, limit=65536):
     try:
         descriptor=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         with os.fdopen(descriptor,'rb') as stream:
             metadata=os.fstat(stream.fileno())
-            if not stat.S_ISREG(metadata.st_mode) or metadata.st_size>65536 or metadata.st_mode & 0o022:
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_size>limit or metadata.st_mode & 0o022:
                 raise ValueError()
-            value=stream.read(65537)
-        if len(value)>65536:raise ValueError()
-        return value.decode('utf-8').strip()
-    except (OSError,UnicodeError,ValueError):
-        raise ValueError('Configured credential input is missing, unreadable, oversized or not a regular UTF-8 file') from None
+            value=stream.read(limit+1)
+        if len(value)>limit:raise ValueError()
+        return value
+    except (OSError,ValueError):
+        raise ValueError('Configured credential input is missing, unreadable, oversized or not a regular file') from None
+
+
+def _read(path):
+    try:
+        return _read_bytes(path).decode('utf-8').strip()
+    except UnicodeError:
+        raise ValueError('Configured credential input must be UTF-8') from None
 
 
 # Alias families must be treated as one setting when an individual file
@@ -60,6 +68,10 @@ def _json(path, *, strict):
         values = json.loads(_read(path))
     except json.JSONDecodeError:
         raise ValueError('Configured credential JSON is malformed') from None
+    return _accepted(values, strict=strict)
+
+
+def _accepted(values, *, strict=False):
     if not isinstance(values, dict):
         raise ValueError('Configured credential JSON must be an object')
     unknown = set(values) - ALLOWED_KEYS
@@ -71,6 +83,50 @@ def _json(path, *, strict):
     values = {key: value for key, value in values.items() if key in ALLOWED_KEYS}
     _validate(values)
     return values
+
+
+def _scope_path(directory, filename):
+    root = Path(directory) if directory else None
+    if root is None or not root.is_dir() or root.is_symlink():
+        raise ValueError('Configure a regular credential directory or an explicit secret path')
+    return root / filename
+
+
+def _local_vault(directory):
+    from utils.vault_credentials import decrypt_local_vault
+    vault = os.getenv('WORKERXY_VAULT_FILE')
+    password_file = os.getenv('WORKERXY_VAULT_PASSWORD_FILE')
+    vault = Path(vault) if vault else _scope_path(directory, '.creds.vault')
+    password_file = Path(password_file) if password_file else _scope_path(directory, 'VAULT_PASSWORD')
+    try:
+        password = _read_bytes(password_file).decode('utf-8').rstrip('\r\n')
+    except UnicodeError:
+        raise ValueError('Local Vault password file must be UTF-8') from None
+    if not password:
+        raise ValueError('Local Vault requires a nonempty password file')
+    try:
+        values = decrypt_local_vault(_read_bytes(vault, 131072), password)
+    except Exception:
+        raise ValueError('Local Vault could not be unlocked; check file, password and encrypted format') from None
+    return _accepted(values)
+
+
+def _hashicorp(directory):
+    from utils.vault_credentials import read_hashicorp
+    token_file = os.getenv('VAULT_TOKEN_FILE')
+    # Compose always supplies the scoped file reference. Direct SDK callers may
+    # retain the existing VAULT_TOKEN environment workflow.
+    if token_file:
+        token = _read(Path(token_file))
+    elif os.getenv('VAULT_TOKEN'):
+        token = os.environ['VAULT_TOKEN']
+    else:
+        token = _read(_scope_path(directory, 'VAULT_TOKEN'))
+    try:
+        values = read_hashicorp(token)
+    except Exception:
+        raise ValueError('HashiCorp Vault could not load credentials; check address, authentication, TLS, mount and path') from None
+    return _accepted(values)
 
 
 def _validate(values):
@@ -89,16 +145,28 @@ def _validate(values):
 def load():
     json_file = os.getenv('WORKERXY_CREDS_FILE')
     directory = os.getenv('WORKERXY_CREDENTIALS_DIR')
-    if json_file and directory:
-        raise ValueError('Configure one container credential source, not both file and directory')
-    if not json_file and not directory:
+    mode = os.getenv('WORKERXY_CREDENTIALS_BACKEND') or 'files'
+    if not configured():
         return {}
     values, source = {}, 'none'
     try:
-        if json_file:
+        if mode not in {'files', 'local-vault', 'hashicorp', 'environment'}:
+            raise ValueError('Unsupported credential source; select files, local-vault, hashicorp or environment')
+        if json_file and (directory or mode != 'files'):
+            raise ValueError('Explicit credential JSON cannot be combined with another source')
+        if mode == 'local-vault':
+            source = mode
+            values = _local_vault(directory)
+        elif mode == 'hashicorp':
+            source = mode
+            values = _hashicorp(directory)
+        elif mode == 'environment':
+            source = mode
+            values = {key: os.environ[key] for key in ALLOWED_KEYS if key in os.environ}
+        elif json_file:
             source = 'explicit-json'
             values = _json(Path(json_file), strict=True)
-        else:
+        elif directory:
             root = Path(directory)
             if not root.is_dir() or root.is_symlink():
                 raise ValueError('Configured credential directory is unavailable or a symbolic link')
@@ -127,6 +195,8 @@ def load():
                 if legacy.exists() or legacy.is_symlink():
                     source = 'home-json'
                     values = _json(legacy, strict=False)
+        else:
+            raise ValueError('File credential source requires a file or directory')
         _validate(values)
     except ValueError:
         _LOG.error('Credential source rejected; check JSON, permissions and alias consistency',

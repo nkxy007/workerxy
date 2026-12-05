@@ -118,3 +118,91 @@ secrets. Keep credential files owned by the installation owner and mode 0600.
 Restart frontend and MCP processes after file-content changes; changed Compose
 environment/mount settings require recreation. Credentials remain outside images.
 This source pin requires a new image build; previous image receipts are historical.
+
+## Vault and environment sources in containers
+
+Set `CREDENTIALS_SOURCE` in the installation's private `compose.env` to one of
+`files` (default), `local-vault`, `hashicorp`, or `environment`. The application
+receives this as `WORKERXY_CREDENTIALS_BACKEND`. This is an explicit source choice:
+Vault modes do not merge or fall back to JSON. Invalid selection, decryption,
+authentication, TLS or secret-read errors stop startup with a value-free error.
+Existing source launches without these variables retain the original helper flags
+and interactive Vault behavior. Container startup never prompts for passwords.
+
+For NOC, source and connection settings can be overridden per service with the
+`NOC_`, `VOICE_`, or `MCP_` prefix, for example `NOC_CREDENTIALS_SOURCE=hashicorp`
+and `NOC_VAULT_PATH=applications/noc`. Unprefixed settings apply to all services.
+Each service's read-only provider mount remains separate. For standalone interfaces,
+use the unprefixed settings in `~/.net-agent/interfaces/compose.env`; the frontend
+and its MCP process share that installation's scoped provider directory.
+
+### Existing encrypted local Vault
+
+The original `~/.creds.vault` format (16-byte salt followed by Fernet ciphertext,
+PBKDF2-HMAC-SHA256 with the existing iteration count) is read without conversion.
+Copy that encrypted file to `providers/<service>/.creds.vault`, and securely place
+its unlocking password in `providers/<service>/VAULT_PASSWORD`. For standalone
+interfaces, the corresponding directory is simply `providers/`. Files must be
+regular, readable by the installation UID, and mode 0600. Symlink inputs and
+files writable by other users are rejected. Password files may have a final line
+ending; leading/trailing spaces in the password itself are preserved.
+
+```dotenv
+CREDENTIALS_SOURCE=local-vault
+```
+
+Defaults inside the container are `/run/provider-credentials/.creds.vault` and
+`/run/provider-credentials/VAULT_PASSWORD`. To use the existing shared home vault,
+place it at `INSTALL_ROOT/home/.creds.vault` and set
+`LOCAL_VAULT_FILE=/data/home/.creds.vault`. `LOCAL_VAULT_PASSWORD_FILE` may reference
+another already-mounted private file. These are container paths, not host paths.
+The password is never supplied in Compose, process arguments or an image.
+
+### HashiCorp Vault
+
+Use an existing reachable HashiCorp Vault KV v2 mount. This option does not start
+a Vault server, dev server or sidecar. Securely place a read-scoped token in each
+selected service's `providers/<service>/VAULT_TOKEN` (standalone: `providers/VAULT_TOKEN`),
+mode 0600. Configure only non-secret values in `compose.env`:
+
+```dotenv
+CREDENTIALS_SOURCE=hashicorp
+VAULT_ADDR=https://vault.example.com:8200
+VAULT_MOUNT=secret
+VAULT_PATH=workerxy
+VAULT_TIMEOUT=10
+```
+
+A minimal policy for these example settings grants `read` on
+`secret/data/workerxy`; the loader does not require token lookup or administrative
+permissions. `VAULT_NAMESPACE` optionally selects an enterprise namespace.
+System CA trust and certificate verification are enabled. For a private CA, copy
+its certificate into each selected provider directory and set
+`VAULT_CACERT=/run/provider-credentials/ca.pem`. Verification is never disabled.
+Use HTTPS outside isolated development networks; HTTP addresses remain supported
+for development. The timeout is in seconds, greater than zero and at most 120;
+redirects are not followed. `VAULT_TOKEN_FILE` can reference another already-mounted
+private token file. Direct SDK callers also retain `VAULT_TOKEN` environment
+support; the packaged Compose path uses file references, never a literal token.
+
+The token must be renewed or replaced externally before it expires. This loader
+reads credentials at process startup; it does not promise automatic lease renewal
+or live provider-key rotation. After updating file contents, restart affected
+processes. After changing the selected source or Compose settings, recreate them
+using the owned Compose environment and the applicable profile files.
+
+### Environment source and verification
+
+`CREDENTIALS_SOURCE=environment` reads the supported credential names from the
+process environment, with the same aliases and validation as file/Vault sources.
+It never opens JSON or Vault files. Compose intentionally does not forward shell
+API keys automatically; use a privately managed deployment override or a secret
+injector if this source is selected. Existing installer-owned persistent secrets
+remain protected from conflicting provider values in every mode.
+
+All sources use the same supported integration/provider names and alias rules.
+Unknown fields in compatible JSON/Vault data produce a value-free warning;
+malformed values and conflicting aliases fail startup. Logs contain the selected
+source kind and credential count, never values. A loaded-source event confirms
+loading, not that a provider will accept a key. No model request is needed for
+credential-loading checks.

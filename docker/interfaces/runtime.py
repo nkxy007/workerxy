@@ -113,7 +113,15 @@ def main():
         value=read_private('/run/workerxy-control/'+filename)
         if hashlib.sha256(value.encode()).hexdigest()!=identity['keys'][filename]:raise ValueError('Persistent key differs')
         os.environ[key]=value
+        if key == 'WORKERXY_SECRET_KEY':
+            os.environ[key+'_FILE']='/run/workerxy-control/'+filename
     os.environ['WORKERXY_MULTI_USER']='1'
+    # Explicit Vault/file sources are loaded before MCP or interface imports.
+    from utils.credentials_helper import CredentialsHelper
+    try:
+        CredentialsHelper(use_vault=False)
+    except ValueError:
+        raise ValueError('Configured credentials unavailable; check source, Vault access and permissions') from None
     if kind=='mcp':
         import uvicorn,mcp_servers
         from mcp.server.transport_security import TransportSecuritySettings

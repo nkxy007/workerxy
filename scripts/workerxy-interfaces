@@ -54,6 +54,8 @@ esac
 compose() {
     # The owned configuration wins over stale exports from another installation.
     unset INTERFACE_DATA_ROOT APP_UID APP_GID INTERFACE_IMAGE CLI_IMAGE TUI_IMAGE STREAMLIT_IMAGE COMPOSE_PROFILES COMPOSE_PROJECT_NAME STREAMLIT_PORT VOICE_PORT
+    unset CREDENTIALS_SOURCE CREDENTIALS_LEGACY_FALLBACK LOCAL_VAULT_FILE LOCAL_VAULT_PASSWORD_FILE
+    unset VAULT_ADDR VAULT_TOKEN_FILE VAULT_MOUNT VAULT_PATH VAULT_NAMESPACE VAULT_CACERT VAULT_TIMEOUT
     exec docker compose --env-file "$data/compose.env" -f "$repo/compose.interfaces.yaml" "$@"
 }
 case "$action" in
