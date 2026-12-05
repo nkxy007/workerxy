@@ -206,3 +206,10 @@ malformed values and conflicting aliases fail startup. Logs contain the selected
 source kind and credential count, never values. A loaded-source event confirms
 loading, not that a provider will accept a key. No model request is needed for
 credential-loading checks.
+
+The existing `--hashicorp` flag remains supported by `--cli`, `--tui` and
+`--headless`: it selects the HashiCorp source before agent startup, using the
+mounted token and configured Vault connection. It conflicts visibly with an
+explicit `local-vault` or `environment` selection. Setting
+`CREDENTIALS_SOURCE=hashicorp` in the owned environment remains the preferred way
+to select the same source for both the frontend and its MCP dependency.

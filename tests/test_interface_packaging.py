@@ -111,3 +111,20 @@ def test_single_image_builder_has_all_extras_and_no_mode_specific_healthcheck():
     assert 'HEALTHCHECK NONE' in dockerfile
     builder=(ROOT/'scripts/build-interface-images.py').read_text()
     assert "roles=['interfaces']" in builder and '--with-tui' not in builder and '--with-streamlit' not in builder
+
+
+@pytest.mark.parametrize('kind', ['cli', 'tui', 'headless'])
+def test_existing_hashicorp_flag_selects_remote_source_before_loading(kind, monkeypatch):
+    from utils import credentials_helper
+    calls = []
+    monkeypatch.setenv('WORKERXY_CREDENTIALS_BACKEND', 'files')
+    monkeypatch.setattr(credentials_helper, 'CredentialsHelper',
+        lambda **kw: calls.append((os.environ['WORKERXY_CREDENTIALS_BACKEND'], kw)))
+    runtime.load_runtime_credentials(kind, ['--hashicorp'])
+    assert calls == [('hashicorp', {'use_vault': False})]
+
+
+def test_hashicorp_flag_cannot_silently_override_another_vault_source(monkeypatch):
+    monkeypatch.setenv('WORKERXY_CREDENTIALS_BACKEND', 'local-vault')
+    with pytest.raises(ValueError, match='conflicts'):
+        runtime.load_runtime_credentials('cli', ['--hashicorp'])

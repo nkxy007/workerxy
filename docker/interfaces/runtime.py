@@ -97,6 +97,21 @@ def interface_command(kind,extra):
     raise ValueError('Unknown interface')
 
 
+def load_runtime_credentials(kind, extra):
+    # Retain the existing CLI/headless --hashicorp option. Resolve it before any
+    # agent imports; a pre-existing file source must not silently swallow it.
+    if kind in {'cli', 'tui', 'headless'} and '--hashicorp' in extra:
+        backend = os.getenv('WORKERXY_CREDENTIALS_BACKEND') or 'files'
+        if backend not in {'files', 'hashicorp'}:
+            raise ValueError('--hashicorp conflicts with the selected credential source')
+        os.environ['WORKERXY_CREDENTIALS_BACKEND'] = 'hashicorp'
+    from utils.credentials_helper import CredentialsHelper
+    try:
+        CredentialsHelper(use_vault=False)
+    except ValueError:
+        raise ValueError('Configured credentials unavailable; check source, Vault access and permissions') from None
+
+
 def main():
     os.umask(0o077)
     kind=sys.argv[1] if len(sys.argv)>1 else 'cli';extra=sys.argv[2:]
@@ -116,12 +131,7 @@ def main():
         if key == 'WORKERXY_SECRET_KEY':
             os.environ[key+'_FILE']='/run/workerxy-control/'+filename
     os.environ['WORKERXY_MULTI_USER']='1'
-    # Explicit Vault/file sources are loaded before MCP or interface imports.
-    from utils.credentials_helper import CredentialsHelper
-    try:
-        CredentialsHelper(use_vault=False)
-    except ValueError:
-        raise ValueError('Configured credentials unavailable; check source, Vault access and permissions') from None
+    load_runtime_credentials(kind, extra)
     if kind=='mcp':
         import uvicorn,mcp_servers
         from mcp.server.transport_security import TransportSecuritySettings
