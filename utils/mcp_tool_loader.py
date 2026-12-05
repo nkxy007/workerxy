@@ -385,7 +385,15 @@ async def load_mcp_tools(
                     }
                 }
             )
-            tools = await client.get_tools()
+            tools = list(await client.get_tools())
+            # MCP application errors must reach the model as failed ToolMessages
+            # so it can continue diagnosis. BaseTool catches ToolException only;
+            # transport/session exceptions still propagate without replay.
+            for index, tool in enumerate(tools):
+                if isinstance(tool, BaseTool) and tool.handle_tool_error is False:
+                    tool = copy.copy(tool)
+                    tool.handle_tool_error = True
+                    tools[index] = tool
             logger.info(f"✅ Connected to MCP server '{server_name}' at {url} (Got {len(tools)} tools)")
             connected_servers.append(server_name)
 

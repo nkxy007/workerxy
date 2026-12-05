@@ -586,14 +586,11 @@ class TestMergeServerConfigs:
 
 
 class TestRealUserConfig:
-    """Smoke tests against the actual ~/.net-deepagent/mcp/servers.json dummy file."""
+    """Template and isolated user-config checks without development home state."""
 
     def test_dummy_file_exists(self):
-        user_cfg = Path.home() / ".net-deepagent" / "mcp" / "servers.json"
-        assert user_cfg.exists(), (
-            f"Dummy user config not found at {user_cfg}. "
-            "Run the Phase 2 setup to create it."
-        )
+        user_cfg = Path(__file__).parent.parent / "config" / "mcp_servers_user_template.json"
+        assert user_cfg.is_file(), "The packaged user-config template is missing"
 
     def test_dummy_file_all_entries_disabled(self):
         """The shipped dummy has all servers set to enabled=false."""
@@ -622,9 +619,9 @@ class TestRealUserConfig:
             {"name": "eve-ng", "url": "http://localhost:8001/mcp",
              "enabled": True, "critical": False},
         ]}))
-        user_cfg = Path.home() / ".net-deepagent" / "mcp" / "servers.json"
-        if not user_cfg.exists():
-            pytest.skip("User config not present")
+        user_cfg = tmp_path / "user.json"
+        user_cfg.write_text(json.dumps({"servers": [{"name": "disabled-example",
+            "url": "http://localhost:9999/mcp", "enabled": False}]}))
 
         result = merge_server_configs(
             project_config_path=proj,
@@ -708,3 +705,38 @@ class TestEnsureUserConfigDir:
         data = json.loads(target_file.read_text())
         assert data.get("_user_edited") is True, "User file must not be overwritten"
         assert data.get("_copied") is None
+
+
+@pytest.mark.asyncio
+async def test_application_error_remains_a_failed_tool_message_without_aborting_graph():
+    from langchain_core.tools import StructuredTool, ToolException
+    from langchain_core.messages import AIMessage
+    from langgraph.prebuilt import ToolNode
+    async def diagnostic():
+        raise ToolException("Diagnostic returned code 7")
+    original=StructuredTool.from_function(coroutine=diagnostic,name="diagnostic",description="Fixture diagnostic")
+    client=MagicMock();client.get_tools=AsyncMock(return_value=[original])
+    with patch("utils.mcp_tool_loader.MultiServerMCPClient",return_value=client):
+        tools=await load_mcp_tools(prefix_mcp_tools=False,server_entries=[{
+            "name":"fixture","url":"http://unused.invalid/mcp","critical":True}])
+    assert original.handle_tool_error is False
+    assert tools[0].handle_tool_error is True
+    from langgraph.graph import StateGraph, MessagesState, START, END
+    builder=StateGraph(MessagesState);builder.add_node("tools",ToolNode(tools))
+    builder.add_edge(START,"tools");builder.add_edge("tools",END)
+    output=await builder.compile().ainvoke({"messages":[AIMessage(content="",tool_calls=[{
+        "name":"diagnostic","args":{},"id":"call-1","type":"tool_call"}])]})
+    assert output["messages"][-1].status=="error"
+    assert "code 7" in output["messages"][-1].content
+
+
+@pytest.mark.asyncio
+async def test_transport_failure_is_not_converted_to_a_successful_tool_result():
+    from langchain_core.tools import StructuredTool
+    async def diagnostic():raise ConnectionError("fixture connection failed")
+    original=StructuredTool.from_function(coroutine=diagnostic,name="diagnostic",description="Fixture diagnostic")
+    client=MagicMock();client.get_tools=AsyncMock(return_value=[original])
+    with patch("utils.mcp_tool_loader.MultiServerMCPClient",return_value=client):
+        tools=await load_mcp_tools(prefix_mcp_tools=False,server_entries=[{
+            "name":"fixture","url":"http://unused.invalid/mcp","critical":True}])
+    with pytest.raises(ConnectionError):await tools[0].ainvoke({})

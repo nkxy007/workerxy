@@ -20,7 +20,7 @@ async def test_success_and_nonzero_exit_are_distinct_with_output_preserved(caplo
     assert 'synthetic-private-output' in str(caught.value)
     assert 'return code 7' in str(caught.value)
     assert 'synthetic-private-output' not in caplog.text
-    record=next(record for record in caplog.records if getattr(record,'event',None)=='mcp_tool_execution')
+    record=next(record for record in caplog.records if getattr(record,'event',None)=='mcp_tool_execution' and record.reason=='nonzero_exit')
     assert record.reason=='nonzero_exit' and record.exit_code==7
 
 
