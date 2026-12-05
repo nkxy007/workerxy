@@ -15,6 +15,7 @@ x-runtime: &runtime
   environment:
     HOME: /data/home
     WORKERXY_CREDENTIALS_DIR: /run/provider-credentials
+    WORKERXY_CREDENTIALS_LEGACY_FALLBACK: ${CREDENTIALS_LEGACY_FALLBACK:-true}
     WORKERXY_DEFER_MODEL_CLIENTS: 'true'
     WORKERXY_MULTI_USER: '1'
     WORKERXY_LOG_STDOUT_ONLY: 'true'

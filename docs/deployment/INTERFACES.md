@@ -105,3 +105,16 @@ RabbitMQ data consistently before moving installations. Explicit `down --volumes
 through direct Compose is destructive to broker data and is not exposed by the
 launcher. Existing `docker-compose.yml` and root `Dockerfile` remain legacy source
 development workflows; use this separate file for the pinned interface deployment.
+
+## Credential JSON compatibility
+
+The shared loader accepts `providers/creds.json` as well as individual allowlisted
+credential files. Individual files override matching JSON credentials and aliases.
+If the provider directory is empty, the existing shared
+`home/.net-deepagent/creds.json` is supported. Set
+`CREDENTIALS_LEGACY_FALLBACK=false` in the owned Compose environment to require
+scoped inputs exclusively. Populated provider directories do not inherit home
+secrets. Keep credential files owned by the installation owner and mode 0600.
+Restart frontend and MCP processes after file-content changes; changed Compose
+environment/mount settings require recreation. Credentials remain outside images.
+This source pin requires a new image build; previous image receipts are historical.
