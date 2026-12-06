@@ -226,3 +226,9 @@ Shell nonzero exits and timeouts are MCP errors and cancelled subprocesses are
 reaped. No Docker socket or new application capabilities are granted. Cloud
 CLIs run on the remote SSH management endpoint; live capture/raw scan operations
 still require appropriate kernel/network permissions.
+
+The image resolves arbitrary non-root installation UIDs through private NSS
+records in `/tmp/workerxy-identity`, backed by `libnss-wrapper`. This permits
+OpenSSH account/home lookup when the configured host owner differs from image
+UID 10001. Kernel UID/GID and immutable `/etc/passwd` are unchanged; no per-host
+image rebuild or privileged startup is needed.

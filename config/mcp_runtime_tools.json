@@ -1,33 +1,109 @@
 {
   "schema_version": 1,
   "packages": {
-    "iputils-ping": ["ping", "ping6"],
-    "iputils-tracepath": ["tracepath"],
-    "curl": ["curl"],
-    "openssh-client": ["ssh", "scp", "sftp"],
-    "iproute2": ["ip", "ss"],
-    "traceroute": ["traceroute"],
-    "inetutils-telnet": ["telnet"],
-    "netcat-openbsd": ["nc"],
-    "bind9-dnsutils": ["dig", "nslookup"],
-    "bind9-host": ["host"],
-    "net-tools": ["netstat", "arp", "route"],
-    "tcpdump": ["tcpdump"],
-    "nmap": ["nmap"],
-    "mtr-tiny": ["mtr"],
-    "procps": ["ps", "free"],
-    "lsof": ["lsof"],
-    "jq": ["jq"],
-    "openssl": ["openssl"],
+    "iputils-ping": [
+      "ping",
+      "ping6"
+    ],
+    "iputils-tracepath": [
+      "tracepath"
+    ],
+    "curl": [
+      "curl"
+    ],
+    "openssh-client": [
+      "ssh",
+      "scp",
+      "sftp"
+    ],
+    "iproute2": [
+      "ip",
+      "ss"
+    ],
+    "traceroute": [
+      "traceroute"
+    ],
+    "inetutils-telnet": [
+      "telnet"
+    ],
+    "netcat-openbsd": [
+      "nc"
+    ],
+    "bind9-dnsutils": [
+      "dig",
+      "nslookup"
+    ],
+    "bind9-host": [
+      "host"
+    ],
+    "net-tools": [
+      "netstat",
+      "arp",
+      "route"
+    ],
+    "tcpdump": [
+      "tcpdump"
+    ],
+    "nmap": [
+      "nmap"
+    ],
+    "mtr-tiny": [
+      "mtr"
+    ],
+    "procps": [
+      "ps",
+      "free"
+    ],
+    "lsof": [
+      "lsof"
+    ],
+    "jq": [
+      "jq"
+    ],
+    "openssl": [
+      "openssl"
+    ],
     "ca-certificates": [],
-    "tshark": ["tshark", "capinfos", "editcap", "mergecap", "text2pcap", "dumpcap"],
-    "git": ["git"],
-    "bash": ["bash"],
-    "coreutils": ["timeout", "cat", "head", "tail", "sort", "uniq", "cut", "date", "df", "du"],
-    "grep": ["grep"],
-    "sed": ["sed"],
-    "mawk": ["awk"],
-    "findutils": ["find", "xargs"]
+    "tshark": [
+      "tshark",
+      "capinfos",
+      "editcap",
+      "mergecap",
+      "text2pcap",
+      "dumpcap"
+    ],
+    "git": [
+      "git"
+    ],
+    "bash": [
+      "bash"
+    ],
+    "coreutils": [
+      "timeout",
+      "cat",
+      "head",
+      "tail",
+      "sort",
+      "uniq",
+      "cut",
+      "date",
+      "df",
+      "du"
+    ],
+    "grep": [
+      "grep"
+    ],
+    "sed": [
+      "sed"
+    ],
+    "mawk": [
+      "awk"
+    ],
+    "findutils": [
+      "find",
+      "xargs"
+    ],
+    "libnss-wrapper": []
   },
   "external_backends": {
     "cloud_ssh_tool": "AWS/Azure/gcloud executables run on the configured remote management machine via Paramiko, not in MCP.",

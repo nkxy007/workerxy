@@ -73,7 +73,7 @@ def main():
             digest=json.loads(metadata.read_text())['containerimage.digest']
             report['images'][role]={'reference':reference,'manifest_digest':digest,'archive':archive.name,'sha256':sha(archive)}
             subprocess.run(['docker','run','--rm','--network','none','--read-only','--cap-drop','ALL',
-                '--security-opt','no-new-privileges',digest,'--help'],check=True,timeout=30)
+                '--security-opt','no-new-privileges','--tmpfs','/tmp:rw,noexec,nosuid,size=16m',digest,'--help'],check=True,timeout=30)
         shutil.copyfile(ROOT/'compose.interfaces.yaml',output/'compose.interfaces.yaml')
         (output/'scripts').mkdir();shutil.copyfile(ROOT/'scripts/workerxy-interfaces',output/'scripts/workerxy-interfaces')
         (output/'scripts/workerxy-interfaces').chmod(0o755)

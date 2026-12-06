@@ -113,6 +113,8 @@ def load_runtime_credentials(kind, extra):
 
 
 def main():
+    from utils.runtime_identity import prepare_runtime_identity
+    prepare_runtime_identity()
     os.umask(0o077)
     kind=sys.argv[1] if len(sys.argv)>1 else 'cli';extra=sys.argv[2:]
     if kind in {'--cli','--tui','--streamlit','--headless'}:kind=kind[2:]

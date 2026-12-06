@@ -18,7 +18,7 @@ FROM ${PYTHON_IMAGE} AS interfaces
 ARG DEBIAN_SNAPSHOT=20261124T000000Z
 RUN rm -f /etc/apt/sources.list.d/debian.sources \
     && printf '%s\n' "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg check-valid-until=no] https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ trixie main" > /etc/apt/sources.list.d/workerxy.list \
-    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tini libgomp1 libstdc++6 iputils-ping iputils-tracepath curl openssh-client iproute2 traceroute inetutils-telnet netcat-openbsd bind9-dnsutils bind9-host net-tools tcpdump nmap mtr-tiny procps lsof jq openssl ca-certificates tshark git bash coreutils grep sed mawk findutils \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tini libgomp1 libstdc++6 libnss-wrapper iputils-ping iputils-tracepath curl openssh-client iproute2 traceroute inetutils-telnet netcat-openbsd bind9-dnsutils bind9-host net-tools tcpdump nmap mtr-tiny procps lsof jq openssl ca-certificates tshark git bash coreutils grep sed mawk findutils \
     && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache \
     && groupadd --gid 10001 workerxy && useradd --no-log-init --uid 10001 --gid 10001 --home-dir /data/home --shell /usr/sbin/nologin workerxy \
     && chage --lastday 2026-11-21 workerxy && rm -f /etc/shadow- /etc/gshadow- /etc/passwd- /etc/group- \
@@ -28,7 +28,8 @@ COPY --from=dependencies /build/mcp-transport-patch.json /opt/workerxy-interface
 COPY runtime.py source.json /opt/workerxy-interfaces/
 RUN /opt/venv/bin/python -m utils.mcp_runtime
 LABEL org.workerxy.mcp.transport-fix="workerxy-mcp-close-1"
-ENV PATH=/opt/venv/bin:$PATH HOME=/data/home PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONSAFEPATH=1 \
+ENV LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libnss_wrapper.so NSS_WRAPPER_PASSWD=/tmp/workerxy-identity/passwd NSS_WRAPPER_GROUP=/tmp/workerxy-identity/group \
+    PATH=/opt/venv/bin:$PATH HOME=/data/home PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONSAFEPATH=1 \
     WORKERXY_CREDENTIALS_DIR=/run/provider-credentials WORKERXY_DEFER_MODEL_CLIENTS=true WORKERXY_MULTI_USER=1
 WORKDIR /data/home
 USER 10001:10001
