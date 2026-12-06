@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "workerxy_revision": "466026db6efea12107a13d9adb7e62200a2e68bb",
+  "workerxy_revision": "7bca359e849ee7329722e08abc3b225789040d99",
   "workerxy_version": "0.3.0rc1",
-  "wheel_sha256": "7c3fcda086a4348b2ebe840c4144276e4a29fd07ddc36d807176f4d53ca49950"
+  "wheel_sha256": "195e869269ec25523ec70a902fc48a3c4aee94b1d8a198a540c2a301e921cbf7"
 }
