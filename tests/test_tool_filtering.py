@@ -154,10 +154,16 @@ def test_filtering_mixed_prefixes():
         MockTool("network_tools_server__net_ping"),   # prefixed LAN
         MockTool("eve-ng__eveng_start_node"),          # prefixed lab
         MockTool("net_traceroute"),                    # plain LAN
+        MockTool("rest_api_call"),
+        MockTool("network_tools_server__rest_api_call"),
+        MockTool("rest_api_inspect_env"),               # not granted to LAN
         MockTool("aws_list"),                          # plain cloud
     ]
     lan_tools = filter_tools_by_category(tools, 'lan')
-    assert len(lan_tools) == 2  # both net_ tools
+    assert {t.name for t in lan_tools} == {
+        "network_tools_server__net_ping", "net_traceroute",
+        "rest_api_call", "network_tools_server__rest_api_call",
+    }
 
     lab_tools = filter_tools_by_category(tools, 'lab')
     assert len(lab_tools) == 1

@@ -332,7 +332,7 @@ def filter_tools_by_category(tools: List[BaseTool], category: str) -> List[BaseT
             if any(kw in bare for kw in ['aws', 'azure', 'gcp', 'cloud']):
                 filtered.append(tool)
         elif category == 'lan':
-            if bare.startswith('net_'):
+            if bare.startswith('net_') or bare == 'rest_api_call':
                 filtered.append(tool)
         elif category == 'design':
             if any(kw in bare for kw in ['diagram', 'design']):
