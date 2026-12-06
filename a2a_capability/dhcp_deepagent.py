@@ -6,6 +6,7 @@ sys.path.append(str(Path(__file__).parent.parent))
 from a2a_capability.server import create_a2a_app
 import uvicorn
 from langchain_core.tools import tool
+import json
 
 from net_deepagent_cli.communication.logger import setup_logger
 
@@ -59,6 +60,11 @@ def check_dhcp_pool(subnet: str) -> str:
             return f"DHCP pool {pool['name']} exist with details {pool}"
     return f"DHCP pool {subnet} does not exist"
 
+@tool
+def get_all_dhcp_pools() -> str:
+    """tool that returns all defined DHCP pools"""
+    return json.dumps(DHCP_POOLS)
+
 def main():
     from deepagents import create_deep_agent
     from utils.credentials_helper import get_credential, get_helper
@@ -72,8 +78,13 @@ def main():
     logger.info("="*60)
     logger.info(f"Starting DHCP DeepAgent on port {port}")
     
-    model = ChatOpenAI(model="gpt-5-mini", api_key=get_credential("OPENAI_KEY"))
-    tools = [check_dhcp_pool, get_ip_info, check_dhcp_lease]
+    model = ChatOpenAI(
+        model="gpt-5.6-luna",
+        api_key=get_credential("OPENAI_KEY"),
+        use_responses_api=True,
+        model_kwargs={"reasoning": {"effort": "medium"}},
+    )
+    tools = [check_dhcp_pool, get_ip_info, check_dhcp_lease, get_all_dhcp_pools]
     dhcp_agent_instance = create_deep_agent(
         model=model,
         tools=tools,
