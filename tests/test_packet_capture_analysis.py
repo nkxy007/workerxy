@@ -114,6 +114,34 @@ def test_capture_query_validation_error_is_retryable_for_the_agent(tmp_path):
     assert "dhcp.option.hostname" in result["allowed_fields"]
 
 
+def test_capture_query_tshark_error_is_sanitized_and_retryable_for_the_agent(tmp_path):
+    capture = tmp_path / "trace.pcap"
+    capture.write_bytes(minimal_pcap())
+    tools = create_packet_capture_tools(lambda _attachment_id: capture)
+
+    with patch.object(
+        PacketCaptureAnalyzer,
+        "query",
+        side_effect=RuntimeError(
+            f'tshark: "udp.checksum_bad" is not a valid protocol or protocol field in {capture}'
+        ),
+    ):
+        result = __import__("json").loads(tools[2].invoke({
+            "attachment_id": "trace.pcap",
+            "display_filter": "udp.checksum_bad",
+            "fields": ["frame.number"],
+            "limit": 10,
+        }))
+
+    assert result == {
+        "ok": False,
+        "error": 'tshark: "udp.checksum_bad" is not a valid protocol or protocol field in trace.pcap',
+        "display_filter": "udp.checksum_bad",
+        "requested_fields": ["frame.number"],
+        "retryable": True,
+    }
+
+
 def test_packet_capture_subagent_exports_explicit_tshark_skill():
     from subagents import packet_capture_analyst
     assert packet_capture_analyst["name"] == "packet_capture_analyst"

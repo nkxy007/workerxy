@@ -480,6 +480,8 @@ if 'routing_bias' not in st.session_state:
     st.session_state.routing_bias = "balanced"
 if 'intelligent_analyzer' not in st.session_state:
     st.session_state.intelligent_analyzer = False
+if 'analyzer_strategy' not in st.session_state:
+    st.session_state.analyzer_strategy = "existing_heuristic"
 if 'analyzer_model' not in st.session_state:
     st.session_state.analyzer_model = ""
 if 'intelligent_evaluator' not in st.session_state:
@@ -1415,6 +1417,7 @@ with st.sidebar:
 
     routing_bias = st.session_state.routing_bias
     intelligent_analyzer = st.session_state.intelligent_analyzer
+    analyzer_strategy = st.session_state.analyzer_strategy
     analyzer_model = st.session_state.analyzer_model
     intelligent_evaluator = st.session_state.intelligent_evaluator
     evaluator_model = st.session_state.evaluator_model
@@ -1433,13 +1436,23 @@ with st.sidebar:
         )
 
         st.caption("🧠 Analyzer")
-        intelligent_analyzer = st.toggle(
-            "Smart Analyzer (LLM)",
-            value=st.session_state.intelligent_analyzer,
-            key="intelligent_analyzer_toggle",
-            help="Use an LLM to analyze request complexity instead of keyword heuristics."
+        analyzer_strategy = st.selectbox(
+            "Analyzer Strategy",
+            options=["existing_heuristic", "existing_llm", "openai_decisions"],
+            index=["existing_heuristic", "existing_llm", "openai_decisions"].index(
+                st.session_state.analyzer_strategy
+            ),
+            format_func=lambda value: {
+                "existing_heuristic": "Built-in heuristic",
+                "existing_llm": "Existing LLM analyzer",
+                "openai_decisions": "OpenAI Decisions (gpt-6-luna)",
+            }[value],
+            help="OpenAI Decisions classifies only; WorkerXY's local policy still selects the final model.",
         )
-        if intelligent_analyzer:
+        intelligent_analyzer = analyzer_strategy == "existing_llm"
+        if analyzer_strategy == "openai_decisions":
+            st.caption("Request classification data is sent to OpenAI even when the final model uses another provider.")
+        if analyzer_strategy == "existing_llm":
             # Get model names from registry
             try:
                 from utils.model_registry import ModelRegistry
@@ -1489,6 +1502,7 @@ with st.sidebar:
         router_enabled != st.session_state.router_enabled or
         routing_bias != st.session_state.routing_bias or
         intelligent_analyzer != st.session_state.intelligent_analyzer or
+        analyzer_strategy != st.session_state.analyzer_strategy or
         analyzer_model != st.session_state.analyzer_model or
         intelligent_evaluator != st.session_state.intelligent_evaluator or
         evaluator_model != st.session_state.evaluator_model or
@@ -1499,6 +1513,7 @@ with st.sidebar:
         st.session_state.router_enabled = router_enabled
         st.session_state.routing_bias = routing_bias
         st.session_state.intelligent_analyzer = intelligent_analyzer
+        st.session_state.analyzer_strategy = analyzer_strategy
         st.session_state.analyzer_model = analyzer_model
         st.session_state.intelligent_evaluator = intelligent_evaluator
         st.session_state.evaluator_model = evaluator_model
@@ -1515,6 +1530,8 @@ with st.sidebar:
                     router_enabled=router_enabled,
                     routing_bias=routing_bias if routing_bias != "balanced" else None,
                     intelligent_analyzer=intelligent_analyzer,
+                    analyzer_strategy=analyzer_strategy,
+                    decisions_options={"fallback_strategy": "existing_heuristic"} if analyzer_strategy == "openai_decisions" else None,
                     analyzer_model=analyzer_model or None,
                     intelligent_evaluator=intelligent_evaluator,
                     evaluator_model=evaluator_model or None,
@@ -2000,6 +2017,8 @@ with tab_chat:
                             router_enabled=st.session_state.get('router_enabled', False),
                             routing_bias=st.session_state.get('routing_bias') if st.session_state.get('routing_bias') != "balanced" else None,
                             intelligent_analyzer=st.session_state.get('intelligent_analyzer', False),
+                            analyzer_strategy=st.session_state.get('analyzer_strategy', 'existing_heuristic'),
+                            decisions_options={"fallback_strategy": "existing_heuristic"} if st.session_state.get('analyzer_strategy') == 'openai_decisions' else None,
                             analyzer_model=st.session_state.get('analyzer_model') or None,
                             intelligent_evaluator=st.session_state.get('intelligent_evaluator', False),
                             evaluator_model=st.session_state.get('evaluator_model') or None,

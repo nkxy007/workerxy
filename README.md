@@ -225,6 +225,44 @@ For full setup instructions, see the [Vault Setup Guide](file:///home/<user>/wor
 
 ## 🔀 LLM Proxy / Gateway Support
 
+## 🧭 Optional OpenAI Decisions router analyzer
+
+The existing dynamic router supports an explicit third analyzer strategy without
+changing its default behavior:
+
+```bash
+workerxy --router-enabled --analyzer-strategy openai_decisions
+```
+
+`existing_heuristic` remains the default, while the older
+`--intelligent-analyzer` flag still selects `existing_llm`. The Decisions path
+uses the server-side OpenAI credential loader, sends the bounded/redacted
+original operator request to `POST /v1/decisions` exactly once per turn,
+validates the frozen typed response, and passes the resulting capability
+requirements to WorkerXY's local routing policy. Later model, subagent, and tool
+iterations reuse that validated result locally; tool and model output cannot
+become Decisions input. Decisions does not select the final model. Timeouts,
+refusals, malformed responses, and low confidence fall back exactly once to the
+configured existing analyzer.
+
+Three consecutive timeout, rate-limit, transport, credential, or provider
+availability failures open a process-wide 30-second circuit before another
+probe is permitted. Validation and low-confidence fallback do not open the
+availability circuit.
+
+Multi-user callers need `cap_router_openai_decisions`; administrators retain
+access. The Streamlit router panel exposes the same mutually exclusive strategy
+selector. Use `--decisions-fallback-strategy existing_llm` only when the extra
+fallback model call is acceptable.
+
+Each routed turn persists a bounded `OpenAI Decisions routing` span in the
+normal execution trace, regardless of whether history-feedback tuning is
+enabled. The span records `accepted` or `fallback`, bounded latency and usage,
+the fallback category, and WorkerXY's final selected model. It deliberately
+excludes the operator prompt and raw Decisions response. This applies to the
+service/UI path and CLI/TUI traces without changing their existing launch or
+model-tracking interfaces.
+
 WorkerXY supports routing models through generic LLM gateways (like Portkey or LiteLLM) using the `proxied-` model prefix.
 
 **Required Credentials (`~/.net-deepagent/creds.json` or Vault):**

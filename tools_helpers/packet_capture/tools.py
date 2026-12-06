@@ -41,6 +41,21 @@ def create_packet_capture_tools(resolver: Callable[[str], Path]):
                 "allowed_fields": sorted(analyzer.SAFE_FIELDS),
                 "retryable": True,
             }, default=str)
+        except RuntimeError as exc:
+            # TShark validates display-filter syntax and field names only when
+            # the command executes. Return those bounded failures to the agent
+            # as a tool result so it can correct the query instead of aborting
+            # the entire agent stream. Never expose the internal capture path.
+            error = str(exc).replace(str(capture_path), capture_path.name)
+            unavailable = not analyzer.tshark or error.startswith("Packet analysis is unavailable")
+            timed_out = error.startswith("Packet analysis exceeded")
+            return json.dumps({
+                "ok": False,
+                "error": error,
+                "display_filter": display_filter,
+                "requested_fields": fields,
+                "retryable": not (unavailable or timed_out),
+            }, default=str)
 
     @tool
     def capture_packet_details(attachment_id: str, frame_numbers: list[int]) -> str:
