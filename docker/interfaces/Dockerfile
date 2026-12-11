@@ -23,6 +23,7 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
     && groupadd --gid 10001 workerxy && useradd --no-log-init --uid 10001 --gid 10001 --home-dir /data/home --shell /usr/sbin/nologin workerxy \
     && chage --lastday 2026-11-21 workerxy && rm -f /etc/shadow- /etc/gshadow- /etc/passwd- /etc/group- \
     && install -d -o 10001 -g 10001 -m 0700 /data/home
+COPY ssh-legacy.conf /etc/ssh/ssh_config.d/20-workerxy-legacy.conf
 COPY --from=dependencies /opt/venv /opt/venv
 COPY --from=dependencies /build/mcp-transport-patch.json /opt/workerxy-interfaces/mcp-transport-patch.json
 COPY runtime.py source.json /opt/workerxy-interfaces/

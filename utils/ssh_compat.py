@@ -1,10 +1,11 @@
-"""Network-device KEX compatibility, scoped to each DeviceSSHSession transport.
+"""Network-device SSH compatibility, scoped to each DeviceSSHSession transport.
 
 Paramiko 5 removed SHA-1 KEX. Reuse its maintained DH protocol implementations
 with the legacy hash/group parameters, leaving its global defaults untouched.
 Modern algorithms always precede these compatibility choices.
 """
 from hashlib import sha1
+from cryptography.hazmat.primitives import hashes
 
 import paramiko
 from paramiko.kex_group14 import KexGroup14SHA256
@@ -37,11 +38,20 @@ class _GroupExchangeSHA1(KexGexSHA256):
 LEGACY_KEX = (_Group14SHA1.name, _GroupExchangeSHA1.name, _Group1SHA1.name)
 
 
+class LegacyHostRSAKey(paramiko.RSAKey):
+    """Verify a legacy RSA/SHA-1 host signature without changing RSA globally."""
+
+    HASHES = {**paramiko.RSAKey.HASHES, "ssh-rsa": hashes.SHA1}
+
+
 class NetworkDeviceTransport(paramiko.Transport):
-    """Offer legacy DH only after all modern KEX choices, without global edits."""
+    """Offer legacy KEX and RSA host keys after modern choices, without global edits."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._key_info = dict(self._key_info)
+        self._key_info["ssh-rsa"] = LegacyHostRSAKey
+        self._preferred_keys = tuple(k for k in self._preferred_keys if k != "ssh-rsa") + ("ssh-rsa",)
         self._kex_info = dict(self._kex_info)
         for implementation in (_Group14SHA1, _GroupExchangeSHA1, _Group1SHA1):
             self._kex_info.setdefault(implementation.name, implementation)
