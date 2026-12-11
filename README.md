@@ -4,6 +4,8 @@
 
 WorkerXY is a high-performance, agentic AI system designed to streamline network diagnostics, cloud management, and datacenter operations. From troubleshooting network and systems drifts to managing global AWS clusters, WorkerXY is your specialist operational companion.
 
+**Start here:** [Docker quick start](#quick-start-docker) · [Detailed deployment guide](docs/deployment/INTERFACES.md) · [CLI/TUI options](#5-start-the-cli-or-choose-another-interface)
+
 <div align="center">
 
 ![WorkerXY Dashboard](screenshots/workerxy_page.png)
@@ -12,12 +14,248 @@ WorkerXY is a high-performance, agentic AI system designed to streamline network
 
 ---
 
+## Quick start: Docker
+
+This walkthrough takes you from a source clone to a working **CLI, enhanced TUI,
+Streamlit or headless worker** on one Linux machine. You need only this repository
+for these interfaces. The separate [NOC web UI](https://github.com/nkxy007/workerxy-ui)
+has its own deployment.
+
+One `workerxy-interfaces` image supplies all four modes. Choose one mode at a time;
+the launcher starts its private MCP tools service and RabbitMQ automatically.
+MCP reuses the same image; RabbitMQ uses a separate pinned vendor image. This
+deployment does not start NOC, Keycloak or Ollama, or download model weights.
+RabbitMQ is downloaded by its pinned digest on first start if it is not already
+available locally.
+
+### 1. Prepare the machine
+
+For building and running on the same machine, install:
+
+- Linux on **amd64/x86-64**.
+- Git, **Python 3.12+** and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+- [Docker Engine](https://docs.docker.com/engine/install/ubuntu/) **29+** with the
+  containerd image store, Buildx and the Docker Compose plugin (**2.24+**).
+- API credentials for the model providers you will use.
+
+Run Docker as your normal installation user with Docker access. On a new Docker
+installation, follow Docker's group setup instructions and log out/in if needed.
+Check the tools before continuing:
+
+```sh
+docker info
+docker buildx version
+docker compose version
+python3 --version
+uv --version
+```
+
+Allow several GB of free disk space for build intermediates as well as the final
+image. A separate machine that only runs a prebuilt bundle needs Docker/Compose
+and standard Linux shell tools; it does not need Python, uv or the source clone.
+
+### 2. Clone and build the image bundle
+
+```sh
+git clone https://github.com/nkxy007/workerxy.git
+cd workerxy
+
+# Choose a NEW output directory outside the source checkout.
+workerxy_bundle="$HOME/workerxy-builds/interfaces-$(date +%Y%m%d-%H%M%S)"
+python3 scripts/build-interface-images.py --output "$workerxy_bundle"
+```
+
+The build installs the SDK revision and dependency locks recorded in
+`docker/interfaces/source.json`. It does not package your local credentials,
+conversation history or unrelated working changes. Editing source files does not
+automatically update that pin; see the [packaging guide](docs/deployment/INTERFACES.md).
+
+The output directory contains `interfaces.oci.tar`, `build.json`, `SHA256SUMS`,
+`compose.interfaces.yaml` and `scripts/workerxy-interfaces`. **Keep this bundle
+together**: its launcher uses the Compose file beside it. The builder also loads
+the image into the local Docker image store.
+
+To use another Linux Docker host, copy the entire bundle there. In a new shell,
+set `workerxy_bundle` to its location before following the next step. For a
+downloaded bundle, obtain its checksums/image identity from a trusted release
+channel before loading it.
+
+### 3. Verify, configure and initialize
+
+From the generated bundle, run:
+
+```sh
+cd "$workerxy_bundle"
+sha256sum --check SHA256SUMS
+
+# Required on another host; also safe if the builder already loaded this image.
+docker load -i interfaces.oci.tar
+
+# Read the bundle's exact image digest instead of selecting a cached image tag.
+workerxy_image="$(awk -F '"' '/"manifest_digest"/ {print $4}' build.json)"
+./scripts/workerxy-interfaces configure --image "$workerxy_image"
+./scripts/workerxy-interfaces initialize
+```
+
+Initialization creates a private installation at `~/.net-agent/interfaces`, with
+its own accounts, keys and empty application stores. It creates the initial
+**`admin`** user. Read its generated password privately on the installation host:
+
+```sh
+cat "$HOME/.net-agent/interfaces/admin-password"
+```
+
+Use this account for CLI/TUI and Streamlit login. These are WorkerXY application
+credentials, separate from your Linux account and model-provider API keys.
+`configure` refuses to overwrite an existing installation configuration.
+
+### 4. Add provider credentials
+
+Create `~/.net-agent/interfaces/providers/creds.json` with your text editor.
+For the OpenAI models used in the examples below, its contents can be:
+
+```json
+{
+  "OPENAI_API_KEY": "replace-with-your-real-api-key"
+}
+```
+
+Then protect the file:
+
+```sh
+chmod 600 "$HOME/.net-agent/interfaces/providers/creds.json"
+```
+
+Choose models your provider account can access. Add the keys for any other
+selected specialist or fallback models too. The bundled fallback chain includes
+OpenAI, Anthropic (`ANTHROPIC_API_KEY`) and Groq (`GROQ_API_KEY`); configure their
+keys when using those paths. Never leave placeholder values as credentials.
+The available model IDs are in [the model registry](config/model_registry.yaml).
+
+Individual credential files are also supported, as are encrypted local Vault and
+HashiCorp Vault. See [container credential sources](docs/deployment/INTERFACES.md#vault-and-environment-sources-in-containers).
+Keep credentials outside the image and Git repository. Configure them before
+starting a frontend; restart MCP and the active frontend after changing keys.
+
+### 5. Start the CLI, or choose another interface
+
+Run this from the **bundle directory**, not the source checkout's legacy Compose
+stack. The CLI opens interactively in your terminal:
+
+```sh
+./scripts/workerxy-interfaces --cli \
+  --model gpt-5.1-medium \
+  --subagent-model gpt-5.1-medium \
+  --automatic-context-detection \
+  --association-window 5 \
+  --monitor WARNING
+```
+
+Sign in as `admin` with the generated password. Try a simple prompt such as
+"Explain what you can help me do." Network-device tasks additionally require
+device credentials and network reachability.
+
+Alternatively, choose **one** of these modes:
+
+| Mode | Command | How you use it |
+| --- | --- | --- |
+| Enhanced TUI | `./scripts/workerxy-interfaces --tui --model gpt-5.1-medium --subagent-model gpt-5.1-medium` | Interactive agent cockpit in your terminal |
+| Streamlit | `./scripts/workerxy-interfaces --streamlit` | Open `http://127.0.0.1:8501` in your browser |
+| Headless | `./scripts/workerxy-interfaces --headless --agent net-agent --model gpt-5.1-medium` | Foreground RabbitMQ job worker; no chat UI |
+
+CLI/TUI/headless options follow their mode flag and are forwarded to the SDK.
+For the full option list, use `./scripts/workerxy-interfaces --cli --help` (or
+`--tui --help`, `--headless --help`). Headless retains unattended job execution;
+run it when you intend to process jobs rather than start an interactive session.
+
+Streamlit runs in the background and retains its embedded voice server on port
+8765. Both published ports are loopback-only. For a remote Docker host, run this
+on your workstation, replacing `user@host` with that host's SSH account:
+
+```sh
+ssh -N -L 8501:127.0.0.1:8501 -L 8765:127.0.0.1:8765 user@host
+```
+
+Then open `http://127.0.0.1:8501` locally. Keep the tunnel open while using it.
+
+### 6. Check, switch or stop
+
+```sh
+./scripts/workerxy-interfaces status
+./scripts/workerxy-interfaces logs
+```
+
+One frontend owns each installation's data root. Exit the CLI/TUI before starting
+another mode; Ctrl+C stops a foreground headless worker. To switch away from
+Streamlit, stop **only Streamlit**, keeping MCP and RabbitMQ running:
+
+```sh
+docker compose --env-file "$HOME/.net-agent/interfaces/compose.env" \
+  -f compose.interfaces.yaml stop streamlit
+./scripts/workerxy-interfaces --tui --model gpt-5.1-medium
+```
+
+For a complete shutdown:
+
+```sh
+./scripts/workerxy-interfaces down
+```
+
+This preserves application state, credentials and the broker's named volume.
+The same configure/initialize setup is not needed on every launch. After a
+shutdown, run your chosen mode again from the bundle directory.
+
+### Where your data lives
+
+| Host location | Purpose |
+| --- | --- |
+| `~/.net-agent/interfaces/home/` | Container home (`/data/home`): application databases, histories, memories, skills and other SDK state |
+| `~/.net-agent/interfaces/providers/` | Provider credentials, mounted read-only into frontends and MCP |
+| `~/.net-agent/interfaces/control/` | Persistent voice and broker connection keys |
+| `~/.net-agent/interfaces/broker/` | Private RabbitMQ configuration |
+| `~/.net-agent/interfaces/compose.env` | Installation paths, image digest and non-secret settings |
+| Docker named volume `broker-data` (project-prefixed) | RabbitMQ queue data |
+
+These stores remain outside the image. Back up application state and the broker
+consistently. For custom data roots/projects, Vault, background headless operation
+and recovery details, see the [standalone interface guide](docs/deployment/INTERFACES.md).
+
+### Optional VPN and other installation methods
+
+VPN is a separate optional deployment; the standalone interface Compose file does
+not start a gateway. Follow the [VPN guide](documentation/vpn_gateway.md) for
+gateway administration and routing to protected networks. Both the application
+and the MCP executor must have the required network reachability.
+
+The root `Dockerfile` and `docker-compose.yml` remain **legacy source-development
+workflows**. They are separate from the pinned bundle above. Use
+`compose.interfaces.yaml` and its launcher for the packaged CLI/TUI/Streamlit/
+headless installation.
+
+For source development without the packaged containers, use a Python 3.12+
+virtual environment and install the UI extras you need:
+
+```sh
+git clone https://github.com/nkxy007/workerxy.git
+cd workerxy
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -e '.[tui,streamlit]'
+workerxy init
+```
+
+Source launches need their own MCP/system dependencies and RabbitMQ when using
+headless/messaging features. The [source activation commands](#source-installation-commands)
+below apply to that environment, not the Docker bundle.
+
+---
+
 ## 🌟 Core Features
 
 ### 🤖 Intelligent Agent Core
 2. **Agent-to-Agent (A2A)**: Dynamically attach specialist agents at runtime via `/agents`.
 3. **A2A v1.0 Compliant Server**: Launch a full HTTP+JSON/REST server in headless mode to serve other agents as a service provider.
-4. **Third-Party Plugins**: Define custom subagents declaratively in JSON files for runtime extensibility. ([Plugin Guide](file:///workerxy/documentation/PLUGINS.md))
+4. **Third-Party Plugins**: Define custom subagents declaratively in JSON files for runtime extensibility. ([Plugin Guide](documentation/PLUGINS.md))
 5. **Streaming TUI**: Real-time token-streaming cockpit with rich formatting. ([Enhanced TUI Guide](net_deepagent_cli/tui/README.md))
 6. **Security Guardrails**: Mandatory approval for sensitive ops like shell/code execution.
 7. **Tool Announcements**: Real-time console feedback with human-readable descriptions for every tool call.
@@ -139,81 +377,6 @@ workerxy cli --log-level DEBUG --monitor NOTICE
 
 ---
 
-## ⚙️ Quick Start
-
-### 📋 Prerequisites
-- Python 3.12+
-- `uv` (recommended) or `pip`
-- RabbitMQ (required for Discord/Headless modes)
-
-### 🐳 Docker Installation (Recommended)
-The easiest way to get started with all system dependencies (like RabbitMQ and browsers):
-
-```bash
-# Clone and enter
-git clone https://github.com/nkxy007/workerxy.git
-cd workerxy
-
-# (Linux only) Ensure your user has Docker permissions
-sudo usermod -aG docker $USER && newgrp docker
-
-# Build the unified image
-docker compose build
-
-# Option 0: Initialize credentials & skills (First time only)
-docker compose run --rm init
-
-# Option 1: Start everything (MCPs, Headless, Discord, UI) in one container
-docker compose up all
-
-# Option 2: Run the smart CLI (Interactive Terminal with dual MCPs running in background)
-docker compose run --rm cli
-
-# Option 3: Start the smart Headless Worker (Headless loop + dual MCPs + Discord Bot)
-docker compose up headless
-
-# Option 4: Start the smart GUI (Streamlit Web UI + dual MCPs)
-docker compose up gui
-```
-
-### 🔐 VPN-enabled deployment
-
-WorkerXY can run behind the composable StrongSwan IKEv2 gateway when it needs
-access to a protected remote network. This deployment is separate from the
-standard Compose stack and does not require UI configuration.
-
-See the [VPN Gateway Guide](documentation/vpn_gateway.md) for the architecture,
-peer settings, secret setup, startup commands, status checks, and instructions
-for attaching additional services to the gateway. The included strongMan
-management interface is published at `http://<docker-host>:1515` by default.
-
-### 🌍 Run From Anywhere (Global Alias)
-To avoid having to `cd` into the `workerxy` directory every time, simply create a global alias in your shell configuration (e.g., `~/.bashrc` or `~/.zshrc`):
-
-```bash
-# Add this line to your ~/.bashrc or ~/.zshrc
-alias workerxy-docker='docker compose -f /path/to/your/cloned/workerxy/docker-compose.yml --project-directory /path/to/your/cloned/workerxy'
-
-# Reload your shell
-source ~/.bashrc
-
-# Now you can start the UI from anywhere:
-workerxy-docker up gui
-```
-
-### 🛠 Manual Installation
-```bash
-# Clone and enter
-git clone https://github.com/nkxy007/workerxy.git
-cd workerxy
-
-# Install dependencies
-pip install -e .
-
-# Run the initialization script
-workerxy init
-```
-
 ## 🔐 Credential Security & Vault
 
 WorkerXY supports advanced credential management to keep your API keys secure. You can use either a **Local Encrypted Vault** or a **HashiCorp Vault** instance.
@@ -221,7 +384,7 @@ WorkerXY supports advanced credential management to keep your API keys secure. Y
 - **Local Vault**: Encrypts `creds.json` into `~/.creds.vault` with a password.
 - **HashiCorp Vault**: Syncs credentials from a centralized KVv2 store.
 
-For full setup instructions, see the [Vault Setup Guide](file:///home/<user>/workspace/workerxy/documentation/VAULT_SETUP.md).
+For full setup instructions, see the [Vault Setup Guide](documentation/VAULT_SETUP.md).
 
 ## 🔀 LLM Proxy / Gateway Support
 
@@ -278,9 +441,10 @@ workerxy cli --model proxied-gpt-4o --llm-proxy-base-url https://api.portkey.ai/
 **Usage in UI:**
 Open the **Model Selection** sidebar, fill in the **Proxy Model Name** (e.g., `gpt-4o`) and **Proxy Base URL**, and the agent will automatically re-initialize.
 
-## 🚀 Activation Matrix
+## Source installation commands
 
-After installation and initialization, start your components using the `workerxy` multi-tool CLI.
+The following commands apply to a manual/source installation. Packaged Docker
+users should use `scripts/workerxy-interfaces` as shown in the quick start.
 
 | Command | Component | Description |
 | :--- | :--- | :--- |
@@ -299,8 +463,6 @@ Extra examples:
  `workerxy cli --model gpt-5.1-medium --subagent-model gpt-5.1-no-thinking --automatic-context-detection --association-window 5`
 
  `workerxy headless --model gpt-5.1-medium --subagent-model gpt-5.1-no-thinking`
-
- `docker compose run --rm cli --model gpt-5.1-medium --subagent-model gpt-5.1-no-thinking --automatic-context-detection --association-window 5 --log-level WARNING`
 
  `streamlit run ui/app.py --logger.level=debug`
 
