@@ -50,6 +50,7 @@ import logging
 from typing import Optional
 
 import paramiko
+from utils.ssh_compat import NetworkDeviceTransport
 
 logger = logging.getLogger(__name__)
 
@@ -371,6 +372,7 @@ class DeviceSSHSession:
                     timeout=self.connect_timeout,
                     look_for_keys=False,
                     allow_agent=False,
+                    transport_factory=NetworkDeviceTransport,
                 )
 
                 self._shell = self._ssh.invoke_shell(width=220, height=50)

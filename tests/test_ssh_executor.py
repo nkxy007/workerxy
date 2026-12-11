@@ -13,6 +13,7 @@ import pytest
 from unittest.mock import MagicMock, patch, call, PropertyMock
 
 from utils.ssh_executor import DeviceSSHSession, DEVICE_PROFILES, _VENDOR_HINTS
+from utils.ssh_compat import NetworkDeviceTransport
 
 
 # ---------------------------------------------------------------------------
@@ -156,6 +157,7 @@ class TestConnect:
             timeout=10,
             look_for_keys=False,
             allow_agent=False,
+            transport_factory=NetworkDeviceTransport,
         )
         client.invoke_shell.assert_called_once()
 
