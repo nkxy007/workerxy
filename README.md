@@ -183,7 +183,7 @@ Alternatively, choose **one** of these modes:
 | Mode | Command | How you use it |
 | --- | --- | --- |
 | Enhanced TUI | `./scripts/workerxy-interfaces --tui --model gpt-5.1-medium --subagent-model gpt-5.1-medium` | Interactive agent cockpit in your terminal |
-| Streamlit | `./scripts/workerxy-interfaces --streamlit` | Open `http://127.0.0.1:8501` in your browser |
+| Streamlit | `./scripts/workerxy-interfaces --streamlit` | Open `http://<docker-host>:8501` in your browser |
 | Headless | `./scripts/workerxy-interfaces --headless --agent net-agent --model gpt-5.1-medium` | Foreground RabbitMQ job worker; no chat UI |
 
 CLI/TUI/headless options follow their mode flag and are forwarded to the SDK.
@@ -191,9 +191,14 @@ For the full option list, use `./scripts/workerxy-interfaces --cli --help` (or
 `--tui --help`, `--headless --help`). Headless retains unattended job execution;
 run it when you intend to process jobs rather than start an interactive session.
 
-Streamlit runs in the background and retains its embedded voice server on port
-8765. Both published ports are loopback-only. For a remote Docker host, run this
-on your workstation, replacing `user@host` with that host's SSH account:
+Streamlit runs in the background. Open `http://<docker-host>:8501` using the
+Docker host's IP address or DNS name, or `http://localhost:8501` on the host.
+Docker publishes the web UI on all host interfaces by default. Use direct HTTP
+only on trusted networks. For local-only access, set `STREAMLIT_PORT=127.0.0.1:8501`
+in `~/.net-agent/interfaces/compose.env` and rerun `./scripts/workerxy-interfaces streamlit`.
+
+The embedded voice server stays on the host's loopback interface. For remote
+voice access, forward both ports from your workstation using the host's SSH account.
 
 ```sh
 ssh -N -L 8501:127.0.0.1:8501 -L 8765:127.0.0.1:8765 user@host

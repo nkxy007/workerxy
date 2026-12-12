@@ -85,12 +85,16 @@ Headless keeps the existing unattended/auto-approval semantics. A2A flags remain
 available, but no A2A host port is published by default. Provider credentials are
 needed for actual jobs. `--headless --help` lists SDK options without model calls.
 
-CLI/TUI are interactive `run --rm` clients. Streamlit is a persistent service at
-`http://127.0.0.1:8501`; its existing embedded voice server is published at
-`http://127.0.0.1:8765`. No second voice process is added. Both host publications
-are loopback-only; use an SSH tunnel for remote access. The existing Streamlit
-voice link uses HTTP and port 8765; externally exposed HTTPS/SSO requires a
-separately configured matching proxy/origin and is not silently enabled here.
+CLI/TUI are interactive `run --rm` clients. Streamlit runs in the background.
+Open `http://<docker-host>:8501` using the host's IP address or DNS name.
+Docker publishes the web UI on all interfaces by default. Use direct HTTP only
+on trusted networks. To restrict it to the host, set `STREAMLIT_PORT=127.0.0.1:8501`
+in the installation's `compose.env` and rerun `./scripts/workerxy-interfaces streamlit`.
+
+The embedded voice server stays at `127.0.0.1:8765` on the host. For remote voice,
+run `ssh -N -L 8501:127.0.0.1:8501 -L 8765:127.0.0.1:8765 user@host` on your
+workstation and open `http://127.0.0.1:8501` there. HTTPS and SSO require a
+separately configured matching proxy and origin.
 
 Each selected mode starts only its initializer, private MCP and RabbitMQ
 dependencies. Neither dependency publishes a host port. Services run with bounded

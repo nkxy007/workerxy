@@ -26,7 +26,10 @@ def test_separate_compose_profiles_exclude_noc_models_and_duplicate_voice():
         assert not any('docker.sock' in volume.get('source','') for volume in service['volumes'])
         assert all('admin-password' not in volume.get('source','') for volume in service['volumes'])
     assert services['cli']['tty'] and services['tui']['stdin_open']
-    assert all(port.startswith('127.0.0.1:') for port in services['streamlit']['ports'])
+    assert services['streamlit']['ports'] == [
+        '${STREAMLIT_PORT:-8501}:8501',
+        '127.0.0.1:${VOICE_PORT:-8765}:8765',
+    ]
     assert not services['broker'].get('ports') and not services['mcp'].get('ports')
     assert services['broker']['hostname']=='broker'
     assert services['broker']['environment']['RABBITMQ_NODENAME']=='rabbit@broker'

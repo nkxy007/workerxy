@@ -155,7 +155,7 @@ services:
       start_period: 30s
       retries: 6
     ports:
-      - '127.0.0.1:${STREAMLIT_PORT:-8501}:8501'
+      - '${STREAMLIT_PORT:-8501}:8501'
       - '127.0.0.1:${VOICE_PORT:-8765}:8765'
     restart: unless-stopped
     profiles: [streamlit]
