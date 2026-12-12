@@ -84,7 +84,7 @@ exclude = ["*.tests*", "*sample*", "*test*"]
 
 [tool.setuptools]
 include-package-data = true
-py-modules = ["creds", "custom_middleware_gpt", "design_crunch_tool", "local_tools", "main", "mcp_servers", "net_lab_mcp_server", "net_deepagent", "prompts", "snow_creds"]
+py-modules = ["initializer", "creds", "custom_middleware_gpt", "design_crunch_tool", "local_tools", "main", "mcp_servers", "net_lab_mcp_server", "net_deepagent", "prompts", "snow_creds"]
 
 [tool.setuptools.package-data]
 config = ["*.json", "*.yaml", "seed_rbac/*.json"]

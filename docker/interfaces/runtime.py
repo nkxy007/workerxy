@@ -119,7 +119,11 @@ def main():
     kind=sys.argv[1] if len(sys.argv)>1 else 'cli';extra=sys.argv[2:]
     if kind in {'--cli','--tui','--streamlit','--headless'}:kind=kind[2:]
     if kind in {'--help','-h'}:
-        print('WorkerXY interface modes: --cli, --tui, --streamlit, --headless (also positional); internal: initialize, mcp');return
+        print('WorkerXY interface modes: --cli, --tui, --streamlit, --headless (also positional); setup: credentials; internal: initialize, mcp');return
+    if kind=='credentials':
+        from net_deepagent_cli.credential_setup import main as setup_credentials
+        setup_credentials('/installation', extra)
+        return
     if kind=='initialize':
         print(json.dumps({'initialized':True,'id':initialize('/installation')['id']}));return
     from utils.mcp_runtime import check_commands

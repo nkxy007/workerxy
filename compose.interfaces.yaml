@@ -69,6 +69,29 @@ services:
         source: ${INTERFACE_DATA_ROOT}
         target: /installation
         bind: {create_host_path: false}
+  credentials:
+    image: ${INTERFACE_IMAGE}
+    pull_policy: never
+    user: ${APP_UID}:${APP_GID}
+    command: [credentials]
+    profiles: [setup]
+    stdin_open: true
+    tty: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ['/tmp:rw,noexec,nosuid,size=32m']
+    mem_limit: 384m
+    pids_limit: 64
+    restart: 'no'
+    environment:
+      HOME: /installation/home
+    volumes:
+      - type: bind
+        source: ${INTERFACE_DATA_ROOT}
+        target: /installation
+        bind: {create_host_path: false}
+    networks: [outbound]
   broker:
     hostname: broker
     image: rabbitmq@sha256:fa8746831e6096fc9111365960e1e56871dd5d0d362af67fd48bd8d156aba818

@@ -25,23 +25,42 @@ def decrypt_local_vault(data, password):
     return json.loads(plaintext.decode('utf-8'))
 
 
-def read_hashicorp(token):
-    """Read the existing KV v2 backend with bounded requests and TLS validation."""
-    import hvac
+def encrypt_local_vault(values, password):
+    """Write the existing salt(16) + Fernet format without loading credentials."""
+    from cryptography.fernet import Fernet
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+    plaintext = json.dumps(values).encode('utf-8')
+    if not password or len(plaintext) > 65536:
+        raise ValueError('Vault requires a password and bounded credential JSON')
+    salt = os.urandom(16)
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=100000)
+    key = base64.urlsafe_b64encode(kdf.derive(password.encode()))
+    return salt + Fernet(key).encrypt(plaintext)
 
-    address = os.getenv('VAULT_ADDR', '')
+
+def hashicorp_client(token, settings=None):
+    """Share bounded, verified client settings between readers and onboarding."""
+    import hvac
+    settings = os.environ if settings is None else settings
+    address = settings.get('VAULT_ADDR', '')
     parsed = urlsplit(address)
     if (parsed.scheme not in {'http', 'https'} or not parsed.hostname or parsed.username
             or parsed.password or parsed.query or parsed.fragment or not token):
         raise ValueError('Invalid Vault address or token')
-    timeout = float(os.getenv('VAULT_TIMEOUT') or '10')
+    timeout = float(settings.get('VAULT_TIMEOUT') or '10')
     if not 0 < timeout <= 120:
         raise ValueError('Invalid Vault timeout')
-    ca = os.getenv('VAULT_CACERT')
+    ca = settings.get('VAULT_CACERT')
     if ca and not Path(ca).is_file():
         raise ValueError('Vault CA certificate is unavailable')
-    client = hvac.Client(url=address, token=token, verify=ca or True, timeout=timeout,
-                         namespace=os.getenv('VAULT_NAMESPACE') or None, allow_redirects=False)
+    return hvac.Client(url=address, token=token, verify=ca or True, timeout=timeout,
+                       namespace=settings.get('VAULT_NAMESPACE') or None, allow_redirects=False)
+
+
+def read_hashicorp(token):
+    """Read the existing KV v2 backend with bounded requests and TLS validation."""
+    client = hashicorp_client(token)
     try:
         response = client.secrets.kv.v2.read_secret_version(
             path=os.getenv('VAULT_PATH') or 'workerxy',

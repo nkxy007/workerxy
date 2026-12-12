@@ -19,19 +19,20 @@ def test_gather_credentials_new_file(monkeypatch, tmp_path):
     creds_file = tmp_path / "creds.json"
     monkeypatch.setattr(initializer, 'CREDS_FILE', creds_file)
     
-    inputs = iter(['test_openai_key', 'test_anthropic_key'])
-    monkeypatch.setattr('builtins.input', lambda _: next(inputs))
-    
+    monkeypatch.setattr('getpass.getpass', lambda prompt: 'synthetic-openai' if 'OPENAI_KEY' in prompt else '')
+    answers = iter(['n', 'n'])
+    monkeypatch.setattr('builtins.input', lambda _: next(answers))
     initializer.gather_credentials()
-    
-    with open(creds_file, 'r') as f:
-        data = json.load(f)
-        assert data["OPENAI_API_KEY"] == "test_openai_key"
-        assert data["ANTHROPIC_API_KEY"] == "test_anthropic_key"
+    data = json.loads(creds_file.read_text())
+    assert data['OPENAI_KEY'] == 'synthetic-openai'
+    assert data['ANTHROPIC_KEY'] == ''
+    assert creds_file.stat().st_mode & 0o777 == 0o600
+
 
 def test_set_preferences_new_file(monkeypatch, tmp_path):
     prefs_file = tmp_path / "preferences.json"
     monkeypatch.setattr(initializer, 'PREFS_FILE', prefs_file)
+    monkeypatch.setattr(initializer, 'CREDS_FILE', tmp_path/'creds.json')
     
     inputs = iter(['2', '123456789'])
     monkeypatch.setattr('builtins.input', lambda _: next(inputs))
@@ -40,5 +41,14 @@ def test_set_preferences_new_file(monkeypatch, tmp_path):
     
     with open(prefs_file, 'r') as f:
         data = json.load(f)
-        assert data["default_model"] == "claude-3-7-sonnet-20250219"
+        assert data["default_model"] == "claude-sonnet-4-5-20250929"
         assert data["discord_channel"] == "123456789"
+
+
+def test_credentials_only_does_not_start_services_or_change_preferences(monkeypatch):
+    called=[]
+    monkeypatch.setattr(initializer,'gather_credentials',lambda:called.append('credentials'))
+    monkeypatch.setattr(initializer,'gather_features',lambda:pytest.fail('No service selection'))
+    monkeypatch.setattr(initializer,'set_preferences',lambda:pytest.fail('No preference changes'))
+    initializer.main(['--credentials-only'])
+    assert called==['credentials']

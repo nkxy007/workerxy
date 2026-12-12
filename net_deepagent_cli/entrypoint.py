@@ -67,8 +67,8 @@ def main():
         cli_main()
     elif command == "init":
         try:
-            initializer_path = os.path.join(project_root, "initializer.py")
-            subprocess.run([sys.executable, initializer_path] + sys.argv[1:], cwd=project_root)
+            from initializer import main as initialize
+            initialize(sys.argv[1:])
         except KeyboardInterrupt:
             logger.info("Initializer stopped by user.")
     elif command == "headless":

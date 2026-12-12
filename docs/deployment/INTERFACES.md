@@ -40,6 +40,7 @@ not runnable. All services reuse this digest. The image pull policy is `never`.
 docker load -i /path/to/verified/interfaces.oci.tar
 ./scripts/workerxy-interfaces configure --image sha256:VERIFIED_INTERFACE_DIGEST
 ./scripts/workerxy-interfaces initialize
+./scripts/workerxy-interfaces credentials
 ```
 
 Configuration is private and is never sourced as shell code. Data defaults to `~/.net-agent/interfaces`;
@@ -105,6 +106,70 @@ RabbitMQ data consistently before moving installations. Explicit `down --volumes
 through direct Compose is destructive to broker data and is not exposed by the
 launcher. Existing `docker-compose.yml` and root `Dockerfile` remain legacy source
 development workflows; use this separate file for the pinned interface deployment.
+
+## Credential onboarding
+
+After `configure` and `initialize`, use the packaged wizard:
+
+```sh
+./scripts/workerxy-interfaces credentials
+```
+
+It runs a setup-only, non-root container using the same interface image. Only the
+owned installation directory is writable; there is no Docker socket, published
+port, model-provider request or automatic startup of MCP/broker/frontends. Its
+outbound network is used only when the operator selects HashiCorp Vault. Normal
+frontends and MCP retain read-only provider mounts.
+
+Choose JSON files, local encrypted Vault, or an existing HashiCorp KV v2 source.
+Credential values use hidden prompts; configured fields are retained and missing
+fields can be skipped. JSON is written to `providers/creds.json` with mode 0600.
+The wizard preserves existing individual-file overrides and the supported home
+JSON fallback. It never regenerates accounts, voice keys or broker credentials.
+
+For file-based editing without interactive prompts:
+
+```sh
+./scripts/workerxy-interfaces credentials --template
+```
+
+This creates all supported provider/device credential fields without clearing
+existing values or changing an existing Vault source. Edit its existing fields,
+then rerun the wizard if you want to encrypt/upload them. Individual credential
+files retain precedence; edit those files if they supply the value you want to
+change. Invalid existing JSON is refused rather than silently replaced.
+
+Local Vault uses the existing salt + Fernet format. The wizard stages private
+Vault/password files under `providers/.vault-*` and records their container paths
+in `compose.env`. Password files are necessary for unattended startup and must be
+protected with the Vault itself. HashiCorp setup saves its token in a private file
+and records URL/mount/path/namespace/CA settings. A provider CA file can be supplied
+as `/run/provider-credentials/ca.pem`. TLS verification stays enabled.
+
+HashiCorp can use existing secrets with a read-only token. Optional upload needs
+read/create/update access: it merges credential fields, preserves unrelated
+remote values and uses the current KV version to reject concurrent changes.
+After provisioning, rerun setup with a read-only runtime token. Vault connectivity
+is checked before selecting it as the active source; failed setup does not switch
+to an unverified backend. The wizard offers plaintext JSON removal only after
+successful selection. Existing individual credential files are never deleted.
+
+The source choice is shared by frontend and MCP through the private `compose.env`.
+After rotating file contents, restart both processes. After changing source or
+connection settings, recreate them; for example, stop the active frontend, then:
+
+```sh
+docker compose --env-file "$HOME/.net-agent/interfaces/compose.env" \
+  -f compose.interfaces.yaml up -d --no-deps --wait mcp
+# Relaunch your chosen frontend, e.g.:
+./scripts/workerxy-interfaces --cli --model YOUR_CONFIGURED_MODEL
+```
+
+The interactive source-installation wizard remains available as `workerxy init`.
+Use `workerxy init --credentials-only` to collect/seal source-installation
+credentials without starting background services or changing preferences. Its
+default JSON path remains `~/.net-deepagent/creds.json`; packaged installations
+should use the launcher command above to target the correct provider directory.
 
 ## Credential JSON compatibility
 

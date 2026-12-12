@@ -48,7 +48,7 @@ if [ "$action" = configure ]; then
     exit 0
 fi
 case "$action" in
-    help|--help|-h) echo 'Usage: workerxy-interfaces configure --image DIGEST [--project NAME]'; echo 'Then: workerxy-interfaces initialize|--cli|--tui|--streamlit|--headless|down|status|logs'; exit 0 ;;
+    help|--help|-h) echo 'Usage: workerxy-interfaces configure --image DIGEST [--project NAME]'; echo 'Then: workerxy-interfaces initialize|credentials [--template]|--cli|--tui|--streamlit|--headless|down|status|logs'; exit 0 ;;
 esac
 [ -f "$data/compose.env" ] && [ ! -L "$data/compose.env" ] || { echo 'Run configure first' >&2; exit 2; }
 compose() {
@@ -60,6 +60,11 @@ compose() {
 }
 case "$action" in
     initialize) compose run --rm --no-deps initialize ;;
+    credentials)
+        case "${1:-}" in
+            --template|--help|-h) compose --profile setup run --rm --no-deps -T credentials "$@" ;;
+            *) compose --profile setup run --rm --no-deps credentials "$@" ;;
+        esac ;;
     cli|tui|headless) compose --profile "$action" run --rm "$action" "$action" "$@" ;;
     streamlit) compose --profile streamlit up -d --wait --wait-timeout 240 streamlit ;;
     down) compose --profile cli --profile tui --profile streamlit --profile headless down ;;

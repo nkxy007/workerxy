@@ -109,33 +109,56 @@ Use this account for CLI/TUI and Streamlit login. These are WorkerXY application
 credentials, separate from your Linux account and model-provider API keys.
 `configure` refuses to overwrite an existing installation configuration.
 
-### 4. Add provider credentials
-
-Create `~/.net-agent/interfaces/providers/creds.json` with your text editor.
-For the OpenAI models used in the examples below, its contents can be:
-
-```json
-{
-  "OPENAI_API_KEY": "replace-with-your-real-api-key"
-}
-```
-
-Then protect the file:
+### 4. Configure credentials with the built-in wizard
 
 ```sh
-chmod 600 "$HOME/.net-agent/interfaces/providers/creds.json"
+./scripts/workerxy-interfaces credentials
 ```
 
-Choose models your provider account can access. Add the keys for any other
-selected specialist or fallback models too. The bundled fallback chain includes
-OpenAI, Anthropic (`ANTHROPIC_API_KEY`) and Groq (`GROQ_API_KEY`); configure their
-keys when using those paths. Never leave placeholder values as credentials.
-The available model IDs are in [the model registry](config/model_registry.yaml).
+The setup container runs the credential wizard from the installed image. You do
+not need Python on the installation host. Choose where WorkerXY should load its
+credentials:
 
-Individual credential files are also supported, as are encrypted local Vault and
-HashiCorp Vault. See [container credential sources](docs/deployment/INTERFACES.md#vault-and-environment-sources-in-containers).
-Keep credentials outside the image and Git repository. Configure them before
-starting a frontend; restart MCP and the active frontend after changing keys.
+1. **JSON files** — enter missing provider/device credentials in hidden prompts.
+   The wizard creates `~/.net-agent/interfaces/providers/creds.json` with private
+   permissions. Press Enter to skip fields you do not need.
+2. **Local encrypted Vault** — encrypt the collected credentials in the existing
+   WorkerXY Vault format. The wizard records the Vault and private password-file
+   paths automatically; container startup uses that file without prompting.
+3. **HashiCorp Vault** — connect to an existing KV v2 mount using its URL, secret
+   path and token. Read existing credentials, or explicitly choose to upload local
+   credentials. Upload requires read/create/update permissions; normal operation
+   needs only read access. Existing unrelated remote fields are preserved.
+
+Existing values are kept. Account initialization and credential setup are
+separate: this command does not reset users, runtime keys or application state,
+and does not launch MCP, RabbitMQ or an agent. The selected source is saved for
+both the frontend and MCP. Local Vault passwords and Vault tokens live in private
+files under `providers/`; protect the entire installation directory.
+
+If you prefer to fill a file yourself, generate the full credential template:
+
+```sh
+./scripts/workerxy-interfaces credentials --template
+```
+
+Edit `~/.net-agent/interfaces/providers/creds.json`, filling the existing entries
+you need. For example, set `OPENAI_KEY` for the models below. Do not add a second
+alias for the same provider with a different value. You can rerun `credentials`
+after editing to seal those values into a Vault. Template generation preserves
+existing values and does not change an existing Vault source selection.
+
+Choose models your provider account can access. Configure keys for selected
+specialist/fallback models too: the bundled fallback chain includes OpenAI,
+Anthropic and Groq. The model IDs are in [the model registry](config/model_registry.yaml).
+Individual credential files remain supported and override matching JSON fields.
+After changing credentials, restart MCP and the active frontend; a source change
+requires their recreation with the saved Compose configuration. On this first
+installation, continue to step 5 to start them with the new settings.
+
+See [credential onboarding and Vault](docs/deployment/INTERFACES.md#credential-onboarding)
+for paths, source selection and rotation details. Credentials stay outside the
+image and source repository.
 
 ### 5. Start the CLI, or choose another interface
 

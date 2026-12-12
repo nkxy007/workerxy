@@ -16,7 +16,7 @@ runtime=importlib.util.module_from_spec(spec);spec.loader.exec_module(runtime)
 def test_separate_compose_profiles_exclude_noc_models_and_duplicate_voice():
     compose=yaml.safe_load((ROOT/'compose.interfaces.yaml').read_text())
     services=compose['services']
-    assert set(services)=={'initialize','broker','mcp','cli','tui','streamlit','headless'}
+    assert set(services)=={'initialize','credentials','broker','mcp','cli','tui','streamlit','headless'}
     for name in ('cli','tui','streamlit','headless'):
         service=services[name]
         assert service['image']=='${INTERFACE_IMAGE:?Configure an immutable interface image}'
@@ -128,3 +128,25 @@ def test_hashicorp_flag_cannot_silently_override_another_vault_source(monkeypatc
     monkeypatch.setenv('WORKERXY_CREDENTIALS_BACKEND', 'local-vault')
     with pytest.raises(ValueError, match='conflicts'):
         runtime.load_runtime_credentials('cli', ['--hashicorp'])
+
+
+def test_credential_setup_is_one_shot_and_does_not_start_dependencies():
+    compose = yaml.safe_load((ROOT/'compose.interfaces.yaml').read_text())
+    service = compose['services']['credentials']
+    assert service['command'] == ['credentials'] and service['profiles'] == ['setup']
+    assert service['read_only'] and service['cap_drop'] == ['ALL']
+    assert not service.get('depends_on') and not service.get('ports')
+    assert service['stdin_open'] and service['tty']
+    assert service['volumes'][0]['target'] == '/installation'
+    assert not service['volumes'][0].get('read_only')
+
+
+@pytest.mark.skipif(os.getuid()==0, reason='Launcher requires non-root owner')
+def test_credentials_launcher_does_not_start_mcp_or_broker(tmp_path):
+    data=tmp_path/'owned';tools=tmp_path/'tools';tools.mkdir();log=tmp_path/'args'
+    docker=tools/'docker';docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$TEST_DOCKER_LOG"\n');docker.chmod(0o700)
+    env=dict(os.environ,WORKERXY_INTERFACES_DATA_ROOT=str(data),PATH=str(tools)+os.pathsep+os.environ['PATH'],TEST_DOCKER_LOG=str(log))
+    launcher=['sh',str(ROOT/'scripts/workerxy-interfaces')]
+    assert subprocess.run([*launcher,'configure','--image','sha256:'+'a'*64],env=env,capture_output=True).returncode==0
+    assert subprocess.run([*launcher,'credentials','--template'],env=env,capture_output=True).returncode==0
+    assert log.read_text().splitlines()[-8:]==['--profile','setup','run','--rm','--no-deps','-T','credentials','--template'][-9:]

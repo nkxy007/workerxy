@@ -43,68 +43,10 @@ def gather_credentials():
     print("\n--- 🔐 Credentials Configuration ---")
     ensure_config_dir()
     
-    creds = {}
-    if CREDS_FILE.exists():
-        try:
-            with open(CREDS_FILE, 'r') as f:
-                creds = json.load(f)
-        except json.JSONDecodeError:
-            print("[!] Invalid JSON in creds.json, starting fresh.")
-            
-    keys_needed = [
-        "OPENAI_KEY",
-        "GROQ_KEY",
-        "ANTHROPIC_KEY",
-        "GEMINI_KEY",
-        "GROK_KEY",
-        "DISCORDID",
-        "DISCORD_API_KEY",
-        "DISCORD_URI",
-        "RABBITMQUSER",
-        "RABBITMQ_PASSWORD",
-        "DEVICES_SSH_USERNAME",
-        "DEVICES_SSH_PASSWORD",
-        "SERVER_USERNAME",
-        "SERVER_PASSWORD",
-        "CLOUD_DESKTOP_USER",
-        "CLOUD_DESKTOP_PASSWORD",
-        "API_AC5_MIST_COM_ORGID",
-        "API_AC5_MIST_COM_TOKEN",
-        "API_AC5_MIST_COM_TOKEN_SCHEME",
-        "SERVICENOW_INSTANCE_URL",
-        "SERVICENOW_ACCESS_TOKEN",
-        "SERVICENOW_SERVER_NAME",
-        "JIRA_API_TOKEN",
-        "JIRA_API_TOKEN_SCOPED",
-        "JIRA_BASE_URL",
-        "JIRA_USER",
-        "DISCORD_PERMISSION_CHANNEL",
-        "DISCORD_PERMISSION_WEBHOOK",
-        "SLACK_PERMISSION_WEBHOOK",
-        "SLACK_BOT_AUTH_TOKEN",
-        "SLACK_BOT_SOCKET_TOKEN"
-    ]
-
-    hints = {
-        "DISCORDID": "Note: This is the Discord Channel ID. Discord or Slack channels must be available for headless mode."
-    }
-
-    for key in keys_needed:
-        if key not in creds or not str(creds[key]).strip():
-            hint = hints.get(key, "")
-            if hint:
-                print(f"\n{hint}")
-            val = input(f"[?] Enter {key} (leave blank to skip): ").strip()
-            if val:
-                creds[key] = val
-            elif key not in creds:
-                creds[key] = ""
-        else:
-            print(f"[*] {key} is already configured.")
-            
-    with open(CREDS_FILE, 'w') as f:
-        json.dump(creds, f, indent=4)
-        print(f"[*] Credentials saved to {CREDS_FILE}")
+    from net_deepagent_cli.credential_setup import read_credentials, prompt_credentials, save_credentials
+    creds = prompt_credentials(read_credentials(CREDS_FILE))
+    save_credentials(CREDS_FILE, creds)
+    print(f"[*] Credentials saved to {CREDS_FILE}")
 
     # --- Secure Vault Option ---
     print("\n--- 🔒 Secure Vault Option ---")
@@ -117,7 +59,9 @@ def gather_credentials():
         if pwd == confirm:
             try:
                 # Use the helper to create the vault
-                CredentialsHelper.create_vault(creds, pwd)
+                from utils.vault_credentials import encrypt_local_vault
+                from net_deepagent_cli.credential_setup import write_private
+                write_private(CredentialsHelper.VAULT_FILE, encrypt_local_vault(creds, pwd))
                 print(f"[*] Successfully created encrypted vault at {CredentialsHelper.VAULT_FILE}")
                 
                 # Optional cleanup
@@ -265,8 +209,15 @@ def show_next_steps(skill_created=False):
     print("  Docker: docker compose up all")
     print("\nFor more options, check the README.md or run `workerxy --help`.")
 
-def main():
+def main(argv=None):
+    import argparse
+    parser = argparse.ArgumentParser(description="WorkerXY initialization and credential onboarding")
+    parser.add_argument('--credentials-only', action='store_true', help='Configure credentials/Vault without starting services or changing preferences')
+    args = parser.parse_args(argv)
     try:
+        if args.credentials_only:
+            gather_credentials()
+            return
         features = gather_features()
         gather_credentials()
         set_preferences()
