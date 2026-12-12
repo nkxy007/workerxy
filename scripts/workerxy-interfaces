@@ -62,8 +62,8 @@ case "$action" in
     initialize) compose run --rm --no-deps initialize ;;
     credentials)
         case "${1:-}" in
-            --template|--help|-h) compose --profile setup run --rm --no-deps -T credentials "$@" ;;
-            *) compose --profile setup run --rm --no-deps credentials "$@" ;;
+            --template|--help|-h) compose --profile setup run --rm --no-deps -T credentials credentials "$@" ;;
+            *) compose --profile setup run --rm --no-deps credentials credentials "$@" ;;
         esac ;;
     cli|tui|headless) compose --profile "$action" run --rm "$action" "$action" "$@" ;;
     streamlit) compose --profile streamlit up -d --wait --wait-timeout 240 streamlit ;;

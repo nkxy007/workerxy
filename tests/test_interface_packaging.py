@@ -149,4 +149,6 @@ def test_credentials_launcher_does_not_start_mcp_or_broker(tmp_path):
     launcher=['sh',str(ROOT/'scripts/workerxy-interfaces')]
     assert subprocess.run([*launcher,'configure','--image','sha256:'+'a'*64],env=env,capture_output=True).returncode==0
     assert subprocess.run([*launcher,'credentials','--template'],env=env,capture_output=True).returncode==0
-    assert log.read_text().splitlines()[-8:]==['--profile','setup','run','--rm','--no-deps','-T','credentials','--template'][-9:]
+    args=log.read_text().splitlines()
+    assert '--no-deps' in args
+    assert args[args.index('-T')+1:]==['credentials','credentials','--template']
