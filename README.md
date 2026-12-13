@@ -193,12 +193,17 @@ run it when you intend to process jobs rather than start an interactive session.
 
 Streamlit runs in the background. Open `http://<docker-host>:8501` using the
 Docker host's IP address or DNS name, or `http://localhost:8501` on the host.
-Docker publishes the web UI on all host interfaces by default. Use direct HTTP
-only on trusted networks. For local-only access, set `STREAMLIT_PORT=127.0.0.1:8501`
-in `~/.net-agent/interfaces/compose.env` and rerun `./scripts/workerxy-interfaces streamlit`.
+Sign in and click **Open Voice Interface** to open the same host on port 8765.
+The link includes your session token. Keep it private. The embedded voice server
+starts after the agent initializes.
 
-The embedded voice server stays on the host's loopback interface. For remote
-voice access, forward both ports from your workstation using the host's SSH account.
+Docker publishes both ports on all host interfaces by default. Use direct HTTP
+only on trusted networks. For local-only access, set both `STREAMLIT_PORT=127.0.0.1:8501`
+and `VOICE_PORT=127.0.0.1:8765` in `~/.net-agent/interfaces/compose.env` and rerun
+`./scripts/workerxy-interfaces streamlit`.
+
+Browsers require HTTPS or localhost for microphone and screen access. For those
+features on a remote HTTP installation, forward both ports from your workstation.
 
 ```sh
 ssh -N -L 8501:127.0.0.1:8501 -L 8765:127.0.0.1:8765 user@host
